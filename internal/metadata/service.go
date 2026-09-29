@@ -275,7 +275,7 @@ func (s *Service) Select(ctx context.Context, itemID int64, providerID string) (
 		return Record{}, err
 	}
 	record := Record{MediaItemID: itemID, Provider: "tmdb", ProviderID: details.ID, Title: details.Title, OriginalTitle: details.OriginalTitle, Year: details.Year, Overview: details.Overview, RuntimeMinutes: details.Runtime, Genres: details.Genres, PosterURL: details.PosterURL, BackdropURL: details.BackdropURL, Rating: details.Rating, Votes: details.Votes, ContentRating: details.ContentRating, Directors: details.Directors, Writers: details.Writers, Studios: details.Studios, Cast: details.Cast}
-	saved, err := s.Save(ctx, record)
+	saved, err := s.repo.ReplaceMovieRecord(ctx, record)
 	if err != nil {
 		s.logger.Warn("TMDb movie metadata save failed", "media_item_id", itemID, "error", err)
 		return Record{}, err
@@ -284,7 +284,7 @@ func (s *Service) Select(ctx context.Context, itemID int64, providerID string) (
 	return saved, nil
 }
 
-// SelectAndWrite replaces an item's metadata with the explicitly selected
+// SelectAndWrite replaces unlocked metadata with the explicitly selected
 // provider result and immediately writes its Kodi NFO using the same atomic
 // write and audit path as an applied write plan.
 func (s *Service) SelectAndWrite(ctx context.Context, itemID int64, providerID, mediaPath string, writable bool, allowed func(string) bool) (Record, error) {
@@ -292,7 +292,7 @@ func (s *Service) SelectAndWrite(ctx context.Context, itemID int64, providerID, 
 	if err != nil {
 		return Record{}, err
 	}
-	plan, err := s.Preview(ctx, record, mediaPath, writable)
+	plan, err := s.previewMovieRecord(ctx, record, mediaPath, writable)
 	if err != nil {
 		return Record{}, err
 	}
@@ -773,6 +773,15 @@ func (s *Service) Preview(ctx context.Context, record Record, mediaPath string, 
 	record, err := s.Save(ctx, record)
 	if err != nil {
 		return WritePlan{}, err
+	}
+	return s.previewMovieRecord(ctx, record, mediaPath, writable)
+}
+
+// previewMovieRecord plans an already-persisted snapshot without saving again.
+// Provider selection must not undo a manual save racing after its atomic merge.
+func (s *Service) previewMovieRecord(ctx context.Context, record Record, mediaPath string, writable bool) (WritePlan, error) {
+	if !writable {
+		return WritePlan{}, errors.New("the media source is read-only")
 	}
 	content, err := nfo.WriteMovie(nfo.Movie{Title: record.Title, OriginalTitle: record.OriginalTitle, Year: record.Year, Plot: record.Overview, Runtime: record.RuntimeMinutes, Genres: record.Genres, TMDbID: record.ProviderID, PosterURL: record.PosterURL, BackdropURL: record.BackdropURL, Rating: record.Rating, Votes: record.Votes, ContentRating: record.ContentRating, Directors: record.Directors, Writers: record.Writers, Studios: record.Studios, Cast: kodiPeople(record.Cast)})
 	if err != nil {

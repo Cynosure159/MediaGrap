@@ -38,6 +38,16 @@ Select an item and use **Overview, Artwork, Cast, NFO Raw, File Audit**. TV sele
 
 Movie details include title/original title, year, plot, runtime, genres, rating/votes, certification (preferred language region then US), studios, directors, writers and up to 20 cast members/roles/portrait URLs. Directors/writers/studios can be edited; cast comes from the match. Portrait URLs are not a batch of downloaded local headshots.
 
+### Movie field locks (API contract)
+
+Movie metadata responses include `lockedFields`, always an array. Save through `POST /api/v1/media/{id}/metadata` with an explicit array to replace the lock set; `[]` unlocks all fields. Omitting `lockedFields` or sending `null` preserves existing locks (an unsaved record starts unlocked). Names are case-sensitive; unknown names reject the save with HTTP 400 `invalid_metadata`, without changing metadata. Duplicates are removed in first-occurrence order.
+
+Lockable names match the movie payload: `title`, `originalTitle`, `year`, `overview`, `runtimeMinutes`, `genres`, `posterUrl`, `backdropUrl`, `rating`, `votes`, `contentRating`, `directors`, `writers`, `studios`, `cast`. Provider identity and system fields are not lockable. Lists are locked as a whole, not per element. Nullable numbers, zero, empty strings and empty lists remain locked values; title is still required for manual saves. Locks are stored in SQLite, not exported as Kodi XML lock markers. TV locks are not supported.
+
+Manual Save (including manual NFO preview) may edit locked values; a lock protects only against provider replacement. Candidate selection merges against the latest persisted locks **after** fetching the provider result, using one atomic database upsert. A save made while that request is in flight therefore supplies the locked values used by selection. Unlocked fields and provider identity still come from the selected match. Candidate selection continues to write NFO immediately using the merged snapshot and the existing validation/publication/audit path. It does not re-save that snapshot during NFO planning. A later concurrent manual save can still differ from the NFO snapshot: metadata and filesystem publication are not one atomic operation. Scans retain saved-metadata priority regardless of locks.
+
+### Save and publication
+
 Manual **Save & Write NFO** saves metadata and follows the NFO plan/apply workflow; inspect the generated XML/overwrite target when offered. Metadata persistence and filesystem publication are separate: if availability cannot be verified after metadata save, the UI explicitly reports **metadata saved, NFO not written**, retains input and blocks further writes until rechecked. Never assume a failed NFO write rolled back saved metadata.
 
 TV show matching fetches only locally discovered seasons, replaces the show's saved metadata and writes `tvshow.nfo`, discovered `season.nfo` files and same-basename episode NFOs. After the show has a TMDb ID, season scraping replaces only that season's episode metadata/NFO targets; episode scraping replaces only that episode. These browser flows can write NFO immediately, unlike the database-only MCP TV tools. Local images and video contents are not changed by matching. Maintenance NFO plan endpoints also permit individual review/apply. Unknown XML extensions are not preserved by generated replacement NFOs.
