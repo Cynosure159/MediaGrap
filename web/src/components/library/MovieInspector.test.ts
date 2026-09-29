@@ -215,6 +215,53 @@ describe("MovieInspector persisted field locks", () => {
     reloaded.unmount();
   });
 
+  it("refreshes local poster display without changing the saved provider URL or its lock in save payloads", async () => {
+    const persisted = savedDetail();
+    const providerPoster = "https://example.invalid/provider-poster.jpg";
+    persisted.metadata.posterUrl = providerPoster;
+    vi.mocked(api.mediaDetail).mockImplementation(async () => structuredClone(persisted));
+    vi.mocked(api.saveMetadata).mockResolvedValue(persisted.metadata);
+    vi.mocked(api.previewNfo).mockResolvedValue({ id: "poster-plan" } as api.WritePlan);
+    vi.mocked(api.applyNfo).mockResolvedValue(undefined as never);
+    const wrapper = shallowMount(MovieInspector, {
+      props: { itemId: 1, csrfToken: "", labels },
+      global: { stubs: { MovieOverviewTab: false } },
+    });
+    try {
+      await flushPromises();
+      const posterSources = () => wrapper.findAll("img.poster-img").map(image => image.attributes("src"));
+      const draft = () => wrapper.findComponent({ name: "MovieOverviewTab" }).props("draft") as MovieDraft;
+      expect(posterSources()).toEqual(["/poster/1", "/poster/1"]);
+      expect(draft().posterUrl).toBe(providerPoster);
+      expect(draft().lockedFields).toContain("posterUrl");
+
+      persisted.item.posterUrl = "/poster/1-updated";
+      await wrapper.setProps({ scanRevision: 1 });
+      await flushPromises();
+      expect(posterSources()).toEqual(["/poster/1-updated", "/poster/1-updated"]);
+      expect(draft().posterUrl).toBe(providerPoster);
+      expect(draft().lockedFields).toEqual(persisted.metadata.lockedFields);
+      expect(api.saveMetadata).not.toHaveBeenCalled();
+
+      const toolbar = wrapper.findComponent({ name: "InspectorToolbar" });
+      toolbar.vm.$emit("toggleEdit");
+      await flushPromises();
+      toolbar.vm.$emit("saveEdit");
+      await flushPromises();
+      const savedArtwork = expect.objectContaining({
+        posterUrl: providerPoster,
+        lockedFields: persisted.metadata.lockedFields,
+      });
+      expect(api.saveMetadata).toHaveBeenCalledExactlyOnceWith("", 1, savedArtwork);
+      expect(api.previewNfo).toHaveBeenCalledExactlyOnceWith("", 1, savedArtwork);
+      expect(posterSources()).toEqual(["/poster/1-updated", "/poster/1-updated"]);
+      expect(draft().posterUrl).toBe(providerPoster);
+      expect(draft().lockedFields).toContain("posterUrl");
+    } finally {
+      wrapper.unmount();
+    }
+  });
+
   it("retains unsaved locks on a failed save without reporting protection as persisted", async () => {
     const { wrapper, toolbar, draft, edit, toggle, persisted } = await setup();
     await edit();

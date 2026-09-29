@@ -41,8 +41,8 @@ const props = withDefaults(defineProps<{
 const emit = defineEmits<{ toggleLock: [field: string] }>()
 
 const resolvedPoster = computed(() => {
-  if (props.draft.posterUrl) return props.draft.posterUrl
   if (props.item.posterUrl) return props.item.posterUrl
+  if (props.draft.posterUrl) return props.draft.posterUrl
   const localPoster = props.item.sidecars.find(s => {
     const filename = s.relativePath.split('/').pop()?.toLowerCase() || ''
     return ['poster', 'folder', 'cover'].some(k => filename === k || filename.startsWith(k + '.'))
