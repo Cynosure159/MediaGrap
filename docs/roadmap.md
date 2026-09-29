@@ -6,7 +6,7 @@ This roadmap separates current code from intended work, without phase numbers or
 
 ## Current baseline
 
-The current tree provides movie/TV discovery, bounded incremental/full scans, local NFO hydration with saved-metadata priority, TMDb matching, Fanart.tv artwork, Kodi NFO writes, ffprobe/file audit, browser movie/TV rename plans, persisted jobs/SSE/schedules, proxies, bilingual/theme preferences, Webhooks and scoped MCP automation with browser-approved movie file plans.
+The current tree provides movie/TV discovery, bounded incremental/full scans, local NFO hydration with saved-metadata priority, TMDb matching, Fanart.tv artwork, Kodi NFO writes, ffprobe/file audit, browser movie/TV rename plans, explicit persisted season scrape-and-write UI with per-target outcomes/cancellation/eligible-failed retry, persisted jobs/SSE/schedules, proxies, bilingual/theme preferences, Webhooks and scoped MCP automation with browser-approved movie file plans.
 
 The open-source preparation adds current-project AGPL-3.0-only licensing, matching-build `/source` delivery and bundled dependency/legal/build materials, explicit secure-cookie configuration, and main/dev plus dual-architecture tag CI. These are **not claims about the already-published 0.0.6 image**. Actual publication, clean release tags, hosting/account configuration and independent acceptance remain separate owner actions.
 
@@ -20,7 +20,7 @@ The open-source preparation adds current-project AGPL-3.0-only licensing, matchi
 ## Next workflow improvements
 
 - TV missing-episode reporting against explicitly matched provider inventories, distinguishing absent files, unmatched shows and specials; complete multi-episode NFO semantics.
-- Persisted parent/child TV scrape/write batches, scoped progress/cancellation and retry-only-failed children. Existing synchronous browser matching can write several NFOs and must remain clearly labeled until deliberately changed.
+- Broader TV batch scopes only with separately reviewed safety/recovery contracts. The current season-only background job is bounded to 1000 local episode files plus one season NFO, not a generic parent/child framework or full-show/individual-episode background batch. Existing synchronous matching remains available and writes NFO immediately. Needs-review results require manual inspection, never blind replay.
 - Field-by-field metadata comparison/merge/locks in the UI; controlled raw XML editing/formatting/validation and unknown-field compatibility policies. Do not market NFO preview as a completed editor.
 - Artwork uploads/local selection/crop only with format/size/path/replacement safety; richer cast editing/order and bounded portrait downloads.
 - Conditional naming templates and remaining batch ergonomics without weakening collision, preview or permission checks. Movie and TV rename execution already exists; do not list all renaming as unimplemented.

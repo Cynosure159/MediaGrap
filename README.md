@@ -11,6 +11,7 @@ A lightweight, self-hosted **movie and TV metadata manager** for NAS devices and
 - Movie and show → season → episode catalogs; existing NFO and local artwork discovery.
 - TMDb matching, metadata editing, optional Fanart.tv artwork, and cached ffprobe inspection.
 - NFO/artwork write plans, movie/TV rename previews and background execution, jobs and audit history.
+- Explicit background TV season scrape-and-write with persisted per-target results, cancellation and eligible-failed-only retry (no global rollback).
 - Scheduled scans, provider proxies, Webhooks and source-scoped MCP automation with browser approval for movie file writes.
 - English/Chinese UI, light/dark/system themes, responsive PWA; one non-root container, embedded Vue UI, Go server and SQLite WAL.
 

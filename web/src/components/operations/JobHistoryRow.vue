@@ -22,11 +22,12 @@ function jobLabel(kind = ''): string {
     </div>
 
     <div class="history-status-group">
+      <span v-if="job.kind === 'tv_season_scrape'" class="tv-job-hint">{{ labels.tvJobSeasonHint }}</span>
       <span class="history-state-pill font-code" :class="`state-pill--${job.state}`">
         {{ labels[`jobState_${job.state}`] || job.state }}
       </span>
       <button
-        v-if="['failed', 'cancelled', 'interrupted'].includes(job.state)"
+        v-if="job.kind !== 'tv_season_scrape' && ['failed', 'cancelled', 'interrupted'].includes(job.state)"
         class="btn btn-ghost btn-xs btn-retry"
         type="button"
         @click="emit('retry', job.id)"
@@ -118,6 +119,13 @@ function jobLabel(kind = ''): string {
   display: flex;
   align-items: center;
   gap: 8px;
+}
+
+.tv-job-hint {
+  max-width: 180px;
+  font-size: 11px;
+  overflow-wrap: anywhere;
+  color: var(--on-surface-variant);
 }
 
 .history-state-pill {

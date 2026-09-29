@@ -60,9 +60,19 @@ TV show matching fetches only locally discovered seasons, replaces the show's sa
 
 Manual NFO/artwork/rename previews show scope and intended changes. Execute only after explicit review, on writable mounts; apply rechecks paths and conflicts. Existing symlink/non-regular sidecar targets are blocked. Same-directory temporary files and atomic replacement are used where supported; **no durable sidecar backups or cross-file global rollback exist**. The NFO Raw tab is not a promise of a free-form XML editor or alternate Plex/Jellyfin serialization.
 
+### Background season scrape and write
+
+Select a **season** in TV shows to open **Background season scrape & write**. This is separate from the existing synchronous toolbar Scrape/candidate action. The show must already have a saved TMDb match and writable, available targets. Read the replacement disclosure, then explicitly confirm **Replace metadata & write NFO in background**. Unsaved edits are not submitted. Only locally indexed episode files and one season NFO are included; there is no full-show or individual-episode background batch action.
+
+The panel rediscovers the newest 20 season tasks on navigation/reload and lets you select a persisted result. Each serialized polling cycle reads one bounded history page and one selected exact result (2 seconds with active work, 10 seconds idle, 30 seconds after read errors; reads time out after 15 seconds). Target rendering is paged at 50 rows, with at most 1001 targets in the response. Tasks outside this history window are not discovered by the panel. Navigation disposes/invalidates reads, not server work; mutations are never automatically repeated. A lost response may conceal a successful enqueue, cancellation or retry: refresh and inspect persisted results before another explicit operation.
+
+Read **per-target results**, not just overall progress: metadata saved, verified NFO publication and partial results are distinct. **Needs review** means a file may have been published even if publication is not confirmed. Inspect the actual files and Audit; there is no automatic review-clear action, rollback or backup. Cancel stops remaining work cooperatively, retaining completed writes. **Retry eligible failed targets & write NFO** uses the dedicated failed-only endpoint, at most twice; it cannot replay successes, untouched pending targets or needs-review targets. Generic retry in Jobs is unavailable for these TV tasks; return to the season panel.
+
+Terminal observations refresh availability and clean details through the inspector's existing deferred-refresh guard. Dirty drafts, edit mode and artwork/file workshops are retained; missing/uncertain targets block new writes and scoped retries. Pending background requests and active/unverified season jobs also disable competing synchronous actions for the selected season. Navigation/reload still does not persist drafts. Backend revalidation remains authoritative under races; an enqueue/retry conflict is not a reason to bypass validation.
+
 ### Persisted TV season scrape-and-write API
 
-This additive API explicitly replaces locally indexed episode metadata and writes season/episode NFOs in the background. It does **not** change synchronous scrape/select endpoints or make browser candidate selection read-only. It requires an already TMDb-matched show, an enabled source, and writable, validated targets. No new UI controls, missing-episode inventory, TV field locks or raw XML editor are implied.
+This additive API explicitly replaces locally indexed episode metadata and writes season/episode NFOs in the background. It does **not** change synchronous scrape/select endpoints or make browser candidate selection read-only. It requires an already TMDb-matched show, an enabled source, and writable, validated targets. The season panel above consumes this API. Missing-episode inventory, TV field locks and a raw XML editor are not implemented.
 
 | Request | Result |
 | --- | --- |

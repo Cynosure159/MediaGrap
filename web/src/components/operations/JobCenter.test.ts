@@ -35,4 +35,13 @@ describe('JobCenter', () => {
     await buttons[0].trigger('click')
     expect(wrapper.emitted('retry')).toEqual([[8]])
   })
+  it('never offers generic retry for TV season jobs', () => {
+    const wrapper = mount(JobCenter, { props: { labels, streamState: 'connected', jobs: [
+      { id: 10, kind: 'tv_season_scrape', state: 'failed', progressCurrent: 1, message: '', errorMessage: '' },
+      { id: 11, kind: 'tv_season_scrape', state: 'interrupted', progressCurrent: 0, message: '', errorMessage: '' },
+    ] } })
+    expect(wrapper.findAll('.btn-retry')).toHaveLength(0)
+    expect(wrapper.text()).toContain('tvJobSeasonHint')
+  })
+
 })
