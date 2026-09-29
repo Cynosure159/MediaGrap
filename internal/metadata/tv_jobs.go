@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"os"
 	"path/filepath"
 	"strings"
 	"time"
@@ -27,7 +28,7 @@ var ErrTVEnqueueChanged = errors.New("the catalog or job database changed during
 type TVJobRunner interface {
 	RegisterJobHandler(string, func(context.Context, jobs.Job, func(int, string)) error)
 	Job(context.Context, int64) (jobs.Job, error)
-	Allowed(string) bool
+	OpenTVJobRoot(string) (*os.Root, error)
 }
 
 // TVJobService owns only the explicit persisted season scrape-and-write operation.
@@ -379,7 +380,7 @@ func (s *TVJobService) RetryFailed(ctx context.Context, id int64) (TVJobResult, 
 		return TVJobResult{}, err
 	}
 	defer tx.Rollback()
-	result, err := tx.ExecContext(ctx, `UPDATE jobs SET state='queued',retry_count=retry_count+1,started_at=NULL,completed_at=NULL,next_run_at=NULL,error_message='',message='TV failed targets retry queued',updated_at=datetime('now') WHERE id=? AND kind=? AND state IN ('failed','cancelled','interrupted') AND retry_count<max_retries AND EXISTS(SELECT 1 FROM tv_season_jobs WHERE job_id=jobs.id AND execution_active=0 AND identity_invalidated=0) AND EXISTS(SELECT 1 FROM tv_season_job_targets WHERE job_id=jobs.id AND status='failed' AND identity_invalidated=0) AND NOT EXISTS(SELECT 1 FROM tv_season_jobs other JOIN jobs j ON j.id=other.job_id JOIN tv_season_jobs own ON own.job_id=jobs.id WHERE other.show_id=own.show_id AND other.season_number=own.season_number AND other.job_id!=own.job_id AND (j.state IN ('queued','running') OR other.execution_active=1))`, id, TVSeasonJobKind)
+	result, err := tx.ExecContext(ctx, `UPDATE jobs SET state='queued',progress_current=(SELECT COUNT(*) FROM tv_season_job_targets WHERE job_id=jobs.id AND status='succeeded'),retry_count=retry_count+1,started_at=NULL,completed_at=NULL,next_run_at=NULL,error_message='',message='TV failed targets retry queued',updated_at=datetime('now') WHERE id=? AND kind=? AND state IN ('failed','cancelled','interrupted') AND retry_count<max_retries AND EXISTS(SELECT 1 FROM tv_season_jobs WHERE job_id=jobs.id AND execution_active=0 AND identity_invalidated=0) AND EXISTS(SELECT 1 FROM tv_season_job_targets WHERE job_id=jobs.id AND status='failed' AND identity_invalidated=0) AND NOT EXISTS(SELECT 1 FROM tv_season_jobs other JOIN jobs j ON j.id=other.job_id JOIN tv_season_jobs own ON own.job_id=jobs.id WHERE other.show_id=own.show_id AND other.season_number=own.season_number AND other.job_id!=own.job_id AND (j.state IN ('queued','running') OR other.execution_active=1))`, id, TVSeasonJobKind)
 	if err != nil {
 		return TVJobResult{}, err
 	}
@@ -501,8 +502,9 @@ func (s *TVJobService) run(ctx context.Context, job jobs.Job, progress func(int,
 	for _, t := range targets {
 		if t.Status == "succeeded" {
 			completed++
-			continue
 		}
+	}
+	for _, t := range targets {
 		if t.Status != "pending" || t.attempt != job.RetryCount {
 			continue
 		}

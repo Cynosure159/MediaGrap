@@ -103,23 +103,17 @@ func tvInspect(root *os.Root, path string, sidecar bool) (tvFingerprint, error) 
 }
 
 func (s *TVJobService) openRoot(b tvJobSnapshot) (*os.Root, error) {
-	if !s.runner.Allowed(b.RootPath) {
+	root, err := s.runner.OpenTVJobRoot(b.RootPath)
+	if err != nil {
 		return nil, ErrTVJobConflict
 	}
-	info, err := os.Lstat(b.RootPath)
-	if err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 || info.Mode().Perm()&0500 != 0500 {
+	info, err := root.Stat(".")
+	if err != nil || !info.IsDir() || info.Mode().Perm()&0500 != 0500 {
+		root.Close()
 		return nil, ErrTVJobConflict
 	}
 	id, err := tvIdentity(info)
 	if err != nil || (b.RootIdentity != "" && id != b.RootIdentity) {
-		return nil, ErrTVJobConflict
-	}
-	root, err := os.OpenRoot(b.RootPath)
-	if err != nil {
-		return nil, ErrTVJobConflict
-	}
-	opened, err := root.Stat(".")
-	if err != nil || !os.SameFile(info, opened) {
 		root.Close()
 		return nil, ErrTVJobConflict
 	}

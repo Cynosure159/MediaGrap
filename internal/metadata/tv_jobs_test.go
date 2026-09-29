@@ -42,6 +42,12 @@ func (r *tvTestRunner) RegisterJobHandler(kind string, h func(context.Context, j
 func (r *tvTestRunner) Job(ctx context.Context, id int64) (jobs.Job, error) {
 	return r.service.Get(ctx, id)
 }
+func (r *tvTestRunner) OpenTVJobRoot(path string) (*os.Root, error) {
+	if !r.Allowed(path) {
+		return nil, ErrTVJobConflict
+	}
+	return os.OpenRoot(path)
+}
 func (r *tvTestRunner) Allowed(path string) bool {
 	if r.allowed != nil {
 		return r.allowed(path)
@@ -758,6 +764,74 @@ func TestTVSeasonJobExistingNFOReplacementAndContentConflict(t *testing.T) {
 				if e != nil || ep.Title != "Remote 1" {
 					t.Fatalf("replacement: %+v %v", ep, e)
 				}
+			}
+		})
+	}
+}
+
+func TestTVSeasonJobRetryProgressRetainsNonPrefixSuccesses(t *testing.T) {
+	for _, pending := range []bool{false, true} {
+		t.Run(fmt.Sprint(pending), func(t *testing.T) {
+			f := newTVJobFixture(t, 4)
+			r := f.enqueue(t)
+			completeFetch := f.p.fetch
+			f.p.fetch = func(context.Context) ([]TVEpisodeDetails, error) {
+				return []TVEpisodeDetails{{SeasonNumber: 1, EpisodeNumber: 2, Title: "Two"}, {SeasonNumber: 1, EpisodeNumber: 4, Title: "Four"}}, nil
+			}
+			recordProgress := func(current int, _ string) {
+				f.exec(t, `UPDATE jobs SET progress_current=? WHERE id=?`, current, r.Job.ID)
+			}
+			if err := f.run(t, r.Job.ID, recordProgress); err == nil {
+				t.Fatal("expected initial failures")
+			}
+			r = f.result(t, r.Job.ID)
+			if r.Job.ProgressCurrent != 5 || r.Counts["succeeded"] != 3 {
+				t.Fatalf("initial progress: %+v", r)
+			}
+			if pending {
+				// Simulate an untouched target from an earlier cancelled attempt. It must
+				// remain excluded rather than completing the original total during retry.
+				f.exec(t, `UPDATE tv_season_job_targets SET status='pending' WHERE target_id=4`)
+			}
+			retried, err := f.s.RetryFailed(t.Context(), r.Job.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if retried.Job.ProgressCurrent != 3 || retried.Job.ProgressTotal != 5 {
+				t.Fatalf("queued retry progress: %+v", retried.Job)
+			}
+			var eventProgress int
+			if err = f.db.QueryRow(`SELECT progress_current FROM job_events WHERE job_id=? ORDER BY id DESC LIMIT 1`, r.Job.ID).Scan(&eventProgress); err != nil || eventProgress != 3 {
+				t.Fatalf("retry event progress: %d %v", eventProgress, err)
+			}
+			f.p.fetch = func(ctx context.Context) ([]TVEpisodeDetails, error) {
+				job, e := f.runner.Job(ctx, r.Job.ID)
+				if e != nil || job.ProgressCurrent != 3 || job.ProgressTotal != 5 {
+					t.Fatalf("provider-fetch progress: %+v %v", job, e)
+				}
+				return completeFetch(ctx)
+			}
+			observed := []int{}
+			err = f.run(t, r.Job.ID, func(current int, message string) {
+				observed = append(observed, current)
+				recordProgress(current, message)
+			})
+			if (err != nil) != pending {
+				t.Fatalf("retry outcome: %v", err)
+			}
+			want := []int{4, 5}
+			if pending {
+				want = []int{4}
+			}
+			if fmt.Sprint(observed) != fmt.Sprint(want) {
+				t.Fatalf("regressing/double-counted progress: %v want %v", observed, want)
+			}
+			r = f.result(t, r.Job.ID)
+			if r.Job.ProgressTotal != 5 || r.Job.ProgressCurrent != want[len(want)-1] {
+				t.Fatalf("final progress: %+v", r)
+			}
+			if pending && (r.Counts["pending"] != 1 || r.Job.State != "failed") {
+				t.Fatalf("incomplete retry claimed completion: %+v", r)
 			}
 		})
 	}
