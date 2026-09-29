@@ -1,12 +1,21 @@
 <script setup lang="ts">
 import { computed } from 'vue'
+import MovieFieldLock from './MovieFieldLock.vue'
 import type { MovieDraft } from './MovieOverviewTab.vue'
 
 const props = defineProps<{
   draft: MovieDraft
   isEditing: boolean
+  locksDisabled?: boolean
   labels: Record<string, string>
 }>()
+
+const emit = defineEmits<{ toggleLock: [field: string] }>()
+
+const yearInput = computed({
+  get: () => props.draft.year ?? '',
+  set: (value: string | number) => { props.draft.year = value === '' ? null : Number(value) },
+})
 
 const genresInput = computed({
   get: () => props.draft.genres.join(', '),
@@ -20,12 +29,15 @@ const genresInput = computed({
   <div class="meta-blocks-grid">
     <!-- Row 1, Col 1: Release Date -->
     <div class="meta-card">
-      <span class="card-label-caps">{{ labels.releaseDate || '上映日期' }}</span>
+      <div class="meta-card-header">
+        <span class="card-label-caps">{{ labels.releaseDate || '上映日期' }}</span>
+        <MovieFieldLock field="year" :field-label="labels.releaseDate || 'year'" :locked-fields="draft.lockedFields" :disabled="!isEditing || locksDisabled" :labels="labels" @toggle="emit('toggleLock', $event)" />
+      </div>
       <div v-if="!isEditing" class="meta-val font-code">
-        {{ draft.year || '—' }}
+        {{ draft.year ?? '—' }}
       </div>
       <div v-else class="meta-input-wrap">
-        <input v-model="draft.year" type="number" class="card-input font-code" :placeholder="labels.yearPlaceholder || 'YYYY'" />
+        <input v-model="yearInput" :aria-label="labels.releaseDate" type="number" class="card-input font-code" :placeholder="labels.yearPlaceholder || 'YYYY'" />
         <svg viewBox="0 0 24 24" fill="currentColor" width="14" height="14" class="meta-field-icon">
           <path d="M19 3h-1V1h-2v2H8V1H6v2H5c-1.11 0-1.99.9-1.99 2L3 19c0 1.1.89 2 2 2h14c1.1 0 2-.9 2-2V5c0-1.1-.9-2-2-2zm0 16H5V8h14v11zM7 10h5v5H7z"/>
         </svg>
@@ -34,7 +46,10 @@ const genresInput = computed({
 
     <!-- Row 1, Col 2: Genres (Pill Badges) -->
     <div class="meta-card">
-      <span class="card-label-caps">{{ labels.genres || '类型' }}</span>
+      <div class="meta-card-header">
+        <span class="card-label-caps">{{ labels.genres || '类型' }}</span>
+        <MovieFieldLock field="genres" :field-label="labels.genres || 'genres'" :locked-fields="draft.lockedFields" :disabled="!isEditing || locksDisabled" :labels="labels" @toggle="emit('toggleLock', $event)" />
+      </div>
       <div v-if="!isEditing" class="genres-pills-list">
         <span v-for="g in draft.genres" :key="g" class="genre-tag-pill">
           {{ g }}
@@ -45,7 +60,7 @@ const genresInput = computed({
       </div>
       <input
         v-else
-        v-model="genresInput"
+        v-model="genresInput" :aria-label="labels.genres"
         type="text"
         class="card-input"
         :placeholder="labels.genresPlaceholder || '剧情, 动作, 历史'"
@@ -54,29 +69,38 @@ const genresInput = computed({
 
     <!-- Row 2, Col 1: Director -->
     <div class="meta-card">
-      <span class="card-label-caps">{{ labels.director || '导演' }}</span>
+      <div class="meta-card-header">
+        <span class="card-label-caps">{{ labels.director || '导演' }}</span>
+        <MovieFieldLock field="directors" :field-label="labels.director || 'directors'" :locked-fields="draft.lockedFields" :disabled="!isEditing || locksDisabled" :labels="labels" @toggle="emit('toggleLock', $event)" />
+      </div>
       <div v-if="!isEditing" class="meta-val meta-val-highlight">
         {{ draft.director || '—' }}
       </div>
-      <input v-else v-model="draft.director" type="text" class="card-input" :placeholder="labels.directorPlaceholder || '导演'" />
+      <input v-else v-model="draft.director" :aria-label="labels.director" type="text" class="card-input" :placeholder="labels.directorPlaceholder || '导演'" />
     </div>
 
     <!-- Row 2, Col 2: Writers -->
     <div class="meta-card">
-      <span class="card-label-caps">{{ labels.writers || '编剧' }}</span>
+      <div class="meta-card-header">
+        <span class="card-label-caps">{{ labels.writers || '编剧' }}</span>
+        <MovieFieldLock field="writers" :field-label="labels.writers || 'writers'" :locked-fields="draft.lockedFields" :disabled="!isEditing || locksDisabled" :labels="labels" @toggle="emit('toggleLock', $event)" />
+      </div>
       <div v-if="!isEditing" class="meta-val" :title="draft.writers">
         {{ draft.writers || '—' }}
       </div>
-      <input v-else v-model="draft.writers" type="text" class="card-input" :placeholder="labels.writerPlaceholder || '编剧、剧本'" />
+      <input v-else v-model="draft.writers" :aria-label="labels.writers" type="text" class="card-input" :placeholder="labels.writerPlaceholder || '编剧、剧本'" />
     </div>
 
     <!-- Row 3: Studio / Production (Full Width across 2 columns) -->
     <div class="meta-card meta-card-full">
-      <span class="card-label-caps">{{ labels.studio || '制作公司' }}</span>
+      <div class="meta-card-header">
+        <span class="card-label-caps">{{ labels.studio || '制作公司' }}</span>
+        <MovieFieldLock field="studios" :field-label="labels.studio || 'studios'" :locked-fields="draft.lockedFields" :disabled="!isEditing || locksDisabled" :labels="labels" @toggle="emit('toggleLock', $event)" />
+      </div>
       <div v-if="!isEditing" class="meta-val" :title="draft.studio">
         {{ draft.studio || '—' }}
       </div>
-      <input v-else v-model="draft.studio" type="text" class="card-input" :placeholder="labels.studioPlaceholder || '制作公司'" />
+      <input v-else v-model="draft.studio" :aria-label="labels.studio" type="text" class="card-input" :placeholder="labels.studioPlaceholder || '制作公司'" />
     </div>
   </div>
 </template>
@@ -106,6 +130,14 @@ const genresInput = computed({
   max-width: 100%;
   box-sizing: border-box;
   overflow: hidden;
+}
+
+.meta-card-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  flex-wrap: wrap;
 }
 
 .meta-card-full {

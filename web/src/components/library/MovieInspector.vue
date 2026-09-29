@@ -41,10 +41,10 @@ const showScraperModal = shallowRef(false)
 const showNfoPreview = shallowRef(false)
 const writePlan = shallowRef<api.WritePlan | null>(null)
 const isEditing = shallowRef(false)
+// Serialize mutations across selections; only the pending operation releases this flag.
 const isSaving = shallowRef(false)
 const isLoading = shallowRef(false)
 const error = shallowRef<string | null>(null)
-const isLocked = shallowRef(false)
 const availability = shallowRef<'ready' | 'checking' | 'missing' | 'uncertain'>('ready')
 const mutationsBlocked = computed(() => availability.value !== 'ready')
 let selectionGeneration = 0
@@ -83,7 +83,20 @@ const draft = reactive<MovieDraft>({
   votes: null,
   contentRating: '',
   cast: [],
+  lockedFields: [],
 })
+
+const scraperLabels = computed(() => ({
+  ...props.labels,
+  matchingItems: props.labels.movieCandidateDisclosure || 'matches. Selection uses saved locks, discards unsaved edits/locks, and immediately writes NFO. Save first to protect changes.',
+}))
+
+function toggleFieldLock(field: string) {
+  if (!isEditing.value || isSaving.value) return
+  draft.lockedFields = draft.lockedFields.includes(field)
+    ? draft.lockedFields.filter(value => value !== field)
+    : [...draft.lockedFields, field]
+}
 
 const cleanDraft = shallowRef('')
 const draftIsDirty = computed(() => JSON.stringify(draft) !== cleanDraft.value)
@@ -128,8 +141,8 @@ ${genresXml}
 
 function applyMetadataToDraft(meta: Partial<api.Metadata>, fallbackTitle = '', fallbackYear: number | null = null) {
   draft.title = meta.title || fallbackTitle
-  draft.originalTitle = meta.originalTitle || fallbackTitle
-  draft.year = meta.year ?? fallbackYear
+  draft.originalTitle = meta.originalTitle ?? fallbackTitle
+  draft.year = meta.year ?? (meta.title || meta.lockedFields?.includes('year') ? null : fallbackYear)
   draft.overview = meta.overview || ''
   draft.runtimeMinutes = meta.runtimeMinutes ?? null
   draft.genres = [...(meta.genres || [])]
@@ -142,6 +155,7 @@ function applyMetadataToDraft(meta: Partial<api.Metadata>, fallbackTitle = '', f
   draft.writers = (meta.writers || []).join(', ')
   draft.studio = (meta.studios || []).join(', ')
   draft.cast = [...(meta.cast || [])]
+  draft.lockedFields = [...(meta.lockedFields || [])]
   cleanDraft.value = JSON.stringify(draft)
 }
 
@@ -159,7 +173,7 @@ function buildMetadataPayload(): api.Metadata {
     year: draft.year,
     overview: draft.overview,
     runtimeMinutes: draft.runtimeMinutes,
-    genres: draft.genres,
+    genres: [...draft.genres],
     posterUrl: draft.posterUrl,
     backdropUrl: draft.backdropUrl,
     rating: draft.rating,
@@ -168,8 +182,8 @@ function buildMetadataPayload(): api.Metadata {
     directors: splitValues(draft.director),
     writers: splitValues(draft.writers),
     studios: splitValues(draft.studio),
-    cast: draft.cast,
-    lockedFields: [],
+    cast: [...draft.cast],
+    lockedFields: [...draft.lockedFields],
   }
 }
 
@@ -185,7 +199,7 @@ async function loadDetail(id: number) {
     if (requestSequence !== detailRequestSequence || props.itemId !== id) return
     detail.value = result
     applyMetadataToDraft(result.metadata, result.item.titleHint, result.item.yearHint)
-    if (result.item.posterUrl) draft.posterUrl = result.item.posterUrl
+    if (!result.metadata.title && !draft.lockedFields.includes('posterUrl') && result.item.posterUrl) draft.posterUrl = result.item.posterUrl
     cleanDraft.value = JSON.stringify(draft)
   } catch (caught) {
     if (requestSequence !== detailRequestSequence || props.itemId !== id || controller.signal.aborted) return
@@ -205,7 +219,6 @@ watch(() => props.itemId, id => {
   showScraperModal.value = false
   showNfoPreview.value = false
   writePlan.value = null
-  isLocked.value = false
   isEditing.value = false
   if (id) {
     if (props.activeTab === undefined) localActiveTab.value = 'overview'
@@ -242,7 +255,7 @@ const { retry: retryScanRefresh, waitForCheck } = useInspectorScanRefresh(
       detail.value = result
       error.value = null
       applyMetadataToDraft(result.metadata, result.item.titleHint, result.item.yearHint)
-      if (result.item.posterUrl) draft.posterUrl = result.item.posterUrl
+      if (!result.metadata.title && !draft.lockedFields.includes('posterUrl') && result.item.posterUrl) draft.posterUrl = result.item.posterUrl
       cleanDraft.value = JSON.stringify(draft)
     } catch (caught) {
       if (!isCurrent() || sequence !== detailRequestSequence || props.itemId !== id) return
@@ -267,16 +280,17 @@ function cancelEditing() {
   isEditing.value = false
 }
 
-async function writeNfoToDisk(payload: api.Metadata) {
-  if (!props.itemId) return
-  const plan = await api.previewNfo(props.csrfToken, props.itemId, payload)
-  if (plan?.id) {
-    await api.applyNfo(props.csrfToken, plan.id)
+async function writeNfoToDisk(id: number, payload: api.Metadata, current: () => boolean) {
+  const plan = await api.previewNfo(props.csrfToken, id, payload)
+  if (!current() || !await waitForCheck() || !current()) return
+  if (mutationsBlocked.value) {
+    throw new Error(props.labels.metadataSavedNfoNotWritten || 'Metadata saved, but NFO was not written because the target is missing or could not be verified. Retry availability before writing NFO.')
   }
+  if (plan?.id) await api.applyNfo(props.csrfToken, plan.id)
 }
 
 async function handleSaveAndWrite() {
-  if (mutationsBlocked.value) return
+  if (mutationsBlocked.value || isSaving.value) return
   if (!props.itemId || !detail.value) return
   const generation = selectionGeneration
   const current = () => !disposed && generation === selectionGeneration
@@ -291,7 +305,7 @@ async function handleSaveAndWrite() {
       error.value = props.labels.metadataSavedNfoNotWritten || 'Metadata saved, but NFO was not written because the target is missing or could not be verified. Retry availability before writing NFO.'
       return
     }
-    await writeNfoToDisk(payload)
+    await writeNfoToDisk(props.itemId, payload, current)
     if (!current()) return
     await loadDetail(props.itemId)
     if (!current()) return
@@ -301,12 +315,12 @@ async function handleSaveAndWrite() {
     if (!current()) return
     error.value = caught instanceof Error ? caught.message : props.labels.errorSaveMetadata
   } finally {
-    if (current()) isSaving.value = false
+    isSaving.value = false
   }
 }
 
 async function handleCandidateSelect(candidate: api.Candidate) {
-  if (mutationsBlocked.value) return
+  if (mutationsBlocked.value || isSaving.value) return
   if (!props.itemId) return
   const generation = selectionGeneration
   const current = () => !disposed && generation === selectionGeneration
@@ -325,30 +339,31 @@ async function handleCandidateSelect(candidate: api.Candidate) {
     error.value = caught instanceof Error ? caught.message : props.labels.errorApplyCandidate
     showScraperModal.value = false
   } finally {
-    if (current()) isSaving.value = false
+    isSaving.value = false
   }
 }
 
 async function triggerNfoPreview() {
-  if (mutationsBlocked.value) return
+  if (mutationsBlocked.value || isSaving.value) return
   if (!props.itemId || !detail.value) return
   const generation = selectionGeneration
   const current = () => !disposed && generation === selectionGeneration
   isSaving.value = true
   try {
-    writePlan.value = await api.previewNfo(props.csrfToken, props.itemId, buildMetadataPayload())
+    const plan = await api.previewNfo(props.csrfToken, props.itemId, buildMetadataPayload())
     if (!current()) return
+    writePlan.value = plan
     showNfoPreview.value = true
   } catch (caught) {
     if (!current()) return
     error.value = caught instanceof Error ? caught.message : props.labels.errorPreviewNfo
   } finally {
-    if (current()) isSaving.value = false
+    isSaving.value = false
   }
 }
 
 async function handleApplyNfo() {
-  if (mutationsBlocked.value) return
+  if (mutationsBlocked.value || isSaving.value) return
   if (!writePlan.value) return
   const generation = selectionGeneration
   const current = () => !disposed && generation === selectionGeneration
@@ -358,12 +373,13 @@ async function handleApplyNfo() {
     if (!current()) return
     showNfoPreview.value = false
     if (props.itemId) await loadDetail(props.itemId)
+    if (!current()) return
     emit('metadataSaved')
   } catch (caught) {
     if (!current()) return
     error.value = caught instanceof Error ? caught.message : props.labels.errorWriteNfo
   } finally {
-    if (current()) isSaving.value = false
+    isSaving.value = false
   }
 }
 </script>
@@ -378,15 +394,16 @@ async function handleApplyNfo() {
       :mutations-blocked="mutationsBlocked"
       :is-editing="isEditing"
       :is-saving="isSaving"
-      :is-scraping="false"
-      :is-locked="isLocked"
+      :is-scraping="isSaving"
+      :is-locked="false"
+      :hide-lock="true"
+      :save-label="labels.saveAndWriteNfo || 'Save & write NFO'"
       :labels="labels"
       @select-tab="selectTab"
       @toggle-edit="isEditing = !isEditing"
       @cancel-edit="cancelEditing"
       @save-edit="handleSaveAndWrite"
-      @scrape="showScraperModal = true"
-      @toggle-lock="isLocked = !isLocked"
+      @scrape="!mutationsBlocked && !isSaving && (showScraperModal = true)"
       @close="emit('close')"
     />
 
@@ -437,7 +454,9 @@ async function handleApplyNfo() {
         :draft="draft"
         :item="detail.item"
         :is-editing="isEditing"
+        :locks-disabled="!isEditing || isSaving"
         :labels="labels"
+        @toggle-lock="toggleFieldLock"
         :inspection="inspection"
         :inspection-loading="isInspectionLoading"
       />
@@ -492,8 +511,8 @@ async function handleApplyNfo() {
       :item-id="itemId"
       :item-title="draft.title || detail.item.titleHint"
       :item-year="draft.year || detail.item.yearHint"
-      :labels="labels"
-      :disabled="mutationsBlocked"
+      :labels="scraperLabels"
+      :disabled="mutationsBlocked || isSaving"
       @select="handleCandidateSelect"
       @close="showScraperModal = false"
     />

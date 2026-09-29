@@ -4,6 +4,7 @@ import * as api from '@/api/library'
 import type { CastMember, MediaInspection, MediaItem } from '@/api/types'
 import TechSpecGrid from './TechSpecGrid.vue'
 import MetadataForm from './MetadataForm.vue'
+import MovieFieldLock from './MovieFieldLock.vue'
 
 export interface MovieDraft {
   title: string
@@ -21,12 +22,14 @@ export interface MovieDraft {
   votes: number | null
   contentRating: string
   cast: CastMember[]
+  lockedFields: string[]
 }
 
 const props = withDefaults(defineProps<{
   draft: MovieDraft
   item: MediaItem
   isEditing: boolean
+  locksDisabled?: boolean
   labels: Record<string, string>
   inspection?: MediaInspection | null
   inspectionLoading?: boolean
@@ -35,8 +38,11 @@ const props = withDefaults(defineProps<{
   inspectionLoading: false,
 })
 
+const emit = defineEmits<{ toggleLock: [field: string] }>()
+
 const resolvedPoster = computed(() => {
   if (props.draft.posterUrl) return props.draft.posterUrl
+  if (props.item.posterUrl) return props.item.posterUrl
   const localPoster = props.item.sidecars.find(s => {
     const filename = s.relativePath.split('/').pop()?.toLowerCase() || ''
     return ['poster', 'folder', 'cover'].some(k => filename === k || filename.startsWith(k + '.'))
@@ -88,26 +94,27 @@ const streamSummary = computed(() => {
 
 <template>
   <section class="overview-view">
+    <p class="lock-help" role="note">{{ labels.movieLocksHelp || 'Field locks protect against provider replacement only after saving. Manual edits remain allowed. Save & write NFO also writes the file. Cancel discards unsaved lock changes.' }}</p>
     <!-- ── 1. Hero Title & Metadata Banner ──────────────────────────── -->
     <div class="hero-banner">
       <div class="hero-main-group">
         <div class="title-cluster">
-          <template v-if="!isEditing">
-            <h1 class="main-title">{{ draft.title || item.titleHint }}</h1>
-            <h2 v-if="draft.originalTitle && draft.originalTitle !== draft.title" class="sub-title">
-              {{ draft.originalTitle }}
-            </h2>
-          </template>
-          <template v-else>
-            <input v-model="draft.title" type="text" class="edit-title-input" :placeholder="labels.titlePlaceholder || '电影名称'" />
-            <input v-model="draft.originalTitle" type="text" class="edit-subtitle-input" :placeholder="labels.origTitlePlaceholder || '原始片名 / 英文名'" />
-          </template>
+          <div class="title-field">
+            <h1 v-if="!isEditing" class="main-title">{{ draft.title || item.titleHint }}</h1>
+            <input v-else v-model="draft.title" type="text" class="edit-title-input" :aria-label="labels.movieTitle" :placeholder="labels.titlePlaceholder" />
+            <MovieFieldLock field="title" :field-label="labels.movieTitle || 'Title'" :locked-fields="draft.lockedFields" :disabled="!isEditing || locksDisabled" :labels="labels" @toggle="emit('toggleLock', $event)" />
+          </div>
+          <div class="title-field">
+            <h2 v-if="!isEditing" class="sub-title">{{ draft.originalTitle || '—' }}</h2>
+            <input v-else v-model="draft.originalTitle" type="text" class="edit-subtitle-input" :aria-label="labels.movieOriginalTitle" :placeholder="labels.origTitlePlaceholder" />
+            <MovieFieldLock field="originalTitle" :field-label="labels.movieOriginalTitle || 'Original title'" :locked-fields="draft.lockedFields" :disabled="!isEditing || locksDisabled" :labels="labels" @toggle="emit('toggleLock', $event)" />
+          </div>
         </div>
 
         <!-- Metadata Strip -->
         <div class="meta-strip">
           <div class="meta-left-group">
-            <span class="meta-item font-code">{{ draft.year ?? item.yearHint ?? '—' }}</span>
+            <span class="meta-item font-code">{{ draft.year ?? '—' }}</span>
             <span class="meta-dot"></span>
             <span class="meta-item">{{ formatRuntime(draft.runtimeMinutes) }}</span>
             
@@ -175,13 +182,14 @@ const streamSummary = computed(() => {
       <!-- ── Right: High-Priority Info + Plot + File Info ── -->
       <div class="details-container">
         <!-- ── Top Priority: Core Metadata Grid ── -->
-        <MetadataForm :draft="draft" :is-editing="isEditing" :labels="labels" />
+        <MetadataForm :draft="draft" :is-editing="isEditing" :locks-disabled="locksDisabled" :labels="labels" @toggle-lock="emit('toggleLock', $event)" />
 
         <!-- ── Plot Summary Card ── -->
         <div class="plot-card">
           <div class="plot-box">
             <div class="plot-header">
               <span class="card-label-caps">{{ labels.plotSummary || '剧情简介' }}</span>
+              <MovieFieldLock field="overview" :field-label="labels.plotSummary || 'Plot summary'" :locked-fields="draft.lockedFields" :disabled="!isEditing || locksDisabled" :labels="labels" @toggle="emit('toggleLock', $event)" />
             </div>
             
             <!-- View Mode: Clean readable text -->
@@ -193,6 +201,7 @@ const streamSummary = computed(() => {
             <textarea
               v-else
               v-model="draft.overview"
+              :aria-label="labels.plotSummary"
               class="plot-textarea"
               rows="4"
               :placeholder="labels.enterPlot || '输入电影剧情简介...'"
@@ -232,6 +241,24 @@ const streamSummary = computed(() => {
 </template>
 
 <style scoped>
+.lock-help {
+  margin: 0;
+  color: var(--on-surface-variant, #c7c4d7);
+  font-size: 12px;
+  line-height: 1.5;
+}
+.title-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+  max-width: 100%;
+}
+.title-field input {
+  max-width: 100%;
+  box-sizing: border-box;
+}
+
 .overview-view {
   position: relative;
   z-index: 1;

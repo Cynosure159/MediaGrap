@@ -38,7 +38,13 @@ Select an item and use **Overview, Artwork, Cast, NFO Raw, File Audit**. TV sele
 
 Movie details include title/original title, year, plot, runtime, genres, rating/votes, certification (preferred language region then US), studios, directors, writers and up to 20 cast members/roles/portrait URLs. Directors/writers/studios can be edited; cast comes from the match. Portrait URLs are not a batch of downloaded local headshots.
 
-### Movie field locks (API contract)
+### Movie field locks
+
+In a movie's **Overview → Edit**, toggle the field lock buttons for title, original title, year, plot, genres, directors, writers and studios. Each button exposes its pressed state and supports native keyboard activation; locked fields remain manually editable. **Save & write NFO** persists the values and the complete lock set, then writes NFO through the existing workflow. Unlock a field and save to allow future provider replacement. **Cancel** restores the last loaded values and locks; it does not roll back a metadata save that already succeeded before an NFO failure. Merely toggling a lock does not protect it yet; navigation/reload discards unsaved changes.
+
+Candidate selection uses **saved** locks, never silently saves the current draft or unsaved lock choices, and still replaces unlocked metadata and immediately writes NFO. Save first if those changes should be protected. Locks on other API-supported fields are retained even though Overview does not expose their controls. Artwork display can use local sidecars independently of the saved artwork URL; locking a URL does not lock local artwork files. TV's temporary toolbar marker is cosmetic, not a persisted field lock.
+
+#### API contract
 
 Movie metadata responses include `lockedFields`, always an array. Save through `POST /api/v1/media/{id}/metadata` with an explicit array to replace the lock set; `[]` unlocks all fields. Omitting `lockedFields` or sending `null` preserves existing locks (an unsaved record starts unlocked). Names are case-sensitive; unknown names reject the save with HTTP 400 `invalid_metadata`, without changing metadata. Duplicates are removed in first-occurrence order.
 
