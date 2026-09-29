@@ -77,6 +77,12 @@ func New(config Config, logger *slog.Logger, build BuildInfo) (*Application, err
 		db.Close()
 		return nil, err
 	}
+	tvJobs := metadata.NewTVJobService(db, metadataService, libraryService, logger)
+	tvJobs.SetBacklogLimit(config.IntegrationBacklogLimit)
+	if err := tvJobs.Recover(context.Background()); err != nil {
+		db.Close()
+		return nil, err
+	}
 	webhookService := webhooks.New(db, config.Webhooks, logger)
 	tokenService := tokens.New(db)
 	automationService := automation.New(db, tokenService, libraryService, metadataService)
@@ -87,7 +93,7 @@ func New(config Config, logger *slog.Logger, build BuildInfo) (*Application, err
 	}
 	mcpHandler := mcp.New(tokenService, libraryService, config.MCPOrigins, logger)
 	mcpHandler.SetAutomation(automationService)
-	handler := httpapi.NewServer(logger, db, httpapi.BuildInfo{Version: build.Version, Commit: build.Commit, BuiltAt: build.BuiltAt}, auth.NewService(db), libraryService, metadataService, settingsService, httpapi.RuntimePaths{SecureSessionCookie: config.SecureSessionCookie, ConfigDir: config.ConfigDir, CacheDir: config.CacheDir, Webhooks: webhookService, MCP: mcpHandler, Automation: automationService})
+	handler := httpapi.NewServer(logger, db, httpapi.BuildInfo{Version: build.Version, Commit: build.Commit, BuiltAt: build.BuiltAt}, auth.NewService(db), libraryService, metadataService, settingsService, httpapi.RuntimePaths{TVJobs: tvJobs, SecureSessionCookie: config.SecureSessionCookie, ConfigDir: config.ConfigDir, CacheDir: config.CacheDir, Webhooks: webhookService, MCP: mcpHandler, Automation: automationService})
 	return &Application{
 		config:     config,
 		automation: automationService,

@@ -222,8 +222,8 @@ func (s *Service) Retry(ctx context.Context, id int64) (Job, error) {
 	if err != nil {
 		return Job{}, err
 	}
-	if job.Kind == "automation_apply" || job.Kind == "automation_task" {
-		return Job{}, errors.New("automation jobs require their scoped retry or a new approved plan")
+	if job.Kind == "automation_apply" || job.Kind == "automation_task" || job.Kind == "tv_season_scrape" {
+		return Job{}, errors.New("this job requires its scoped retry or a new approved plan")
 	}
 	if job.State != StateFailed && job.State != StateCancelled && job.State != StateInterrupted {
 		return Job{}, errors.New("only failed, cancelled, or interrupted jobs can be retried")

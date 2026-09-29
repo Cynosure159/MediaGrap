@@ -54,6 +54,29 @@ TV show matching fetches only locally discovered seasons, replaces the show's sa
 
 Manual NFO/artwork/rename previews show scope and intended changes. Execute only after explicit review, on writable mounts; apply rechecks paths and conflicts. Existing symlink/non-regular sidecar targets are blocked. Same-directory temporary files and atomic replacement are used where supported; **no durable sidecar backups or cross-file global rollback exist**. The NFO Raw tab is not a promise of a free-form XML editor or alternate Plex/Jellyfin serialization.
 
+### Persisted TV season scrape-and-write API
+
+This additive API explicitly replaces locally indexed episode metadata and writes season/episode NFOs in the background. It does **not** change synchronous scrape/select endpoints or make browser candidate selection read-only. It requires an already TMDb-matched show, an enabled source, and writable, validated targets. No new UI controls, missing-episode inventory, TV field locks or raw XML editor are implied.
+
+| Request | Result |
+| --- | --- |
+| `POST /api/v1/tv/shows/{id}/seasons/{season}/scrape-jobs` with `{"operation":"scrape_and_write_nfo"}` | `202`, persisted job and frozen target results |
+| `GET /api/v1/tv/shows/{id}/seasons/{season}/scrape-jobs` | `{items:[...]}`, newest **20** summaries for that show/season; useful after reload |
+| `GET /api/v1/tv/scrape-jobs/{jobId}` | Exact job plus persisted target outcomes |
+| `POST /api/v1/tv/scrape-jobs/{jobId}/retry-failed` | `202`, same job with a scoped retry queued; no request body required |
+
+All reads require the browser session; POST also requires CSRF. Cancellation uses the existing `POST /api/v1/jobs/{id}/cancel`. The enqueue operation literal is mandatory. Scope/identity/active-job conflicts return `409`; exceeding the target limit returns `400`. A conservative `409 tv_enqueue_changed` means another database commit occurred during snapshot preparation: recheck the intended selection and retry enqueue. Even unrelated database activity can cause this rejection; the server does not silently loop.
+
+Exact results contain `job`, `showId`, `seasonNumber`, `provider`, `providerId`, `counts` (all five target statuses), `needsReview`, `retryEligible`, and `targets`. Summaries omit `targets`. Each target has `id` (local to the job), `kind` (`season`/`episode`), `mediaItemId`, `episodeNumber`, **source-relative** `targetPath`, `status`, `metadataSaved`, `nfoWritten`, and a safe `errorMessage` code. The season target's media/episode identity is its first indexed episode anchor, not an additional episode operation. Target IDs are not independently applicable browser write-plan IDs.
+
+Enqueue freezes at most **1000 distinct indexed episode files plus one `season.nfo`** in the first indexed episode's directory. Multi-episode files retain first-episode semantics. No recursive discovery or expected/missing provider inventory is added; duplicate NFO paths are rejected. Root/source/show/provider identity, indexed media identity, directory identity and sidecar before-state are rechecked. Existing NFO reads and generated NFOs are limited to **1 MiB**. Unsupported filesystem identity, symlinks, missing/replaced media, changed paths or conflicts fail closed. A season is fetched once per attempt, not once per episode. Only targeted episode rows are upserted; show metadata, other seasons and unindexed episodes are not replaced.
+
+Target outcomes are `pending`, `running`, `succeeded`, `failed` (known safe failure), and `needs_review`. An episode may have `metadataSaved:true` and `nfoWritten:false`: the database save was not rolled back. The season NFO target does not save episode metadata. `nfoWritten:true` confirms verified publication plus durable result/audit; **false on `needs_review` is not proof that no file was written**. Inspect the actual file and audit before any new explicit operation. There are no automatic backups or global rollback.
+
+**Safe retry exclusions:** only definitively `failed`, non-invalidated targets are requeued, at most **two** scoped retries. Successful targets, untouched cancellation-pending targets, interrupted in-flight targets, ambiguous/published-but-unrecorded targets and all `needs_review` targets are never replayed by retry-failed. Deleted/recreated source/show identity invalidates the entire frozen batch; deleted/recreated media identity excludes its targets, even if IDs/timestamps are reused. History remains readable. Retry/enqueue rejects another queued/running or still-unwinding season execution. `retryEligible` reflects these execution rules, not a guarantee that filesystem/provider revalidation will succeed; the POST is authoritative under races. Generic job retry rejects `tv_season_scrape`.
+
+Cancellation is cooperative: completed writes remain, untouched targets stay pending. Startup changes unresolved running target intents to `needs_review` and never automatically replays them. A retry may finish with an incomplete/failed overall job because excluded pending/review targets remain. Read per-target outcomes rather than interpreting the generic job state as an all-or-nothing transaction.
+
 ## Artwork
 
 Movie artwork groups: `poster`, `fanart`, `clearlogo`, `clearart`, `discart`, `banner`, `landscape`. Fanart.tv movie lookup needs a positive numeric TMDb ID, from a match or explicitly typed NFO `uniqueid type="tmdb"`; IMDb IDs are not interchangeable. An NFO-imported movie need not be rescraped just to get Fanart.tv candidates.
