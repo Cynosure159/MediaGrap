@@ -34,6 +34,8 @@ export function useLibrary(csrfToken: () => string) {
   const isActive = (job: api.Job) =>
     job.state === "queued" || job.state === "running";
   let mediaGeneration = 0;
+  // Membership belongs to the current generation; do not rescan loaded rows.
+  const mediaIDs = new Set<number>();
   let mediaPage = 0;
   let mediaQuery = "";
   let mediaOptions: api.CatalogOptions = {};
@@ -76,11 +78,11 @@ export function useLibrary(csrfToken: () => string) {
         mediaOptions,
         controller.signal,
       );
-      if (generation !== mediaGeneration) return;
-      const seen = new Set(mediaItems.value.map((item) => item.id));
+      if (generation !== mediaGeneration || controller.signal.aborted) return;
       const incoming = res.items.filter((item) => {
-        if (seen.has(item.id)) return false;
-        seen.add(item.id);
+        const id = item.id;
+        if (mediaIDs.has(id)) return false;
+        mediaIDs.add(id);
         return true;
       });
       if (
@@ -105,6 +107,7 @@ export function useLibrary(csrfToken: () => string) {
     if (disposed) return;
     mediaController?.abort();
     mediaGeneration++;
+    mediaIDs.clear();
     mediaPage = 0;
     mediaQuery = query;
     mediaOptions = { ...options };
@@ -114,7 +117,12 @@ export function useLibrary(csrfToken: () => string) {
   }
 
   async function loadMoreMedia() {
-    if (mediaLoading.value || (mediaPage > 0 && !mediaHasMore.value)) return;
+    if (
+      disposed ||
+      mediaLoading.value ||
+      (mediaPage > 0 && !mediaHasMore.value)
+    )
+      return;
     await fetchMediaBatch(mediaGeneration, mediaPage + 1);
   }
 
