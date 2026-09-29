@@ -6,7 +6,7 @@ Contributions should be small, reviewable changes to the current implementation,
 
 ## Local setup
 
-Prerequisites: **Go 1.26+**, **Node 24.15+**, **npm 11+**, Make; Python 3 and Docker for source-distribution checks. [go.mod](../go.mod), [web/package-lock.json](../web/package-lock.json) and [Dockerfile](../Dockerfile) define dependencies/build inputs. RTK is optional; standard commands below work without any developer-home configuration or plugin.
+Prerequisites: **Go 1.26.1+** (the floor in `go.mod`), **Node 24.15+**, **npm 11+**, Make and Python 3 for checks; Docker for source-distribution image checks. [go.mod](../go.mod), [web/package-lock.json](../web/package-lock.json) and [Dockerfile](../Dockerfile) define dependencies/build inputs. RTK is optional; standard commands below work without any developer-home configuration or plugin.
 
 ```sh
 npm --prefix web ci
@@ -35,11 +35,21 @@ A fresh Go-only source build has a fallback page until the UI is built/copied. `
 
 ## Checks
 
-Run from the repository root:
+After the explicit dependency setup above, run from the repository root:
 
 ```sh
-# Fail when formatting differs, rather than merely printing a diff.
-test -z "$(gofmt -l cmd internal)"
+make check
+```
+
+This is also the CI `Go and web checks` entry point. It checks toolchain floors and installed web tools first, then runs the following gates **sequentially and fail-fast**, even with `make -j check`. It never runs `make format`, `npm ci` or runtime installation/upgrade commands. An old/missing tool or missing web dependencies produces an actionable error rather than being repaired implicitly. CI selects Node 24.15.0 and the Go version from `go.mod`.
+
+The equivalent individual gates are:
+
+```sh
+# Stop on command errors, including gofmt parser errors with no stdout.
+set -e
+files=$(gofmt -l cmd internal)
+if [ -n "$files" ]; then printf '%s\n' "$files"; exit 1; fi
 go vet ./...
 go test -race ./...
 python3 -m unittest discover -s scripts -p 'test_*.py'
@@ -48,6 +58,8 @@ npm --prefix web run test
 npm --prefix web run build
 git diff --check
 ```
+
+Checks do not intentionally rewrite tracked source or dependency manifests/locks. They are not an artifact-free or offline build: Go uses its normal environment/module cache and may retrieve dependencies; Python/TypeScript/Vite/Vitest may write ignored caches and `web/dist`. The web build does not copy assets into the Go embed directory or build a development binary (`make build` does). `git diff --check` detects whitespace errors, not a clean working tree; review `git diff` and `git status` separately. The runner preserves caller environment, including `NODE_OPTIONS` and Go flags.
 
 There is **no separate frontend lint script**. Typecheck, Vitest and the production build are the actual gates; do not report a nonexistent lint command as passed. If a local Node version's experimental Web Storage conflicts with jsdom, use `NODE_OPTIONS=--no-experimental-webstorage npm --prefix web run test` and record why. `make format` changes Go files; use it deliberately, not during a read-only review.
 

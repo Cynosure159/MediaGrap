@@ -32,27 +32,13 @@ jobs:
           go-version-file: go.mod
       - uses: actions/setup-node@v5
         with:
-          node-version: "24"
+          node-version: "24.15.0"
           cache: npm
           cache-dependency-path: web/package-lock.json
-      - name: Go format check
-        run: |
-          files=$(gofmt -l cmd internal)
-          if [ -n "$files" ]; then printf '%s\n' "$files"; exit 1; fi
-      - name: Go static checks
-        run: go vet ./...
-      - name: Go tests with race detector
-        run: go test -race ./...
-      - name: Release script tests
-        run: python3 -m unittest discover -s scripts -p 'test_*.py'
       - name: Install web dependencies
         run: npm --prefix web ci
-      - name: Web typecheck
-        run: npm --prefix web run typecheck
-      - name: Web tests
-        run: npm --prefix web run test
-      - name: Web production build
-        run: npm --prefix web run build
+      - name: Run shared checks
+        run: make check
 
   docker:
     name: Docker (${{ matrix.arch }})
