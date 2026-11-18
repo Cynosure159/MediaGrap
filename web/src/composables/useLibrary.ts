@@ -1,4 +1,5 @@
 import { computed, getCurrentScope, onScopeDispose, shallowRef } from "vue";
+import { savedSort, movieSorts } from "./catalogSort";
 import * as api from "@/api/library";
 
 export function useLibrary(csrfToken: () => string) {
@@ -36,7 +37,7 @@ export function useLibrary(csrfToken: () => string) {
   let mediaGeneration = 0;
   let mediaPage = 0;
   let mediaQuery = "";
-  let mediaOptions: api.CatalogOptions = {};
+  let mediaOptions: api.CatalogOptions = { sort: savedSort("movies", movieSorts) };
   let mediaController: AbortController | undefined;
   if (getCurrentScope())
     onScopeDispose(() => {

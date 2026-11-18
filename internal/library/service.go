@@ -79,15 +79,17 @@ type Page struct {
 	PageSize int         `json:"pageSize"`
 }
 type TVShow struct {
-	ID           int64  `json:"id"`
-	SourceID     int64  `json:"sourceId"`
-	RelativePath string `json:"relativePath"`
-	TitleHint    string `json:"titleHint"`
-	Title        string `json:"title,omitempty"`
-	YearHint     *int   `json:"yearHint"`
-	EpisodeCount int    `json:"episodeCount"`
-	SeasonCount  int    `json:"seasonCount"`
-	PosterURL    string `json:"posterUrl,omitempty"`
+	AddedAt       string `json:"addedAt"`
+	LatestAirDate string `json:"latestAirDate,omitempty"`
+	ID            int64  `json:"id"`
+	SourceID      int64  `json:"sourceId"`
+	RelativePath  string `json:"relativePath"`
+	TitleHint     string `json:"titleHint"`
+	Title         string `json:"title,omitempty"`
+	YearHint      *int   `json:"yearHint"`
+	EpisodeCount  int    `json:"episodeCount"`
+	SeasonCount   int    `json:"seasonCount"`
+	PosterURL     string `json:"posterUrl,omitempty"`
 }
 type TVEpisode struct {
 	MediaItem
@@ -335,6 +337,10 @@ func (s *Service) ListMedia(ctx context.Context, query string, page, pageSize in
 			filter = " AND (lower(m.relative_path) LIKE '%1080p%' OR lower(m.relative_path) LIKE '%fhd%') AND NOT (lower(m.relative_path) LIKE '%2160p%' OR lower(m.relative_path) LIKE '%4k%' OR lower(m.relative_path) LIKE '%uhd%')"
 		}
 		switch options[0].Sort {
+		case "addedNewest":
+			order = "m.discovered_at DESC, m.id DESC"
+		case "addedOldest":
+			order = "m.discovered_at, m.id"
 		case "year":
 			order = "COALESCE(mm.year,m.year_hint,0) DESC, m.id"
 		case "size":
@@ -373,9 +379,10 @@ func (s *Service) ListMedia(ctx context.Context, query string, page, pageSize in
 
 func (s *Service) ListTVShows(ctx context.Context, query string) ([]TVShow, error) {
 	query = strings.TrimSpace(query)
-	rows, err := s.db.QueryContext(ctx, `SELECT sh.id, sh.source_id, sh.relative_path, sh.title_hint, sh.year_hint, COUNT(DISTINCT e.media_item_id), COUNT(DISTINCT e.season_number), COALESCE(meta.title, '')
+	rows, err := s.db.QueryContext(ctx, `SELECT sh.id, sh.source_id, sh.relative_path, sh.title_hint, sh.year_hint, COUNT(DISTINCT e.media_item_id), COUNT(DISTINCT e.season_number), COALESCE(meta.title, ''), sh.created_at, COALESCE(MAX(ep.air_date),'')
 		FROM tv_shows sh JOIN tv_episodes e ON e.show_id=sh.id JOIN media_items m ON m.id=e.media_item_id
 		LEFT JOIN tv_metadata meta ON meta.show_id=sh.id
+        LEFT JOIN tv_episode_metadata ep ON ep.show_id=e.show_id AND ep.season_number=e.season_number AND ep.episode_number BETWEEN e.episode_start AND e.episode_end
 		WHERE m.missing=0 AND (sh.title_hint LIKE ? OR meta.title LIKE ? OR sh.relative_path LIKE ?)
 		GROUP BY sh.id ORDER BY COALESCE(NULLIF(meta.title, ''), sh.title_hint) COLLATE NOCASE, sh.id`, "%"+query+"%", "%"+query+"%", "%"+query+"%")
 	if err != nil {
@@ -386,7 +393,7 @@ func (s *Service) ListTVShows(ctx context.Context, query string) ([]TVShow, erro
 	for rows.Next() {
 		var show TVShow
 		var year sql.NullInt64
-		if err := rows.Scan(&show.ID, &show.SourceID, &show.RelativePath, &show.TitleHint, &year, &show.EpisodeCount, &show.SeasonCount, &show.Title); err != nil {
+		if err := rows.Scan(&show.ID, &show.SourceID, &show.RelativePath, &show.TitleHint, &year, &show.EpisodeCount, &show.SeasonCount, &show.Title, &show.AddedAt, &show.LatestAirDate); err != nil {
 			return nil, err
 		}
 		if year.Valid {

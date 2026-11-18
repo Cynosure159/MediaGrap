@@ -127,6 +127,8 @@ export interface NamingPreview {
 }
 
 export interface TVShow {
+  addedAt?: string;
+  latestAirDate?: string;
   id: number;
   sourceId: number;
   relativePath: string;
