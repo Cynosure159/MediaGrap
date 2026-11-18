@@ -22,6 +22,14 @@ Sample clips with final `-sample`, `.sample`, `_sample` tokens or standalone `sa
 
 The movie File Audit tab may show a read-only, real-time supplemental view of direct sample videos and direct videos in case-insensitive exact `Extra`/`Extras` directories. It associates these rows only when the selected movie is the sole regular non-sample main video in its immediate parent; shared roots, multiple main videos, missing mains, symlink entries, unreadable directories and safety-limit results are shown as not associated, unreadable, incomplete or truncated rather than guessed. The view is bounded, does not recurse into nested directories, does not probe video contents, and these rows are never included in rename or NFO plans.
 
+### Moving a source to a new mount
+
+In Settings → Sources, expand **Missing files and source relocation**. Enter the new container directory and choose **Preview relocation**. The queued job checks indexed video paths relative to the new root. Choose **Load completed preview** to see the matched and absent counts and up to 20 absent paths. A match identifies a regular file at the same relative path. Verify that the destination is the intended copy of the library before confirming.
+
+**Confirm path and scan** switches the existing source to the new mount and queues a full scan. Source and media IDs, saved metadata and schedules carry over. Media files stay on disk at their existing locations. Prepare fresh write plans after relocation. The destination must be a configured, accessible media directory within the allowlist. Wait for active source work to finish before applying.
+
+Use **View missing files** to page through the current indexed missing paths, 100 at a time. Job history shows the counts added, restored and newly missing during a completed scan. A previously missing file is counted as restored when scanning finds it again at the same relative path. A file still missing on subsequent scans stays on the list and counts as newly missing only once.
+
 ## Existing metadata and catalog
 
 **Saved SQLite metadata wins over local NFO.** A movie without a saved title can import its same-basename `.nfo`, falling back to Kodi `movie.nfo`. Saved provider/locks are preserved even if a scan's NFO parse races a manual save. `provider=nfo` does not authorize future overwrites: a previously imported record may have been edited manually. NFO changes/deletion refresh sidecar discovery, not saved metadata. Missing metadata with an unchanged NFO is retried after an interrupted/failed import. Empty, malformed, oversized, non-regular or unreadable NFO gives a non-blocking `invalid_nfo` warning and filename hints; it is never silently rewritten. Database failures remain errors.

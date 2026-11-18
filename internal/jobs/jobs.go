@@ -23,6 +23,9 @@ const (
 )
 
 type Job struct {
+	ScanAdded       *int   `json:"scanAdded,omitempty"`
+	ScanRestored    *int   `json:"scanRestored,omitempty"`
+	ScanMissing     *int   `json:"scanMissing,omitempty"`
 	ID              int64  `json:"id"`
 	Kind            string `json:"kind"`
 	SourceID        *int64 `json:"sourceId"`
@@ -139,11 +142,11 @@ func (s *Service) ActiveScans(ctx context.Context, after int64) ([]Job, error) {
 	return s.list(ctx, "WHERE kind='scan' AND state IN ('queued','running') AND id>? ORDER BY id LIMIT 100", after)
 }
 
-const jobColumns = `id, kind, source_id, state, progress_current, progress_total, message, error_message, payload, retry_count, max_retries, created_at, COALESCE(started_at,''), COALESCE(completed_at,''), updated_at`
+const jobColumns = `id, kind, source_id, state, progress_current, progress_total, message, error_message, payload, retry_count, max_retries, created_at, COALESCE(started_at,''), COALESCE(completed_at,''), updated_at,scan_added,scan_restored,scan_missing`
 
 func scanJob(row interface{ Scan(...any) error }) (Job, error) {
 	var job Job
-	err := row.Scan(&job.ID, &job.Kind, &job.SourceID, &job.State, &job.ProgressCurrent, &job.ProgressTotal, &job.Message, &job.ErrorMessage, &job.Payload, &job.RetryCount, &job.MaxRetries, &job.CreatedAt, &job.StartedAt, &job.CompletedAt, &job.UpdatedAt)
+	err := row.Scan(&job.ID, &job.Kind, &job.SourceID, &job.State, &job.ProgressCurrent, &job.ProgressTotal, &job.Message, &job.ErrorMessage, &job.Payload, &job.RetryCount, &job.MaxRetries, &job.CreatedAt, &job.StartedAt, &job.CompletedAt, &job.UpdatedAt, &job.ScanAdded, &job.ScanRestored, &job.ScanMissing)
 	return job, err
 }
 
@@ -209,7 +212,7 @@ func (s *Service) Retry(ctx context.Context, id int64) (Job, error) {
 	if job.State != StateFailed && job.State != StateCancelled && job.State != StateInterrupted {
 		return Job{}, errors.New("only failed, cancelled, or interrupted jobs can be retried")
 	}
-	result, err := s.db.ExecContext(ctx, `UPDATE jobs SET state='queued', progress_current=0, message='Retry queued', error_message='', started_at=NULL, completed_at=NULL, next_run_at=NULL, retry_count=retry_count+1, updated_at=datetime('now') WHERE id=? AND state IN ('failed','cancelled','interrupted') AND (kind!='scan' OR NOT EXISTS(SELECT 1 FROM jobs active WHERE active.kind='scan' AND active.source_id=jobs.source_id AND active.state IN ('queued','running')))`, id)
+	result, err := s.db.ExecContext(ctx, `UPDATE jobs SET state='queued', progress_current=0, scan_added=NULL,scan_restored=NULL,scan_missing=NULL,message='Retry queued', error_message='', started_at=NULL, completed_at=NULL, next_run_at=NULL, retry_count=retry_count+1, updated_at=datetime('now') WHERE id=? AND state IN ('failed','cancelled','interrupted') AND (kind!='scan' OR NOT EXISTS(SELECT 1 FROM jobs active WHERE active.kind='scan' AND active.source_id=jobs.source_id AND active.state IN ('queued','running')))`, id)
 	if err != nil {
 		return Job{}, fmt.Errorf("retry job: %w", err)
 	}

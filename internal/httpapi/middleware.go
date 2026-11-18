@@ -14,6 +14,10 @@ import (
 
 // LibraryService defines the subset of library methods needed by httpapi handlers.
 type LibraryService interface {
+	MissingPaths(context.Context, int64, int64) (library.PathPage, error)
+	QueueRelocation(context.Context, int64, string) (library.Job, error)
+	ApplyRelocation(context.Context, int64, int64) (int64, error)
+	Relocation(context.Context, int64) (library.Relocation, error)
 	Allowed(path string) bool
 	ListSources(ctx context.Context) ([]library.Source, error)
 	CreateSource(ctx context.Context, name, rootPath string) (library.Source, error)

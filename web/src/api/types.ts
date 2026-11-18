@@ -202,6 +202,9 @@ export interface TVEpisodeMetadata {
 }
 
 export interface Job {
+  scanAdded?: number;
+  scanRestored?: number;
+  scanMissing?: number;
   id: number;
   kind?: string;
   sourceId?: number;

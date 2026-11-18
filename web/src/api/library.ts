@@ -73,6 +73,12 @@ export const scanSource = (csrf: string, id: number) =>
     headers: { "X-CSRF-Token": csrf },
   });
 
+export interface RelocationPreview { jobId: number; oldRoot: string; newRoot: string; found: number; absent: number; missingExamples: string[] }
+export const missingPaths = (id: number, after = 0) => request<{items: {id: number; path: string}[]; next: number}>(`/api/v1/sources/${id}/missing?after=${after}`)
+export const relocationPreview = (id: number) => request<RelocationPreview>(`/api/v1/sources/${id}/relocation`)
+export const startRelocation = (id: number, rootPath: string, csrf: string) => request<Job>(`/api/v1/sources/${id}/relocation`, {method: 'POST', headers: {'Content-Type':'application/json','X-CSRF-Token':csrf}, body: JSON.stringify({rootPath})})
+export const applyRelocation = (id: number, jobId: number, csrf: string) => request<{scanId:number}>(`/api/v1/sources/${id}/relocation`, {method:'PUT', headers:{'Content-Type':'application/json','X-CSRF-Token':csrf},body:JSON.stringify({jobId})})
+
 export const updateSourcePolicy = (
   csrf: string,
   id: number,

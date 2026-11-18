@@ -142,6 +142,7 @@ func (s *Service) SetLogger(logger *slog.Logger) {
 }
 
 func (s *Service) registerScanJobHandler() {
+	s.jobs.RegisterHandler("source_relocation_preview", s.previewRelocation)
 	s.jobs.RegisterHandler("scan", func(ctx context.Context, job jobs.Job, updateProgress func(current int, message string)) error {
 		if job.SourceID == nil {
 			return errors.New("source id is required for scan job")
@@ -665,18 +666,18 @@ func (s *Service) scheduleDueScans(ctx context.Context) {
 }
 
 func (s *Service) scan(ctx context.Context, jobID, sourceID int64, mode string, progress func(current int, message string)) error {
-	var root string
-	if err := s.db.QueryRowContext(ctx, `SELECT root_path FROM sources WHERE id=?`, sourceID).Scan(&root); err != nil {
-		return err
-	}
 	lockValue, _ := s.locks.LoadOrStore(sourceID, &sync.Mutex{})
 	lock := lockValue.(*sync.Mutex)
 	lock.Lock()
 	defer lock.Unlock()
+	var root string
+	if err := s.db.QueryRowContext(ctx, `SELECT root_path FROM sources WHERE id=?`, sourceID).Scan(&root); err != nil {
+		return err
+	}
 	// Reconcile absence only after a successful complete walk. Marking the whole
 	// source missing first can erase the visible catalog on a failed/offline scan.
 	seenAt := time.Now().UTC().Format(time.RFC3339Nano)
-	count := 0
+	count, added, restored := 0, 0, 0
 	batch := make([]scanCandidate, 0, scanBatchSize)
 	var rootTVHint *scanTVEpisode
 	flush := func() error {
@@ -685,6 +686,14 @@ func (s *Service) scan(ctx context.Context, jobID, sourceID int64, mode string, 
 		}
 		if err := s.hydrateScanBatch(ctx, batch); err != nil {
 			return err
+		}
+		for _, c := range batch {
+			if c.added {
+				added++
+			}
+			if c.restored {
+				restored++
+			}
 		}
 		clear(batch)
 		batch = batch[:0]
@@ -785,10 +794,16 @@ func (s *Service) scan(ctx context.Context, jobID, sourceID int64, mode string, 
 	if _, err := tx.ExecContext(ctx, `UPDATE sources SET last_scan_at=datetime('now') WHERE id=?`, sourceID); err != nil {
 		return err
 	}
-	if err := tx.Commit(); err != nil {
+	removed, err := result.RowsAffected()
+	if err != nil {
 		return err
 	}
-	removed, _ := result.RowsAffected()
+	if _, err = tx.ExecContext(ctx, `UPDATE jobs SET scan_added=?,scan_restored=?,scan_missing=? WHERE id=?`, added, restored, removed, jobID); err != nil {
+		return err
+	}
+	if err = tx.Commit(); err != nil {
+		return err
+	}
 	s.logger.Info("library scan indexed files", "job_id", jobID, "source_id", sourceID, "media_item_count", count, "missing_item_count", removed)
 	return nil
 }

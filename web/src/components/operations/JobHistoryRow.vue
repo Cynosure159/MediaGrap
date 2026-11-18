@@ -26,6 +26,7 @@ function jobLabel(kind = ''): string {
       <p class="history-desc" :class="{ 'history-desc--err': !!job.errorMessage }">
         {{ job.errorMessage || job.message || '—' }}
       </p>
+      <p v-if="job.scanAdded != null" class="recovery-hint">{{ labels.scanAdded }} {{ job.scanAdded }} · {{ labels.scanRestored }} {{ job.scanRestored }} · {{ labels.scanMissing }} {{ job.scanMissing }}</p>
       <p v-if="recovery && recovery !== 'retry'" class="recovery-hint">{{ labels[recovery] }}</p>
     </div>
 

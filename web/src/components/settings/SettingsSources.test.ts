@@ -6,7 +6,7 @@ describe('SettingsSources', () => {
   it('shows source creation feedback', () => {
     const wrapper = mount(SettingsSources, {
       props: {
-        sources: [],
+        csrfToken: "csrf", sources: [],
         mediaRoots: ['/media'],
         labels: {
           libraryEyebrow: 'Library', directorySettings: 'Media directories', directoryHelp: 'Help',
