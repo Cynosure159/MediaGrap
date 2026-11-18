@@ -11,40 +11,19 @@ const emit = defineEmits<{ cancel: [id: number]; retry: [id: number] }>()
 
 const activeFilter = shallowRef<JobFilter>('all')
 
-const runningJobs = computed(() => props.jobs.filter(job => job.state === 'running'))
-const queuedJobs = computed(() => props.jobs.filter(job => job.state === 'queued'))
-const succeededJobs = computed(() => props.jobs.filter(job => job.state === 'succeeded'))
-const failedJobs = computed(() => props.jobs.filter(job => ['failed', 'cancelled', 'interrupted'].includes(job.state)))
-
-const activeJobs = computed(() => props.jobs.filter(job => job.state === 'queued' || job.state === 'running'))
-const historyJobs = computed(() => props.jobs.filter(job => job.state !== 'queued' && job.state !== 'running'))
-
-const filterCounts = computed(() => ({
-  all: props.jobs.length,
-  running: runningJobs.value.length,
-  queued: queuedJobs.value.length,
-  succeeded: succeededJobs.value.length,
-  failed: failedJobs.value.length,
-}))
-
-const filteredHistoryJobs = computed(() => {
-  if (activeFilter.value === 'all') return historyJobs.value
-  if (activeFilter.value === 'succeeded') return succeededJobs.value
-  if (activeFilter.value === 'failed') return failedJobs.value
-  return []
-})
-
-const showActiveSection = computed(() => {
-  if (activeFilter.value === 'all' || activeFilter.value === 'running' || activeFilter.value === 'queued') {
-    return activeJobs.value.length > 0
+const view = computed(() => {
+  const counts = { all: props.jobs.length, running: 0, queued: 0, succeeded: 0, failed: 0 }
+  const active: Job[] = []
+  const history: Job[] = []
+  for (const job of props.jobs) {
+    const state = job.state
+    const group = state === 'cancelled' || state === 'interrupted' ? 'failed' : state
+    if (group === 'running' || group === 'queued' || group === 'succeeded' || group === 'failed') counts[group]++
+    if (activeFilter.value !== 'all' && activeFilter.value !== group) continue
+    if (state === 'running' || state === 'queued') active.push(job)
+    else history.push(job)
   }
-  return false
-})
-
-const displayActiveJobs = computed(() => {
-  if (activeFilter.value === 'running') return runningJobs.value
-  if (activeFilter.value === 'queued') return queuedJobs.value
-  return activeJobs.value
+  return { counts, active, history }
 })
 </script>
 
@@ -61,23 +40,25 @@ const displayActiveJobs = computed(() => {
       </div>
 
       <!-- State Filter Tabs -->
-      <JobFilterBar v-model="activeFilter" :labels="labels" :counts="filterCounts" />
+      <JobFilterBar v-model="activeFilter" :labels="labels" :counts="view.counts" />
     </header>
 
     <!-- Active Jobs Section -->
-    <div v-if="showActiveSection" class="active-jobs-section">
+    <div v-if="view.active.length" class="active-jobs-section">
       <div class="section-subhead">
         <span class="subhead-title">{{ labels.jobQueue || 'ACTIVE QUEUE' }}</span>
-        <span class="live-tag">
+        <span v-if="streamState === 'connected'" class="live-tag">
           <span class="pulse-ring"></span>
-          <span>LIVE</span>
+          <span>{{ labels.stream_connected }}</span>
         </span>
       </div>
 
       <div class="active-job-grid">
-        <ActiveJobCard v-for="job in displayActiveJobs" :key="job.id" :job="job" :labels="labels" @cancel="emit('cancel', $event)" />
+        <ActiveJobCard v-for="job in view.active" :key="job.id" :job="job" :labels="labels" @cancel="emit('cancel', $event)" />
       </div>
     </div>
+
+    <p v-else-if="activeFilter === 'running' || activeFilter === 'queued'" class="empty-state">{{ labels.noMatchingJobs }}</p>
 
     <!-- Job History Section -->
     <div v-if="activeFilter !== 'running' && activeFilter !== 'queued'" class="history-section">
@@ -85,8 +66,8 @@ const displayActiveJobs = computed(() => {
         <span class="subhead-title">{{ labels.jobHistory || 'JOB HISTORY' }}</span>
       </div>
 
-      <div v-if="filteredHistoryJobs.length" class="history-list">
-        <JobHistoryRow v-for="job in filteredHistoryJobs" :key="job.id" :job="job" :labels="labels" @retry="emit('retry', $event)" />
+      <div v-if="view.history.length" class="history-list">
+        <JobHistoryRow v-for="job in view.history" :key="job.id" :job="job" :labels="labels" @retry="emit('retry', $event)" />
       </div>
 
       <div v-else class="empty-state">

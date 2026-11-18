@@ -1,8 +1,11 @@
 package httpapi
 
 import (
+	"errors"
 	"net/http"
 	"strconv"
+
+	"github.com/mediagrap/mediagrap/internal/jobs"
 )
 
 func (s *server) listJobs(w http.ResponseWriter, r *http.Request) {
@@ -49,8 +52,13 @@ func (s *server) getJob(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	job, err := s.library.Job(r.Context(), id)
-	if err != nil {
+	if errors.Is(err, jobs.ErrJobNotFound) {
 		writeError(w, http.StatusNotFound, "job_not_found", "Job not found")
+		return
+	}
+	if err != nil {
+		s.logger.Error("job lookup failed", "job_id", id, "error", err)
+		writeError(w, http.StatusInternalServerError, "internal_error", "Unable to read job")
 		return
 	}
 	writeJSON(w, http.StatusOK, job)

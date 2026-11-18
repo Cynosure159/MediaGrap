@@ -83,6 +83,70 @@ func TestWorkerExecutesHandlerSuccessfully(t *testing.T) {
 	}
 }
 
+func TestArtworkRetryStateAndEvent(t *testing.T) {
+	for _, mode := range []string{"scheduled", "event failure", "cancelled"} {
+		t.Run(mode, func(t *testing.T) {
+			s := newTestJobsService(t)
+			ctx := t.Context()
+			job, err := s.Queue(ctx, "artwork_download", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if mode == "event failure" {
+				_, err = s.db.Exec(`CREATE TRIGGER reject_retry BEFORE INSERT ON job_events WHEN NEW.message='Automatic retry scheduled' BEGIN SELECT RAISE(ABORT,'fixture failure'); END`)
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			s.RegisterHandler(job.Kind, func(ctx context.Context, j Job, _ func(int, string)) error {
+				if mode == "cancelled" {
+					if _, err := s.Cancel(ctx, j.ID); err != nil {
+						t.Fatal(err)
+					}
+				}
+				return errors.New("download failed")
+			})
+			s.runOne(ctx)
+			got, err := s.Get(ctx, job.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var events int
+			if err = s.db.QueryRow(`SELECT count(*) FROM job_events WHERE message='Automatic retry scheduled'`).Scan(&events); err != nil {
+				t.Fatal(err)
+			}
+			state, count := StateQueued, 1
+			switch mode {
+			case "event failure":
+				state, count = StateFailed, 0
+			case "cancelled":
+				state, count = StateCancelled, 0
+			}
+			if got.State != state || got.RetryCount != count || events != count {
+				t.Fatalf("job=%+v retry events=%d", got, events)
+			}
+		})
+	}
+}
+
+func TestFailedStartupRecoveryPausesQueue(t *testing.T) {
+	s := newTestJobsService(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 1200*time.Millisecond)
+	defer cancel()
+	_, err := s.db.Exec(`INSERT INTO jobs(kind,state) VALUES('scan','running'),('scan','queued'); CREATE TRIGGER reject_recovery BEFORE UPDATE ON jobs WHEN NEW.state='interrupted' BEGIN SELECT RAISE(ABORT,'fixture failure'); END`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.RunWorker(ctx)
+	list, err := s.List(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(list) != 2 || list[0].State != StateQueued || list[1].State != StateRunning {
+		t.Fatalf("jobs after recovery failure: %+v", list)
+	}
+}
+
 func TestWorkerHandlesHandlerFailure(t *testing.T) {
 	service := newTestJobsService(t)
 	ctx := t.Context()

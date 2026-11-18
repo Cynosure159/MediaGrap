@@ -51,4 +51,14 @@ func TestScanTrackingEndpointsBoundedAuthenticatedAndRedacted(t *testing.T) {
 			t.Fatalf("%s %d", tc.path, res.Code)
 		}
 	}
+	if _, err := db.Exec(`ALTER TABLE jobs RENAME TO unavailable_jobs`); err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/jobs/1", nil)
+	req.AddCookie(&http.Cookie{Name: auth.SessionCookieName, Value: session.Token})
+	res := httptest.NewRecorder()
+	server.ServeHTTP(res, req)
+	if res.Code != http.StatusInternalServerError || !strings.Contains(res.Body.String(), "internal_error") {
+		t.Fatalf("job read failure: %d %s", res.Code, res.Body.String())
+	}
 }

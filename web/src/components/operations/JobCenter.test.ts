@@ -13,10 +13,25 @@ describe('JobCenter', () => {
         jobs: [{ id: 7, kind: 'scan', state: 'running', progressCurrent: 2, progressTotal: 4, message: 'Scanning', errorMessage: '' }],
       },
     })
+    expect(wrapper.find('.live-tag').exists()).toBe(true)
+    await wrapper.setProps({ streamState: 'reconnecting' })
+    expect(wrapper.find('.live-tag').exists()).toBe(false)
     expect(wrapper.text()).toContain('Scanning')
     expect(wrapper.find('.progress-track span').attributes('style')).toContain('50%')
     await wrapper.find('button').trigger('click')
     expect(wrapper.emitted('cancel')).toEqual([[7]])
+  })
+
+  it('shows an empty running filter when only queued jobs exist', async () => {
+    const wrapper = mount(JobCenter, { props: { labels, streamState: 'connected', jobs: [
+      { id: 1, state: 'queued', progressCurrent: 0, message: 'Waiting', errorMessage: '' },
+    ] } })
+    const tabs = wrapper.findAll('[role="tab"]')
+    await tabs.find(tab => tab.text().includes('runningJobs'))!.trigger('click')
+    expect(wrapper.find('.active-jobs-section').exists()).toBe(false)
+    expect(wrapper.get('.empty-state').text()).toBe('noMatchingJobs')
+    await tabs.find(tab => tab.text().includes('queuedJobs'))!.trigger('click')
+    expect(wrapper.get('.active-jobs-section').text()).toContain('Waiting')
   })
 
   it('offers retry only for retryable history', async () => {
@@ -30,6 +45,13 @@ describe('JobCenter', () => {
         ],
       },
     })
+    await wrapper.setProps({ jobs: [
+      ...wrapper.props('jobs'),
+      { id: 10, kind: 'automation_task', state: 'interrupted', progressCurrent: 0, message: '', errorMessage: '' },
+      { id: 11, kind: 'automation_apply', state: 'failed', progressCurrent: 0, message: '', errorMessage: '' },
+    ] })
+    expect(wrapper.text()).toContain('retryScopedTask')
+    expect(wrapper.text()).toContain('reviewNewPlan')
     const buttons = wrapper.findAll('button')
     expect(buttons).toHaveLength(1)
     await buttons[0].trigger('click')

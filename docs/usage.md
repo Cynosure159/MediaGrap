@@ -81,6 +81,10 @@ Jobs uses persisted SSE events with monotonic IDs and reconnection plus periodic
 
 Automatic scan notifications do **not** remount inspectors or discard drafts. Edit mode, changed inputs, pending saves/dialogs and artwork/file workshops defer replacement, while read-only availability checks continue. Missing movie/show/episode targets retain dirty input but disable new writes, including apply dialogs. Network/5xx uncertainty is not proof of deletion, but also blocks writes until Retry/subsequent verification. Reappearance enables actions without overwriting dirty input; clean missing selections clear their detail. Generations reject late responses from previous selections. Explicit navigation/reload is not persistent draft storage; already-issued mutations are not blindly cancelled or duplicated.
 
+If startup recovery fails, the worker retries it every five seconds before picking up queued jobs. An artwork download retry and its history event are saved together. If scheduling fails, the worker attempts to mark the download failed.
+
+The job center directs automation tasks to `retry_job` with their originating token and file operations to a new reviewed plan. Its live indicator appears when the event stream is connected. The Running and Queued tabs in the job center show an empty state when no recent job matches the selected filter.
+
 Operations includes recent audit entries (up to 200 for NFO/artwork preview/apply), mount/cache/database state and redacted provider tests. `atomic_replace_only` means no old-file restore guarantee. See [operations troubleshooting](deployment.md#health-and-troubleshooting).
 
 ## Provider and interface settings

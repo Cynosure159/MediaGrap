@@ -1,7 +1,14 @@
 <script setup lang="ts">
+import { computed } from 'vue'
 import type { Job } from '@/api/types'
 const props = defineProps<{ job: Job; labels: Record<string, string> }>()
 const emit = defineEmits<{ retry: [id: number] }>()
+const recovery = computed(() => {
+  if (!['failed', 'cancelled', 'interrupted'].includes(props.job.state)) return null
+  if (props.job.kind === 'automation_task') return 'retryScopedTask'
+  if (props.job.kind === 'automation_apply') return 'reviewNewPlan'
+  return 'retry'
+})
 function jobLabel(kind = ''): string {
   return props.labels[`jobKind_${kind}`] || kind.replaceAll('_', ' ')
 }
@@ -19,6 +26,7 @@ function jobLabel(kind = ''): string {
       <p class="history-desc" :class="{ 'history-desc--err': !!job.errorMessage }">
         {{ job.errorMessage || job.message || '—' }}
       </p>
+      <p v-if="recovery && recovery !== 'retry'" class="recovery-hint">{{ labels[recovery] }}</p>
     </div>
 
     <div class="history-status-group">
@@ -26,7 +34,7 @@ function jobLabel(kind = ''): string {
         {{ labels[`jobState_${job.state}`] || job.state }}
       </span>
       <button
-        v-if="['failed', 'cancelled', 'interrupted'].includes(job.state)"
+        v-if="recovery === 'retry'"
         class="btn btn-ghost btn-xs btn-retry"
         type="button"
         @click="emit('retry', job.id)"
@@ -110,6 +118,10 @@ function jobLabel(kind = ''): string {
   white-space: nowrap;
 }
 
+.recovery-hint {
+  margin: 4px 0 0;
+  font-size: 0.8rem;
+}
 .history-desc--err {
   color: var(--error, #ffb4ab);
 }
