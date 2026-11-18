@@ -144,14 +144,28 @@ func (c *Client) Ping(ctx context.Context) (int, error) {
 // order follows MediaElch's useful behavior: preferred language first, then
 // language-neutral artwork, English, likes, and finally provider order.
 func (c *Client) Movie(ctx context.Context, tmdbID string) ([]Asset, error) {
+	tmdbID = strings.TrimSpace(tmdbID)
+	if tmdbID == "" {
+		return nil, errors.New("TMDb movie id is required for Fanart.tv")
+	}
+	return c.artwork(ctx, "movies", tmdbID, movieArtworkGroups)
+}
+
+// TV returns show and season artwork keyed by TheTVDB ID.
+func (c *Client) TV(ctx context.Context, tvdbID string) ([]Asset, error) {
+	tvdbID = strings.TrimSpace(tvdbID)
+	if tvdbID == "" {
+		return nil, errors.New("TheTVDB TV id is required for Fanart.tv")
+	}
+	return c.artwork(ctx, "tv", tvdbID, tvArtworkGroups)
+}
+
+func (c *Client) artwork(ctx context.Context, resource, id string, groups [][2]string) ([]Asset, error) {
 	apiKey, clientKey, language, endpoint, client, err := c.configured()
 	if err != nil {
 		return nil, err
 	}
-	if strings.TrimSpace(tmdbID) == "" {
-		return nil, errors.New("TMDb movie id is required for Fanart.tv")
-	}
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint+"/movies/"+url.PathEscape(strings.TrimSpace(tmdbID)), nil)
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint+"/"+resource+"/"+url.PathEscape(id), nil)
 	if err != nil {
 		return nil, errors.New("create Fanart.tv request")
 	}
@@ -175,53 +189,11 @@ func (c *Client) Movie(ctx context.Context, tmdbID string) ([]Asset, error) {
 	if err := json.NewDecoder(response.Body).Decode(&payload); err != nil {
 		return nil, errors.New("decode Fanart.tv response")
 	}
-	assets, err := mapArtwork(payload, movieArtworkGroups, language)
+	assets, err := mapArtwork(payload, groups, language)
 	if err != nil {
 		return nil, err
 	}
-	c.logger.Info("Fanart.tv movie artwork mapped", "tmdb_id", tmdbID, "asset_count", len(assets))
-	return assets, nil
-}
-
-// TV returns normalized show and season artwork. Fanart.tv identifies TV shows
-// by TheTVDB ID, unlike its movie endpoint which uses a TMDb ID.
-func (c *Client) TV(ctx context.Context, tvdbID string) ([]Asset, error) {
-	apiKey, clientKey, language, endpoint, client, err := c.configured()
-	if err != nil {
-		return nil, err
-	}
-	if strings.TrimSpace(tvdbID) == "" {
-		return nil, errors.New("TheTVDB TV id is required for Fanart.tv")
-	}
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint+"/tv/"+url.PathEscape(strings.TrimSpace(tvdbID)), nil)
-	if err != nil {
-		return nil, errors.New("create Fanart.tv TV request")
-	}
-	setAuthorization(request, apiKey, clientKey)
-	request.Header.Set("Accept", "application/json")
-	response, err := client.Do(request)
-	if err != nil {
-		return nil, errors.New("Fanart.tv TV request failed")
-	}
-	defer response.Body.Close()
-	if response.StatusCode == http.StatusNotFound {
-		return []Asset{}, nil
-	}
-	if response.StatusCode == http.StatusTooManyRequests {
-		return nil, errors.New("Fanart.tv rate limit exceeded")
-	}
-	if response.StatusCode < http.StatusOK || response.StatusCode >= http.StatusMultipleChoices {
-		return nil, fmt.Errorf("Fanart.tv returned HTTP %d", response.StatusCode)
-	}
-	var payload map[string]json.RawMessage
-	if err := json.NewDecoder(response.Body).Decode(&payload); err != nil {
-		return nil, errors.New("decode Fanart.tv TV response")
-	}
-	assets, err := mapArtwork(payload, tvArtworkGroups, language)
-	if err != nil {
-		return nil, err
-	}
-	c.logger.Info("Fanart.tv TV artwork mapped", "tvdb_id", tvdbID, "asset_count", len(assets))
+	c.logger.Info("Fanart.tv artwork mapped", "resource", resource, "provider_id", id, "asset_count", len(assets))
 	return assets, nil
 }
 
