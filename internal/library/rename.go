@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/mediagrap/mediagrap/internal/files"
 	"io"
 	"os"
 	"path/filepath"
@@ -16,7 +15,9 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/mediagrap/mediagrap/internal/files"
 	"github.com/mediagrap/mediagrap/internal/jobs"
+	"github.com/mediagrap/mediagrap/internal/renamepattern"
 )
 
 type RenamePlan struct {
@@ -33,6 +34,7 @@ type RenamePlan struct {
 }
 
 type RenamePlanItem struct {
+	MediaItemID int64  `json:"mediaItemId,omitempty"`
 	Kind        string `json:"kind"`        // video, nfo, image, subtitle, directory
 	CurrentPath string `json:"currentPath"` // source-relative path
 	PlannedPath string `json:"plannedPath"` // source-relative planned path
@@ -41,33 +43,27 @@ type RenamePlanItem struct {
 	Status      string `json:"status"` // pending, success, failed, skipped
 }
 
-// renderNamingTemplate replaces tokens, sanitizes path segments, and separates directory and filename parts.
+// renderNamingTemplate parses and renders a template, then validates every
+// resulting path segment after metadata sanitization. Only literal slashes in
+// the template can remain directory boundaries.
 func renderNamingTemplate(pattern string, tokens map[string]string) (dirTemplate, fileTemplate string, err error) {
-	unknown := ""
-	unavailable := ""
-	stem := namingTokenPattern.ReplaceAllStringFunc(pattern, func(token string) string {
-		name := namingTokenPattern.FindStringSubmatch(token)[1]
-		value, ok := tokens[name]
-		if !ok {
-			unknown = name
-			return token
-		}
-		if value == "" {
-			unavailable = name
-		}
-		return value
-	})
-
-	if unknown != "" {
-		return "", "", fmt.Errorf("unsupported naming token %q", unknown)
+	if err := renamepattern.Validate(pattern, renamepattern.Allowed(keys(tokens)...)); err != nil {
+		return "", "", err
 	}
-	if unavailable != "" {
-		return "", "", fmt.Errorf("naming token %q has no available value", unavailable)
+	stem, err := renamepattern.Render(pattern, tokens, renamepattern.Allowed(keys(tokens)...))
+	if err != nil {
+		return "", "", err
 	}
 
 	parts := strings.Split(stem, "/")
 	for i := range parts {
 		parts[i] = sanitizeFilename(parts[i])
+		if parts[i] == "" || parts[i] == "." || parts[i] == ".." {
+			if i == len(parts)-1 {
+				return "", "", errors.New("naming pattern produced an empty filename")
+			}
+			return "", "", errors.New("naming pattern produced an invalid directory segment")
+		}
 	}
 	stem = strings.Join(parts, "/")
 
@@ -77,12 +73,15 @@ func renderNamingTemplate(pattern string, tokens map[string]string) (dirTemplate
 	} else {
 		fileTemplate = stem
 	}
-
-	if fileTemplate == "" {
-		return "", "", errors.New("naming pattern produced an empty filename")
-	}
-
 	return dirTemplate, fileTemplate, nil
+}
+
+func keys(values map[string]string) []string {
+	result := make([]string, 0, len(values))
+	for key := range values {
+		result = append(result, key)
+	}
+	return result
 }
 
 // evaluateFileRename checks if a planned rename path has collisions against the filesystem or other planned files.
@@ -223,14 +222,18 @@ func (s *Service) PreviewRenamePlan(ctx context.Context, mediaID int64, pattern 
 			hasConflicts = true
 		}
 
-		items = append(items, RenamePlanItem{
+		item := RenamePlanItem{
 			Kind:        file.Kind,
 			CurrentPath: file.RelativePath,
 			PlannedPath: plannedRelPath,
 			Operation:   op,
 			Conflict:    conflict,
 			Status:      "pending",
-		})
+		}
+		if file.Kind == "video" {
+			item.MediaItemID = mediaID
+		}
+		items = append(items, item)
 	}
 
 	itemsBytes, _ := json.Marshal(items)
@@ -386,6 +389,7 @@ func (s *Service) PreviewTVRenamePlan(ctx context.Context, showID int64, seasonN
 
 		items = append(items, RenamePlanItem{
 			Kind:        "video",
+			MediaItemID: ep.ID,
 			CurrentPath: sourceRelPath,
 			PlannedPath: plannedVideoPath,
 			Operation:   videoOp,
@@ -396,11 +400,15 @@ func (s *Service) PreviewTVRenamePlan(ctx context.Context, showID int64, seasonN
 		for _, sidecar := range ep.Sidecars {
 			sidecarName := filepath.Base(sidecar.RelativePath)
 			sidecarBase := strings.TrimSuffix(sidecarName, filepath.Ext(sidecarName))
-			plannedSidecarName := sidecarName
-			if strings.HasPrefix(sidecarBase, currentVideoBase) {
-				suffix := sidecarBase[len(currentVideoBase):]
-				plannedSidecarName = fileTemplate + suffix + filepath.Ext(sidecarName)
+
+			// In TV shows, episode sidecars must match the episode's basename (e.g. S01E01.zh.srt, S01E01.nfo).
+			// Show-level assets (tvshow.nfo, poster.jpg, fanart.jpg, season*-poster.jpg, etc.) must never be moved into season directories.
+			if !strings.HasPrefix(sidecarBase, currentVideoBase) {
+				continue
 			}
+
+			suffix := sidecarBase[len(currentVideoBase):]
+			plannedSidecarName := fileTemplate + suffix + filepath.Ext(sidecarName)
 			plannedSidecarPath := plannedSidecarName
 			if plannedRelDir != "" {
 				plannedSidecarPath = filepath.Join(plannedRelDir, plannedSidecarName)
@@ -583,79 +591,47 @@ func (s *Service) ApplyRenamePlan(ctx context.Context, planID string, progressFn
 	}
 
 	rootPath := s.sourceRoot(ctx, sourceID)
-	failedCount := 0
+	currentPaths := make([]string, len(plan.Items))
+	for i, item := range plan.Items {
+		currentPaths[i] = item.CurrentPath
+	}
+	changedVideos := make(map[int64]movedVideo)
 
 	// Handle directory renames first
 	for i := range plan.Items {
-		if plan.Items[i].Operation == "rename_dir" {
-			dirItem := &plan.Items[i]
-			src := filepath.Join(rootPath, dirItem.CurrentPath)
-			dst := filepath.Join(rootPath, dirItem.PlannedPath)
-
-			if !resolvedParentWithinRoot(rootPath, dst) {
-				dirItem.Status = "failed"
-				failedCount++
+		dir := &plan.Items[i]
+		if dir.Operation != "rename_dir" || dir.Status == "failed" {
+			continue
+		}
+		moveErr := moveRenameItem(rootPath, currentPaths[i], dir.PlannedPath)
+		for j, path := range currentPaths {
+			if !strings.HasPrefix(path, currentPaths[i]+string(filepath.Separator)) {
 				continue
 			}
-			if _, statErr := os.Stat(dst); statErr == nil && src != dst {
-				dirItem.Status = "failed"
-				failedCount++
-				continue
+			if moveErr != nil {
+				plan.Items[j].Status = "failed"
+			} else {
+				currentPaths[j] = dir.PlannedPath + strings.TrimPrefix(path, currentPaths[i])
 			}
-			if err := moveFile(src, dst); err != nil {
-				dirItem.Status = "failed"
-				failedCount++
-				continue
-			}
-			dirItem.Status = "success"
-
-			// Adjust current paths for any files inside this renamed directory
-			for j := range plan.Items {
-				if plan.Items[j].Operation != "rename_dir" {
-					if strings.HasPrefix(plan.Items[j].CurrentPath, dirItem.CurrentPath+"/") || plan.Items[j].CurrentPath == dirItem.CurrentPath {
-						plan.Items[j].CurrentPath = strings.Replace(plan.Items[j].CurrentPath, dirItem.CurrentPath, dirItem.PlannedPath, 1)
-					}
-				}
-			}
+		}
+		dir.Status = "success"
+		if moveErr != nil || s.trackDirectoryVideos(ctx, sourceID, dir, changedVideos) != nil {
+			dir.Status = "failed"
 		}
 	}
 
 	processed := 0
 	for i := range plan.Items {
 		item := &plan.Items[i]
-		if item.Operation == "rename_dir" || item.Operation == "keep" {
-			if item.Operation == "keep" {
-				item.Status = "success"
-			}
+		if item.Operation == "rename_dir" || item.Status == "failed" {
 			continue
 		}
-		if item.Status == "failed" {
+		if item.Operation == "keep" {
+			item.Status = "success"
 			continue
 		}
-
-		src := filepath.Join(rootPath, item.CurrentPath)
-		dst := filepath.Join(rootPath, item.PlannedPath)
-
-		if !resolvedParentWithinRoot(rootPath, dst) {
+		if err := moveRenameItem(rootPath, currentPaths[i], item.PlannedPath); err != nil {
 			item.Status = "failed"
-			failedCount++
-			continue
-		}
-
-		if _, statErr := os.Stat(src); statErr != nil {
-			item.Status = "failed"
-			failedCount++
-			continue
-		}
-		if _, statErr := os.Stat(dst); statErr == nil && src != dst {
-			item.Status = "failed"
-			failedCount++
-			continue
-		}
-
-		if err := moveFile(src, dst); err != nil {
-			item.Status = "failed"
-			failedCount++
 			continue
 		}
 
@@ -666,12 +642,13 @@ func (s *Service) ApplyRenamePlan(ctx context.Context, planID string, progressFn
 		}
 
 		if item.Kind == "video" {
-			var mediaItemID int64
-			err := s.db.QueryRowContext(ctx, `SELECT id FROM media_items WHERE source_id=? AND relative_path=?`, sourceID, item.CurrentPath).Scan(&mediaItemID)
-			if err == nil {
-				_, _ = s.db.ExecContext(ctx, `UPDATE media_items SET relative_path=?,scan_fingerprint='' WHERE id=?`, item.PlannedPath, mediaItemID)
-				s.recordSidecars(ctx, mediaItemID, rootPath, item.PlannedPath)
+			if item.MediaItemID == 0 {
+				if err := s.db.QueryRowContext(ctx, `SELECT id FROM media_items WHERE source_id=? AND relative_path=?`, sourceID, item.CurrentPath).Scan(&item.MediaItemID); err != nil {
+					item.Status = "failed"
+					continue
+				}
 			}
+			changedVideos[item.MediaItemID] = movedVideo{item.CurrentPath, item.PlannedPath, item}
 		}
 
 		var targetMediaID any = nil
@@ -684,17 +661,74 @@ func (s *Service) ApplyRenamePlan(ctx context.Context, planID string, progressFn
 			"file_rename", targetMediaID, item.PlannedPath, detail, "success", "none")
 	}
 
+	for id, video := range changedVideos {
+		var updatedID int64
+		err := s.db.QueryRowContext(ctx, `UPDATE media_items SET relative_path=?,scan_fingerprint='' WHERE id=? AND source_id=? AND relative_path=? RETURNING id`, video.path, id, sourceID, video.original).Scan(&updatedID)
+		if err != nil || s.recordSidecars(ctx, updatedID, rootPath, video.path) != nil {
+			video.item.Status = "failed"
+		}
+	}
+	failedCount := 0
+	for _, item := range plan.Items {
+		if item.Status == "failed" {
+			failedCount++
+		}
+	}
 	newState := "applied"
 	if failedCount > 0 {
 		newState = "partial"
 	}
 
 	itemsBytes, _ := json.Marshal(plan.Items)
-	_, _ = s.db.ExecContext(ctx,
+	_, err = s.db.ExecContext(ctx,
 		`UPDATE rename_plans SET state=?, items_json=?, applied_at=datetime('now') WHERE id=?`,
 		newState, string(itemsBytes), planID)
 
+	if err != nil {
+		return err
+	}
+	if failedCount > 0 {
+		return fmt.Errorf("rename plan partially applied: %d failed items", failedCount)
+	}
 	return nil
+}
+
+func moveRenameItem(root, current, planned string) error {
+	src, dst := filepath.Join(root, current), filepath.Join(root, planned)
+	if !resolvedParentWithinRoot(root, src) || !resolvedParentWithinRoot(root, dst) {
+		return files.ErrOutsideMediaRoot
+	}
+	if src == dst {
+		_, err := os.Stat(src)
+		return err
+	}
+	if _, err := os.Lstat(dst); !errors.Is(err, os.ErrNotExist) {
+		return files.ErrTargetConflict
+	}
+	return moveFile(src, dst)
+}
+
+type movedVideo struct {
+	original, path string
+	item           *RenamePlanItem
+}
+
+func (s *Service) trackDirectoryVideos(ctx context.Context, sourceID int64, item *RenamePlanItem, changed map[int64]movedVideo) error {
+	prefix := item.CurrentPath + string(filepath.Separator)
+	rows, err := s.db.QueryContext(ctx, `SELECT id,relative_path FROM media_items WHERE source_id=? AND substr(relative_path,1,length(?))=?`, sourceID, prefix, prefix)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id int64
+		var path string
+		if err := rows.Scan(&id, &path); err != nil {
+			return err
+		}
+		changed[id] = movedVideo{path, item.PlannedPath + strings.TrimPrefix(path, item.CurrentPath), item}
+	}
+	return rows.Err()
 }
 
 func (s *Service) registerRenameJobHandler() {

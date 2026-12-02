@@ -1,101 +1,81 @@
 # Architecture and UI conventions
 
-[Usage contract](usage.md) · [Development](development.md) · [Security](security.md) · [Future work](roadmap.md)
+[Usage](usage.md) · [Development](development.md) · [Security](security.md) · [Roadmap](roadmap.md)
 
-MediaGrap is a modular monolith, not a streaming server. Go serves an embedded Vue PWA, HTTP JSON APIs, SSE and persisted workers in one non-root container; optional ffprobe is invoked as a bounded local subprocess. SQLite WAL holds application state, mounted sources hold media, and provider adapters perform outbound requests. No external worker, broker, Node runtime or PostgreSQL adapter is required/provided in production.
+MediaGrap is a single-process modular monolith: a Go server with an embedded Vue 3 PWA, SQLite (WAL mode), persisted background jobs, and an optional bounded `ffprobe` subprocess. No external queue, broker, or Node runtime is needed in production.
 
 ```text
-Browser/PWA ── HTTP JSON + SSE ── HTTP handlers ── application services
-MCP client ── scoped Bearer API ── MCP adapter ── automation/jobs
-                                                       │
-                                     SQLite repositories + adapters
-                                                       │
-                               mounted filesystem / TMDb / Fanart.tv
-                                                       │
-                           transactional outbox ── Webhook deliveries
+Browser / PWA ── HTTP JSON + SSE ── HTTP handlers ── application services
+MCP client    ── scoped Bearer   ── MCP adapter   ── automation / jobs
+                                                           │
+                                         SQLite repositories + adapters
+                                                           │
+                                   mounted filesystem / TMDb / Fanart.tv
+                                                           │
+                               transactional outbox ── Webhook workers
 ```
 
-## Source map and boundaries
+## Code layout
 
-| Source | Responsibility |
+| Path | Responsibility |
 | --- | --- |
-| [cmd/mediagrap](../cmd/mediagrap/) and [internal/app](../internal/app/) | Entrypoint, environment/flags, composition, lifecycle, healthcheck, logs |
-| [internal/httpapi](../internal/httpapi/) and [internal/auth](../internal/auth/) | Standard `net/http` routes, session/CSRF, response DTOs, embedded UI/pinned external source redirect |
-| [internal/library](../internal/library/) | Sources, scanner, sidecar attribution, catalog/TV identity, inspection and browser rename plans |
-| [internal/metadata](../internal/metadata/) | Canonical records, saved-metadata priority, provider selection, NFO/artwork orchestration |
-| [internal/nfo](../internal/nfo/), [internal/files](../internal/files/), [internal/artwork](../internal/artwork/) | Kodi XML, plan/apply validation, staged publication, safe downloads |
-| [internal/providers](../internal/providers/) | TMDb/Fanart.tv adapters; normalized capabilities, not leaked upstream payloads |
-| [internal/jobs](../internal/jobs/) | Durable queue, registered handlers, progress, cancellation/retry, SSE state |
-| [internal/platform/database](../internal/platform/database/) and [internal/settings](../internal/settings/) | Pure-Go SQLite (`modernc.org/sqlite`), embedded ordered migrations, settings |
-| [internal/events](../internal/events/), [internal/webhooks](../internal/webhooks/) | Transactional terminal events, fan-out and separate leased delivery workers |
-| [internal/tokens](../internal/tokens/), [internal/mcp](../internal/mcp/), [internal/automation](../internal/automation/) | Hashed source-scoped credentials, SDK adapter, idempotent tasks and browser-approved movie plans |
-| [web/src](../web/src/) | Vue 3 Composition API, TypeScript, vue-router, domain API clients/composables and reusable components |
+| [cmd/mediagrap](../cmd/mediagrap/), [internal/app](../internal/app/) | Entrypoint, config/flags, DI wiring, lifecycle, healthcheck, logging |
+| [internal/httpapi](../internal/httpapi/), [internal/auth](../internal/auth/) | `net/http` routes (`server.go`), session + CSRF, DTOs, embedded UI, `/source` redirect |
+| [internal/library](../internal/library/) | Sources, scanner, sidecars, catalog/TV trees, `ffprobe` inspection, rename plans |
+| [internal/metadata](../internal/metadata/) | Movie/TV metadata records, field locks, NFO/artwork plans, persisted TV season jobs |
+| [internal/nfo](../internal/nfo/), [internal/files](../internal/files/), [internal/artwork](../internal/artwork/) | Kodi XML, path/conflict validation, permission-preserving atomic writes, safe downloads |
+| [internal/providers](../internal/providers/) | TMDb & Fanart.tv adapters behind normalized domain interfaces |
+| [internal/jobs](../internal/jobs/) | Persisted job queue, single media worker, progress, cancel/retry, SSE events |
+| [internal/platform/database](../internal/platform/database/), [internal/settings](../internal/settings/) | Pure-Go SQLite (`modernc.org/sqlite`), embedded migrations, settings |
+| [internal/events](../internal/events/), [internal/webhooks](../internal/webhooks/) | Transactional outbox and leased Webhook delivery workers |
+| [internal/tokens](../internal/tokens/), [internal/mcp](../internal/mcp/), [internal/automation](../internal/automation/) | Source-scoped API tokens, MCP Streamable HTTP adapter, approved movie file plans |
+| [web/src](../web/src/) | Vue 3 Composition API, TypeScript, vue-router, API clients, composables, UI components |
 
-Use behavior-oriented interfaces at the consumer boundary; keep SQL-specific operations visible rather than inventing a universal repository framework. Provider DTOs stay inside adapters. Future database portability is a boundary constraint, not a second implemented database. Current frontend uses composables; Pinia/query-library adoption is not a requirement.
-
-`server.go` is the route registry; source-named handlers and API clients define the current HTTP contract, not an aspirational `/change-sets` or `/metrics` endpoint list. Browser mutations require Session + CSRF except explicit setup/login. MCP tokens do not authorize browser management. Health/source endpoints have deliberate public behavior described in [deployment](deployment.md).
+Key boundaries:
+- Keep provider payloads inside `internal/providers`; never leak upstream DTOs into domain models.
+- Keep SQLite repositories narrow and portable enough for a future PostgreSQL adapter without building a generic ORM.
+- Browser mutations require Session + CSRF (except initial setup/login). MCP tokens never authorize browser admin endpoints.
 
 ## SQLite and scanning
 
-SQLite uses WAL, foreign keys, a 5-second busy timeout and a **four-connection** bounded pool. Do not weaken durability pragmas to improve benchmark numbers. Embedded SQL migrations are ordered and transactional; automatic backup/restore and disk preflight are not implemented. Consume/close result sets before nested queries or filesystem discovery: an independent SQLite connection succeeding cannot disprove shared-pool starvation.
+- SQLite runs in **WAL mode** with foreign keys, a 5-second busy timeout, and a **4-connection** pool. Always close result rows before nested queries or filesystem I/O.
+- The scanner uses **1 serialized writer**, **2 ordered preparation readers**, and **200-candidate SQL batches**:
+  1. List each directory once, snapshot sidecars, process direct files, and release the listing before descending.
+  2. Readers `Lstat` files and parse filename hints into ordered batch slots.
+  3. Commit changed media/sidecar/TV rows in a short SQL-only transaction (no filesystem/XML work inside transactions).
+  4. Import movie NFOs (capped at 1 MiB) using conditional upserts that never overwrite saved titles/locks.
+  5. Reconcile missing files and `last_scan_at` only after a complete, successful traversal.
+- Fingerprints hash video and sidecar stat metadata. Managed video/directory renames update `media_items.relative_path` by ID and clear `scan_fingerprint` so the next incremental scan reclassifies cleanly.
 
-The scanner has one serialized writer with **two ordered preparation readers**, **200-candidate SQL batches** and directory-scoped snapshots:
+## Mutations, jobs, and consistency
 
-1. Enumerate a directory once; snapshot supported sidecar names, process direct files first, then release the listing before descending. Only pending child paths remain on the traversal stack.
-2. Readers Lstat media/sidecars and parse filename hints into fixed ordered slots filling the remaining batch space. No goroutine per file or library-wide identity cache.
-3. Commit changed media/sidecar/TV rows plus unchanged seen tracking in a SQL-only batch. Filesystem reads and XML parsing do not run inside its write transaction.
-4. With IDs known, prepare eligible movie NFO imports in one-record-per-reader windows; input is capped at **1 MiB plus one overflow byte**. Apply in order with an upsert atomically conditional on empty saved title. Racing user/provider saves win, preserving provider/locks. Invalid NFO falls back without rewriting it.
-5. Reconcile missing records and completed-scan time only after successful traversal/final hydration/context checks in a final transaction. Failed/cancelled batches roll back locally; earlier commits remain visible without missing reconciliation. Retry starts a fresh traversal/seen epoch.
-
-Fingerprints hash video and attributed sidecar **stat data**, including basename NFO and `movie.nfo` fallback candidate states, not contents. Full scans bypass fingerprints but preserve saved metadata. Successful managed video renames invalidate fingerprints in the path-update transaction so classification changes on the next scan; failed updates do not. Root-layout TV hints and sample/Extras exclusions remain deterministic across batches. [Usage](usage.md#sources-and-scanning) records classification and empty-mount hazards.
-
-Memory depends on the widest directory, pending paths, up to 200 candidates/sidecars and two parsed NFOs, not a strict byte ceiling. Readers join on cancellation/error; an already-running NAS syscall may delay return. Same-size/same-mtime replacements, non-atomic traversal and unmeasured NAS latency remain limits. Local synthetic benchmarks in the source are not production memory/throughput promises.
-
-## Mutations, jobs and integration consistency
-
-Separate discovery, provider search, explicit candidate replacement, manual save and artwork/rename apply. **Browser candidate selection intentionally writes NFO immediately** after validation; do not document it as preview-only. Manual plans retain explicit review, and metadata save can succeed before NFO fails. NFO serialization is deterministic Kodi XML, not preservation of every unknown extension.
-
-File writes validate source boundaries, leaf types, permissions and conflicts before same-directory temporary write/sync/atomic publication where supported, with audit. Cross-device browser rename uses staged copy/size verification; automation per-file rename additionally uses content hashes and recovery records. Filesystem changes and SQLite cannot form a single atomic transaction. Never promise backups, global rollback or identical recovery across browser TV batches/directory moves and automation movie plans.
-
-Jobs persist before execution. One media runner dispatches registered kinds; cancelled state cannot later become succeeded. Startup marks abandoned running jobs interrupted. SSE history persists event IDs and clients reconcile snapshots. Long work must retain bounded progress/cancel/retry semantics; do not silently add workers or leases based on old design diagrams.
-
-Job terminal state, SSE event and external outbox event commit together. Webhook fan-out creates a distinct leased delivery queue; two delivery workers do not occupy media-runner slots. Frozen bodies and duplicate-safe fan-out permit retries, not exactly-once delivery. Outbox backpressure limits record count, not disk bytes.
-
-MCP uses the official SDK and source-scoped services, not HTTP callbacks into REST. Token source grants are normalized and revoked on source deletion even if a numeric ID is reused. Automation movie plans freeze operations, relative paths, metadata/file fingerprints and digest. Browser approval binds token, administrator and digest; consumption and job enqueue are atomic. Shared mutation execution and rooted handles confine writes. Per-operation intent/staged/publishing/done records support startup verification of published results; ambiguous state becomes `needs_review`, never blind replay. [Integration contracts](integrations.md) contain exact scopes/limits.
+- **Filesystem writes**: Validate root bounds, leaf types, and conflicts, stage in the same directory, preserve existing file mode (or `0644` for new files), `fsync`, atomically publish, and record an audit entry.
+- **Browser vs. automation**: Browser TMDb candidate selection intentionally saves metadata and writes NFO immediately. Manual NFO/artwork/rename flows require preview + confirm. Scoped TV season/episode scrapes update only the targeted season/episode rows rather than rewriting the whole show.
+- **Persisted TV season jobs** (`metadata.TVJobService`, migration `0020_tv_season_jobs.sql`):
+  - Enqueue freezes up to 1,000 indexed episode files + 1 `season.nfo` and verifies `PRAGMA data_version` to catch concurrent commits.
+  - Roots are opened through `library.OpenTVJobRoot` (pinned handles anchored to the startup allowlist, rejecting source-ancestor symlinks).
+  - `List()` queries summary metadata and grouped status counts via SQL without hydrating full target snapshots.
+  - Each target writes intent + scoped episode metadata, stages and publishes atomically, and marks ambiguous post-publication errors as `needs_review`. Failed-only retry requeues only eligible `failed` targets.
+- **Jobs, Webhooks, and MCP**: Terminal job state, SSE event, and outbox event commit together. Two separate Webhook delivery workers lease from the outbox without blocking the media job worker. Automation movie plans freeze paths/digests and require browser approval before apply.
 
 ## Frontend state and routing
 
-The URL is authoritative for primary page, selection and workshop. Browser history/bookmarks/refresh restore location, not unsaved drafts:
+URLs are authoritative for page, selection, and workshop tab (unsaved drafts are in-memory only):
+- `/movies`, `/movies?movie=123&tab=artwork`
+- `/shows?show=20`, `/shows?show=20&season=2`, `/shows?show=20&season=2&episode=456&tab=nfo`
+- `/jobs`, `/settings`, `/settings?section=renaming`
 
-| URL example | Selection |
-| --- | --- |
-| `/movies` | Movie catalog |
-| `/movies?movie=123&tab=artwork` | Movie Artwork |
-| `/shows?show=20` | Show |
-| `/shows?show=20&season=2` | Season |
-| `/shows?show=20&season=2&episode=456&tab=nfo` | Episode NFO |
-| `/jobs` | Jobs, audit and system status |
-| `/settings` | Sources, providers, interface and integrations |
-| `/settings?section=renaming` | Rename defaults |
+Tabs: `overview` (default, omitted), `artwork`, `cast`, `nfo`, `files`.
 
-Tabs are `overview`, `artwork`, `cast`, `nfo`, `files`; default overview is omitted. Invalid/incomplete queries are canonicalized; TV specificity is episode → season → show. `/sources` redirects to `/settings` for old bookmarks. Page/selection/workshop changes create history entries; filters/search are not a promised URL contract.
-
-`useLibrary` owns serialized scan tracking: one active page, one recent page and up to eight sequential exact lookups per cycle, with backoff and disposal. Only a 100-row recent ID/state/retry snapshot is retained; no bootstrap replay or max-ID watermark. Catalog and inspector refreshes coalesce on observed terminal transitions, including same-state retries. Explicit active discovery handles old long-running jobs outside recent history.
-
-Inspectors own drafts, availability checks and operation tokens. Scan notifications do not remount them; dirty state, pending saves/dialogs or file/artwork workshops defer replacement. Read-only availability can disable actions without destroying edits. Typed 404/absent episode differs from network/5xx uncertainty. Selection generations reject stale results; settling an obsolete mutation must still release its own busy state. Metadata-saved/NFO-not-written is a real partial result, not generic success. Preserve these constraints when refactoring.
-
-Movie catalog requests are bounded at 50 rows and reject stale generations; DOM rendering uses 56px rows, 4px spacing and five overscan rows either side, lazy/async images and stable ID selection. Previously loaded lightweight records remain in memory. TV keeps its distinct tree model. `JobCenter`, `AuditCenter` and their row/card children own focused presentation state; `useDismissiblePopover` owns shared listener cleanup.
+- `useLibrary` tracks scans serially (1 active page + 1 recent page + bounded exact lookups) and coalesces catalog/inspector refreshes on terminal transitions.
+- Inspectors preserve dirty drafts during automatic scan refreshes, block writes when targets are missing/uncertain, and use **selection-generation guards** (including in `TVFileAuditTab` and `useTVSeasonJob`) to drop stale async responses.
+- Movie catalogs paginate at 50 rows with virtualized rendering (56px rows); TV keeps a hierarchical tree model.
 
 ## UI and design tokens
 
-The maintained specification is **the runtime CSS/components plus this section**, not external prototype exports. Preserve [runtime branding](../web/public/assets/), required upstream notices and [main.css](../web/src/assets/main.css). No exported HTML, Google design ID or downloaded mockup is a development dependency.
+The maintained UI spec is this section plus [web/src/assets/main.css](../web/src/assets/main.css) and runtime components:
 
-- Desktop: 64px icon-only navigation rail, 320px media catalog and flexible inspector. Toolbar height 40px with Overview, Artwork, Cast, NFO Raw, File Audit and Save & Write NFO / Scrape actions.
-- Mobile: bottom four-tab navigation, catalog→inspector drill-down, sticky workshop tabs/actions. `LibraryWorkspace` owns the **760px** catalog breakpoint; `AppSidebar` bottom navigation uses **768px**. Do not add competing catalog breakpoints. Rename actions reserve `60px + env(safe-area-inset-bottom)` at ≤768px and wrap with 44px touch targets at ≤700px.
-- In-app icon: `web/public/assets/logo-icon.png`. Dark slate base `#0c1324`, cards `#191f31`, elevated `#23293c`, tonal layering; keep dark/light/system theme tokens rather than hardcoded new palettes.
-- Fonts: Inter for UI; JetBrains Mono for paths/XML/specifications. Current CSS imports Google Fonts remotely with system fallbacks; do not claim bundled/offline fonts.
-- Reuse `.btn-*`, `.spec-pill`, `.spec-badge`, `.dot-*`, `.card`, `.tab-*` utilities. Keep focus, loading/empty/error/conflict and localized states visible.
-- Audit disclosure uses native buttons with `aria-expanded`/`aria-controls` and Enter/Space behavior. Verify keyboard access, mobile safe areas and no horizontal page overflow, not screenshots alone.
-- English/Chinese locale keys belong in shared locale logic. UI locale is separate from provider metadata language. Render metadata as untrusted text, not executable markup.
-
-The service worker caches the shell/static assets, not safe offline editing or the large `/source` archive. Build provenance, dependency source/notices and source-download behavior are defined by [distribution](distribution.md), not runtime scrape caches.
+- **Desktop**: 64px fixed icon nav rail + 320px catalog list + flex-1 inspector. Inspector toolbar is 40px tall with 5 workshop tabs (`Overview`, `Artwork`, `Cast`, `NFO Raw`, `File Audit`) and quick actions (`Save & Write NFO`, `Scrape`).
+- **Mobile**: Bottom 4-tab nav (`768px` breakpoint in `AppSidebar`), catalog-to-inspector drill-down (`760px` breakpoint in `LibraryWorkspace`), sticky tabs, and safe-area-aware action bars (`60px + env(safe-area-inset-bottom)`).
+- **Theme & typography**: In-app icon `web/public/assets/logo-icon.png`; deep dark slate `#0c1324` base / `#191f31` cards / `#23293c` elevated (with light/system theme support); `Inter` for UI and `JetBrains Mono` for specs, paths, and XML.
+- **Reusable utilities**: `.btn-*`, `.spec-pill`, `.spec-badge`, `.dot-*`, `.card`, `.tab-*`. Always render metadata as plain text (never `v-html`) and maintain English/Chinese locale keys in `useLocale.ts`.

@@ -1,10 +1,83 @@
 package library
 
 import (
+	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 )
+
+func TestRenameDirectoryKeepsMediaAndSidecarIdentity(t *testing.T) {
+	for _, test := range []struct{ name, stem, operation string }{
+		{"directory and basename", "New", "rename"},
+		{"directory only", "Movie", "keep"},
+		{"directory moved before file conflict", "New", "conflict"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			s, source, root, _ := scanBatchFixture(t, 0)
+			s.SetFFprobePath("")
+			for _, path := range []string{"Before/Movie.mkv", "Before/Movie.jpg", "Before/Other.mkv", "Before/Other.jpg"} {
+				snapshotFixture(t, root, path)
+			}
+			if err := s.scan(t.Context(), 0, source.ID, "full", nil); err != nil {
+				t.Fatal(err)
+			}
+			lookup := func(path string) int64 {
+				t.Helper()
+				var id int64
+				if err := s.db.QueryRow(`SELECT id FROM media_items WHERE relative_path=?`, path).Scan(&id); err != nil {
+					t.Fatal(err)
+				}
+				return id
+			}
+			movie, other := lookup("Before/Movie.mkv"), lookup("Before/Other.mkv")
+			plan, err := s.PreviewRenamePlan(t.Context(), movie, "After/"+test.stem)
+			if err != nil || plan.HasConflicts {
+				t.Fatalf("preview: %+v %v", plan, err)
+			}
+			if test.operation == "keep" {
+				for i := range plan.Items {
+					if plan.Items[i].Kind == "video" {
+						plan.Items[i].Operation = "keep"
+						plan.Items[i].MediaItemID = 0
+					}
+				}
+				items, err := json.Marshal(plan.Items)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := s.db.Exec(`UPDATE rename_plans SET items_json=? WHERE id=?`, string(items), plan.ID); err != nil {
+					t.Fatal(err)
+				}
+			}
+			wantStem := test.stem
+			if test.operation == "conflict" {
+				snapshotFixture(t, root, "Before/New.mkv")
+				snapshotFixture(t, root, "Before/New.jpg")
+				wantStem = "Movie"
+			}
+			err = s.ApplyRenamePlan(t.Context(), plan.ID, nil)
+			if (err != nil) != (test.operation == "conflict") {
+				t.Fatalf("apply returned %v", err)
+			}
+			for id, stem := range map[int64]string{movie: wantStem, other: "Other"} {
+				var path, fingerprint, sidecar string
+				err := s.db.QueryRow(`SELECT m.relative_path,m.scan_fingerprint,a.relative_path FROM media_items m JOIN sidecar_assets a ON a.media_item_id=m.id WHERE m.id=?`, id).Scan(&path, &fingerprint, &sidecar)
+				if err != nil || path != "After/"+stem+".mkv" || fingerprint != "" || sidecar != "After/"+stem+".jpg" {
+					t.Fatalf("item %d: path=%q fingerprint=%q sidecar=%q err=%v", id, path, fingerprint, sidecar, err)
+				}
+			}
+			if err := s.scan(t.Context(), 0, source.ID, "incremental", nil); err != nil {
+				t.Fatal(err)
+			}
+			if lookup("After/"+wantStem+".mkv") != movie || lookup("After/Other.mkv") != other {
+				t.Fatal("rescan changed media identity")
+			}
+		})
+	}
+}
 
 func TestRenamePlanIncrementalClassification(t *testing.T) {
 	for _, tc := range []struct {
@@ -88,6 +161,93 @@ func TestRenamePlanIncrementalClassification(t *testing.T) {
 	}
 }
 
+func TestTVRenamePlanDoesNotMoveOuterShowAssetsIntoSeason(t *testing.T) {
+	s, source, root, _ := scanBatchFixture(t, 0)
+	s.SetFFprobePath("")
+
+	showDir := "The Gentlemen (2024)"
+	// Put show-level assets in the show directory
+	for _, asset := range []string{
+		"banner.jpg", "clearlogo.png", "fanart.jpg", "poster.jpg",
+		"season-specials-poster.jpg", "season01-poster.jpg", "season02-poster.jpg", "tvshow.nfo",
+	} {
+		snapshotFixture(t, root, filepath.Join(showDir, asset))
+	}
+
+	// Put an episode directly in the show directory (which has 1 video directly in showDir)
+	epPath := filepath.Join(showDir, "The Gentlemen - S02E08 - Bring Me the Head WEBDL-1080p.mkv")
+	snapshotFixture(t, root, epPath)
+	// Put its own sidecar matching its basename
+	epNfoPath := filepath.Join(showDir, "The Gentlemen - S02E08 - Bring Me the Head WEBDL-1080p.nfo")
+	if err := os.WriteFile(filepath.Join(root, epNfoPath), []byte("<episodedetails/>"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Put Season 1 in a subdirectory
+	s1Dir := filepath.Join(showDir, "Season 1")
+	s1EpPath := filepath.Join(s1Dir, "The Gentlemen - S01E01.mkv")
+	snapshotFixture(t, root, s1EpPath)
+
+	if err := s.scan(t.Context(), 0, source.ID, "full", nil); err != nil {
+		t.Fatal(err)
+	}
+
+	shows, err := s.ListTVShows(t.Context(), "")
+	if err != nil || len(shows) != 1 {
+		t.Fatalf("shows=%v err=%v", shows, err)
+	}
+
+	// Preview rename with template that moves episodes into Season folders
+	pattern := "${showTitle}/Season ${seasonNumber}/${showTitle}.S${seasonNumberPad}E${episodeNumberPad}"
+	plan, err := s.PreviewTVRenamePlan(t.Context(), shows[0].ID, nil, nil, pattern)
+	if err != nil {
+		t.Fatalf("preview error: %v", err)
+	}
+
+	for _, item := range plan.Items {
+		// Verify that no show-level asset was included in the rename plan!
+		base := filepath.Base(item.CurrentPath)
+		switch base {
+		case "banner.jpg", "clearlogo.png", "fanart.jpg", "poster.jpg",
+			"season-specials-poster.jpg", "season01-poster.jpg", "season02-poster.jpg", "tvshow.nfo":
+			t.Errorf("outer show asset %q was erroneously included in rename plan: %+v", base, item)
+		}
+	}
+}
+
+func TestTVRenamePlanOptionalSeasonZeroPreservesSidecarExtension(t *testing.T) {
+	s, source, root, _ := scanBatchFixture(t, 0)
+	s.SetFFprobePath("")
+	snapshotFixture(t, root, "Show.S00E01.Special.mkv")
+	if err := os.WriteFile(filepath.Join(root, "Show.S00E01.Special.nfo"), []byte("<episodedetails/>"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.scan(t.Context(), 0, source.ID, "full", nil); err != nil {
+		t.Fatal(err)
+	}
+	shows, err := s.ListTVShows(t.Context(), "")
+	if err != nil || len(shows) != 1 {
+		t.Fatalf("shows=%v err=%v", shows, err)
+	}
+	season := 0
+	plan, err := s.PreviewTVRenamePlan(t.Context(), shows[0].ID, &season, nil, "${showTitle}/${showTitle} - S${seasonNumberPad}E${episodeNumberPad}${ [,resolution,]}")
+	if err != nil || plan.HasConflicts {
+		t.Fatalf("plan=%+v err=%v", plan, err)
+	}
+	var video, nfo RenamePlanItem
+	for _, item := range plan.Items {
+		if item.Kind == "video" {
+			video = item
+		}
+		if item.Kind == "nfo" {
+			nfo = item
+		}
+	}
+	if video.PlannedPath != "Show/Show - S00E01.mkv" || nfo.PlannedPath != "Show/Show - S00E01.nfo" {
+		t.Fatalf("optional plan did not preserve season zero or sidecar extension: video=%+v nfo=%+v", video, nfo)
+	}
+}
+
 func TestRenamePlanFailurePreservesScanFingerprint(t *testing.T) {
 	s, source, root, _ := scanBatchFixture(t, 0)
 	s.SetFFprobePath("")
@@ -105,11 +265,27 @@ func TestRenamePlanFailurePreservesScanFingerprint(t *testing.T) {
 		t.Fatalf("preview=%+v err=%v", plan, err)
 	}
 	snapshotFixture(t, root, "Show.S01E01.New.mkv") // Conflict introduced after preview.
-	if err = s.ApplyRenamePlan(t.Context(), plan.ID, nil); err != nil {
+	payload, _ := json.Marshal(map[string]string{"planId": plan.ID})
+	job, err := s.QueuePayload(t.Context(), "rename_execute", nil, payload)
+	if err != nil {
 		t.Fatal(err)
 	}
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan struct{})
+	go func() { defer close(done); s.jobs.RunWorker(ctx) }()
+	defer func() { cancel(); <-done }()
+	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); {
+		job, err = s.Job(ctx, job.ID)
+		if err != nil || (job.State != "queued" && job.State != "running") {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if err != nil || job.State != "failed" || job.ErrorMessage == "" {
+		t.Fatalf("rename job=%+v err=%v", job, err)
+	}
 	current, err := s.GetRenamePlan(t.Context(), plan.ID)
-	if err != nil || current.State != "partial" {
+	if err != nil || current.State != "partial" || current.Items[0].Status != "failed" {
 		t.Fatalf("plan=%+v err=%v", current, err)
 	}
 	var path, after string

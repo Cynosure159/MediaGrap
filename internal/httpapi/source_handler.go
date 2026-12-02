@@ -1,12 +1,73 @@
 package httpapi
 
 import (
+	"database/sql"
 	"errors"
 	"net/http"
 	"strconv"
+	"strings"
 
 	"github.com/mediagrap/mediagrap/internal/library"
 )
+
+func (s *server) sourceMaintenance(w http.ResponseWriter, r *http.Request) {
+	if _, ok := s.requireSession(w, r, r.Method != http.MethodGet); !ok {
+		return
+	}
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil || id <= 0 {
+		writeError(w, 400, "invalid_source", "Invalid source id")
+		return
+	}
+	var response any
+	status := http.StatusOK
+	switch {
+	case strings.HasSuffix(r.URL.Path, "/missing"):
+		var after int64
+		if raw := r.URL.Query().Get("after"); raw != "" {
+			after, err = strconv.ParseInt(raw, 10, 64)
+			if err != nil || after < 0 {
+				writeError(w, 400, "invalid_cursor", "Invalid cursor")
+				return
+			}
+		}
+		response, err = s.library.MissingPaths(r.Context(), id, after)
+	case r.Method == http.MethodPost:
+		var body struct {
+			RootPath string `json:"rootPath"`
+		}
+		if !decodeJSON(w, r, &body) {
+			return
+		}
+		response, err = s.library.QueueRelocation(r.Context(), id, body.RootPath)
+		status = http.StatusAccepted
+	case r.Method == http.MethodPut:
+		var body struct {
+			JobID int64 `json:"jobId"`
+		}
+		if !decodeJSON(w, r, &body) {
+			return
+		}
+		var scanID int64
+		scanID, err = s.library.ApplyRelocation(r.Context(), id, body.JobID)
+		response = map[string]int64{"scanId": scanID}
+	default:
+		response, err = s.library.Relocation(r.Context(), id)
+	}
+	switch {
+	case err == nil:
+		writeJSON(w, status, response)
+	case errors.Is(err, sql.ErrNoRows):
+		writeError(w, 404, "not_found", "Source or preview not found")
+	case errors.Is(err, library.ErrRelocationPath):
+		writeError(w, 400, "invalid_path", err.Error())
+	case errors.Is(err, library.ErrRelocationConflict):
+		writeError(w, 409, "source_conflict", err.Error())
+	default:
+		s.logger.Error("source maintenance failed", "source_id", id, "error", err)
+		writeError(w, 500, "internal_error", "Source operation failed")
+	}
+}
 
 type sourceRequest struct {
 	Name     string `json:"name"`

@@ -23,6 +23,9 @@ const (
 )
 
 type Job struct {
+	ScanAdded       *int   `json:"scanAdded,omitempty"`
+	ScanRestored    *int   `json:"scanRestored,omitempty"`
+	ScanMissing     *int   `json:"scanMissing,omitempty"`
 	ID              int64  `json:"id"`
 	Kind            string `json:"kind"`
 	SourceID        *int64 `json:"sourceId"`
@@ -90,6 +93,8 @@ func (s *Service) SetOutboxLimit(limit int) {
 	}
 }
 
+var ErrJobNotFound = errors.New("job not found")
+
 var ErrScanAlreadyActive = errors.New("a scan for this source is already queued or running")
 
 func (s *Service) QueuePayload(ctx context.Context, kind string, sourceID *int64, payload []byte) (Job, error) {
@@ -137,8 +142,16 @@ func (s *Service) ActiveScans(ctx context.Context, after int64) ([]Job, error) {
 	return s.list(ctx, "WHERE kind='scan' AND state IN ('queued','running') AND id>? ORDER BY id LIMIT 100", after)
 }
 
+const jobColumns = `id, kind, source_id, state, progress_current, progress_total, message, error_message, payload, retry_count, max_retries, created_at, COALESCE(started_at,''), COALESCE(completed_at,''), updated_at,scan_added,scan_restored,scan_missing`
+
+func scanJob(row interface{ Scan(...any) error }) (Job, error) {
+	var job Job
+	err := row.Scan(&job.ID, &job.Kind, &job.SourceID, &job.State, &job.ProgressCurrent, &job.ProgressTotal, &job.Message, &job.ErrorMessage, &job.Payload, &job.RetryCount, &job.MaxRetries, &job.CreatedAt, &job.StartedAt, &job.CompletedAt, &job.UpdatedAt, &job.ScanAdded, &job.ScanRestored, &job.ScanMissing)
+	return job, err
+}
+
 func (s *Service) list(ctx context.Context, suffix string, args ...any) ([]Job, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT id, kind, source_id, state, progress_current, progress_total, message, error_message, payload, retry_count, max_retries, created_at, COALESCE(started_at,''), COALESCE(completed_at,''), updated_at FROM jobs `+suffix, args...)
+	rows, err := s.db.QueryContext(ctx, `SELECT `+jobColumns+` FROM jobs `+suffix, args...)
 	if err != nil {
 		return nil, fmt.Errorf("list jobs: %w", err)
 	}
@@ -146,20 +159,9 @@ func (s *Service) list(ctx context.Context, suffix string, args ...any) ([]Job, 
 
 	items := make([]Job, 0)
 	for rows.Next() {
-		var job Job
-		var sourceID sql.NullInt64
-		var message, errorMsg sql.NullString
-		if err := rows.Scan(&job.ID, &job.Kind, &sourceID, &job.State, &job.ProgressCurrent, &job.ProgressTotal, &message, &errorMsg, &job.Payload, &job.RetryCount, &job.MaxRetries, &job.CreatedAt, &job.StartedAt, &job.CompletedAt, &job.UpdatedAt); err != nil {
+		job, err := scanJob(rows)
+		if err != nil {
 			return nil, fmt.Errorf("scan job: %w", err)
-		}
-		if sourceID.Valid {
-			job.SourceID = &sourceID.Int64
-		}
-		if message.Valid {
-			job.Message = message.String
-		}
-		if errorMsg.Valid {
-			job.ErrorMessage = errorMsg.String
 		}
 		items = append(items, job)
 	}
@@ -167,41 +169,26 @@ func (s *Service) list(ctx context.Context, suffix string, args ...any) ([]Job, 
 }
 
 func (s *Service) Get(ctx context.Context, id int64) (Job, error) {
-	var job Job
-	var sourceID sql.NullInt64
-	var message, errorMsg sql.NullString
-	err := s.db.QueryRowContext(ctx, `SELECT id, kind, source_id, state, progress_current, progress_total, message, error_message, payload, retry_count, max_retries, created_at, COALESCE(started_at,''), COALESCE(completed_at,''), updated_at FROM jobs WHERE id=?`, id).
-		Scan(&job.ID, &job.Kind, &sourceID, &job.State, &job.ProgressCurrent, &job.ProgressTotal, &message, &errorMsg, &job.Payload, &job.RetryCount, &job.MaxRetries, &job.CreatedAt, &job.StartedAt, &job.CompletedAt, &job.UpdatedAt)
+	job, err := scanJob(s.db.QueryRowContext(ctx, `SELECT `+jobColumns+` FROM jobs WHERE id=?`, id))
+	if errors.Is(err, sql.ErrNoRows) {
+		return Job{}, ErrJobNotFound
+	}
 	if err != nil {
-		return Job{}, errors.New("job not found")
-	}
-	if sourceID.Valid {
-		job.SourceID = &sourceID.Int64
-	}
-	if message.Valid {
-		job.Message = message.String
-	}
-	if errorMsg.Valid {
-		job.ErrorMessage = errorMsg.String
+		return Job{}, err
 	}
 	return job, nil
 }
 
 func (s *Service) Cancel(ctx context.Context, id int64) (Job, error) {
-	job, err := s.Get(ctx, id)
-	if err != nil {
-		return Job{}, err
-	}
-	if job.State != StateQueued && job.State != StateRunning {
+	job, err := scanJob(s.db.QueryRowContext(ctx, `UPDATE jobs SET state='cancelled', message='Cancellation requested', error_message='', completed_at=datetime('now'), updated_at=datetime('now') WHERE id=? AND state IN ('queued','running') RETURNING `+jobColumns, id))
+	if errors.Is(err, sql.ErrNoRows) {
+		if _, err := s.Get(ctx, id); err != nil {
+			return Job{}, err
+		}
 		return Job{}, errors.New("only queued or running jobs can be cancelled")
 	}
-	result, err := s.db.ExecContext(ctx, `UPDATE jobs SET state='cancelled', message='Cancellation requested', error_message='', completed_at=datetime('now'), updated_at=datetime('now') WHERE id=? AND state IN ('queued','running')`, id)
 	if err != nil {
 		return Job{}, fmt.Errorf("cancel job: %w", err)
-	}
-	changed, _ := result.RowsAffected()
-	if changed == 0 {
-		return Job{}, errors.New("job state changed before cancellation")
 	}
 	s.mu.RLock()
 	cancel := s.cancels[id]
@@ -209,12 +196,9 @@ func (s *Service) Cancel(ctx context.Context, id int64) (Job, error) {
 	if cancel != nil {
 		cancel()
 	}
-	job, err = s.Get(ctx, id)
-	if err == nil {
-		s.recordEvent(ctx, job, job.Message)
-		s.logger.Info("job cancellation requested", "job_id", id, "kind", job.Kind)
-	}
-	return job, err
+	s.recordEvent(ctx, job, job.Message)
+	s.logger.Info("job cancellation requested", "job_id", id, "kind", job.Kind)
+	return job, nil
 }
 
 func (s *Service) Retry(ctx context.Context, id int64) (Job, error) {
@@ -222,13 +206,13 @@ func (s *Service) Retry(ctx context.Context, id int64) (Job, error) {
 	if err != nil {
 		return Job{}, err
 	}
-	if job.Kind == "automation_apply" || job.Kind == "automation_task" {
-		return Job{}, errors.New("automation jobs require their scoped retry or a new approved plan")
+	if job.Kind == "automation_apply" || job.Kind == "automation_task" || job.Kind == "tv_season_scrape" {
+		return Job{}, errors.New("this job requires its scoped retry or a new approved plan")
 	}
 	if job.State != StateFailed && job.State != StateCancelled && job.State != StateInterrupted {
 		return Job{}, errors.New("only failed, cancelled, or interrupted jobs can be retried")
 	}
-	result, err := s.db.ExecContext(ctx, `UPDATE jobs SET state='queued', progress_current=0, message='Retry queued', error_message='', started_at=NULL, completed_at=NULL, next_run_at=NULL, retry_count=retry_count+1, updated_at=datetime('now') WHERE id=? AND state IN ('failed','cancelled','interrupted') AND (kind!='scan' OR NOT EXISTS(SELECT 1 FROM jobs active WHERE active.kind='scan' AND active.source_id=jobs.source_id AND active.state IN ('queued','running')))`, id)
+	result, err := s.db.ExecContext(ctx, `UPDATE jobs SET state='queued', progress_current=0, scan_added=NULL,scan_restored=NULL,scan_missing=NULL,message='Retry queued', error_message='', started_at=NULL, completed_at=NULL, next_run_at=NULL, retry_count=retry_count+1, updated_at=datetime('now') WHERE id=? AND state IN ('failed','cancelled','interrupted') AND (kind!='scan' OR NOT EXISTS(SELECT 1 FROM jobs active WHERE active.kind='scan' AND active.source_id=jobs.source_id AND active.state IN ('queued','running')))`, id)
 	if err != nil {
 		return Job{}, fmt.Errorf("retry job: %w", err)
 	}
@@ -273,7 +257,21 @@ func (s *Service) RunWorker(ctx context.Context) {
 	// A process restart cannot safely resume a handler halfway through a file
 	// rename. Mark abandoned work explicitly; queued jobs remain idempotent and
 	// can be retried by the operator or a later recovery policy.
-	_, _ = s.db.ExecContext(ctx, `UPDATE jobs SET state='interrupted', updated_at=datetime('now'), completed_at=datetime('now'), error_message='worker stopped before completion' WHERE state='running'`)
+	for {
+		_, err := s.db.ExecContext(ctx, `UPDATE jobs SET state='interrupted', updated_at=datetime('now'), completed_at=datetime('now'), error_message='worker stopped before completion' WHERE state='running'`)
+		if err == nil {
+			break
+		}
+		if ctx.Err() != nil {
+			return
+		}
+		s.logger.Error("job startup recovery failed; retrying in 5 seconds", "error", err)
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(5 * time.Second):
+		}
+	}
 	ticker := time.NewTicker(500 * time.Millisecond)
 	defer ticker.Stop()
 	for {
@@ -342,16 +340,12 @@ func (s *Service) runOne(ctx context.Context) {
 	}
 
 	if execErr := handler(jobCtx, job, progressFn); execErr != nil {
-		if cancelled, getErr := s.Get(ctx, id); getErr == nil && cancelled.State == StateCancelled {
-			return
-		}
 		if kind == "artwork_download" && job.RetryCount < job.MaxRetries && !errors.Is(execErr, context.Canceled) {
-			_, _ = s.db.ExecContext(ctx, `UPDATE jobs SET state='queued', retry_count=retry_count+1, error_message=?, next_run_at=datetime('now', '+5 seconds'), updated_at=datetime('now') WHERE id=? AND state='running'`, execErr.Error(), id)
-			s.logger.Warn("job retry scheduled", "job_id", id, "kind", kind, "retry_count", job.RetryCount+1)
-			if retried, getErr := s.Get(ctx, id); getErr == nil {
-				s.recordEvent(ctx, retried, "Automatic retry scheduled")
+			if err := s.scheduleRetry(ctx, id, execErr.Error()); err == nil || errors.Is(err, sql.ErrNoRows) {
+				return
+			} else {
+				s.logger.Error("job retry scheduling failed", "job_id", id, "kind", kind, "error", err)
 			}
-			return
 		}
 		state := StateFailed
 		if errors.Is(execErr, context.Canceled) {
@@ -361,6 +355,27 @@ func (s *Service) runOne(ctx context.Context) {
 		return
 	}
 	s.finish(ctx, id, StateSucceeded, "")
+}
+
+func (s *Service) scheduleRetry(ctx context.Context, id int64, detail string) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var count int
+	err = tx.QueryRowContext(ctx, `UPDATE jobs SET state='queued', retry_count=retry_count+1, error_message=?, next_run_at=datetime('now', '+5 seconds'), updated_at=datetime('now') WHERE id=? AND state='running' RETURNING retry_count`, detail, id).Scan(&count)
+	if err != nil {
+		return err
+	}
+	if _, err = tx.ExecContext(ctx, `INSERT INTO job_events(job_id,state,progress_current,progress_total,message) SELECT id,state,progress_current,progress_total,'Automatic retry scheduled' FROM jobs WHERE id=?`, id); err != nil {
+		return err
+	}
+	if err = tx.Commit(); err != nil {
+		return err
+	}
+	s.logger.Warn("job retry scheduled", "job_id", id, "kind", "artwork_download", "retry_count", count)
+	return nil
 }
 
 // A failed outbox/SSE insert rolls back the terminal state. Never replay the

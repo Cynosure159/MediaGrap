@@ -194,6 +194,8 @@ onMounted(initialize)
               v-if="activeCategory === 'sources'"
               v-model:source-name="sourceName"
               v-model:source-path="sourcePath"
+              :csrf-token="csrfToken"
+              @relocated="refreshLibrary()"
               :sources="sourceItems"
               :media-roots="settings?.mediaRoots ?? []"
               :labels="labels"

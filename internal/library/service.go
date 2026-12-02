@@ -79,15 +79,17 @@ type Page struct {
 	PageSize int         `json:"pageSize"`
 }
 type TVShow struct {
-	ID           int64  `json:"id"`
-	SourceID     int64  `json:"sourceId"`
-	RelativePath string `json:"relativePath"`
-	TitleHint    string `json:"titleHint"`
-	Title        string `json:"title,omitempty"`
-	YearHint     *int   `json:"yearHint"`
-	EpisodeCount int    `json:"episodeCount"`
-	SeasonCount  int    `json:"seasonCount"`
-	PosterURL    string `json:"posterUrl,omitempty"`
+	AddedAt       string `json:"addedAt"`
+	LatestAirDate string `json:"latestAirDate,omitempty"`
+	ID            int64  `json:"id"`
+	SourceID      int64  `json:"sourceId"`
+	RelativePath  string `json:"relativePath"`
+	TitleHint     string `json:"titleHint"`
+	Title         string `json:"title,omitempty"`
+	YearHint      *int   `json:"yearHint"`
+	EpisodeCount  int    `json:"episodeCount"`
+	SeasonCount   int    `json:"seasonCount"`
+	PosterURL     string `json:"posterUrl,omitempty"`
 }
 type TVEpisode struct {
 	MediaItem
@@ -111,6 +113,7 @@ type Service struct {
 	db               *sql.DB
 	repo             Repository
 	roots            []string
+	tvJobRoots       []tvJobRootAnchor
 	locks            sync.Map
 	inspectionLocks  sync.Map
 	logger           *slog.Logger
@@ -126,7 +129,7 @@ type Service struct {
 
 func NewService(db *sql.DB, roots []string) *Service {
 	logger := slog.Default()
-	s := &Service{db: db, repo: NewRepository(db), roots: roots, logger: logger, jobs: jobs.NewService(db, logger), prober: ffprobeRunner{path: "ffprobe"}, readDirectory: os.ReadDir}
+	s := &Service{db: db, repo: NewRepository(db), roots: roots, tvJobRoots: tvJobRootAnchors(roots), logger: logger, jobs: jobs.NewService(db, logger), prober: ffprobeRunner{path: "ffprobe"}, readDirectory: os.ReadDir}
 	s.registerScanJobHandler()
 	s.registerRenameJobHandler()
 	return s
@@ -142,6 +145,7 @@ func (s *Service) SetLogger(logger *slog.Logger) {
 }
 
 func (s *Service) registerScanJobHandler() {
+	s.jobs.RegisterHandler("source_relocation_preview", s.previewRelocation)
 	s.jobs.RegisterHandler("scan", func(ctx context.Context, job jobs.Job, updateProgress func(current int, message string)) error {
 		if job.SourceID == nil {
 			return errors.New("source id is required for scan job")
@@ -334,6 +338,10 @@ func (s *Service) ListMedia(ctx context.Context, query string, page, pageSize in
 			filter = " AND (lower(m.relative_path) LIKE '%1080p%' OR lower(m.relative_path) LIKE '%fhd%') AND NOT (lower(m.relative_path) LIKE '%2160p%' OR lower(m.relative_path) LIKE '%4k%' OR lower(m.relative_path) LIKE '%uhd%')"
 		}
 		switch options[0].Sort {
+		case "addedNewest":
+			order = "m.discovered_at DESC, m.id DESC"
+		case "addedOldest":
+			order = "m.discovered_at, m.id"
 		case "year":
 			order = "COALESCE(mm.year,m.year_hint,0) DESC, m.id"
 		case "size":
@@ -372,9 +380,10 @@ func (s *Service) ListMedia(ctx context.Context, query string, page, pageSize in
 
 func (s *Service) ListTVShows(ctx context.Context, query string) ([]TVShow, error) {
 	query = strings.TrimSpace(query)
-	rows, err := s.db.QueryContext(ctx, `SELECT sh.id, sh.source_id, sh.relative_path, sh.title_hint, sh.year_hint, COUNT(DISTINCT e.media_item_id), COUNT(DISTINCT e.season_number), COALESCE(meta.title, '')
+	rows, err := s.db.QueryContext(ctx, `SELECT sh.id, sh.source_id, sh.relative_path, sh.title_hint, sh.year_hint, COUNT(DISTINCT e.media_item_id), COUNT(DISTINCT e.season_number), COALESCE(meta.title, ''), sh.created_at, COALESCE(MAX(ep.air_date),'')
 		FROM tv_shows sh JOIN tv_episodes e ON e.show_id=sh.id JOIN media_items m ON m.id=e.media_item_id
 		LEFT JOIN tv_metadata meta ON meta.show_id=sh.id
+        LEFT JOIN tv_episode_metadata ep ON ep.show_id=e.show_id AND ep.season_number=e.season_number AND ep.episode_number BETWEEN e.episode_start AND e.episode_end
 		WHERE m.missing=0 AND (sh.title_hint LIKE ? OR meta.title LIKE ? OR sh.relative_path LIKE ?)
 		GROUP BY sh.id ORDER BY COALESCE(NULLIF(meta.title, ''), sh.title_hint) COLLATE NOCASE, sh.id`, "%"+query+"%", "%"+query+"%", "%"+query+"%")
 	if err != nil {
@@ -385,7 +394,7 @@ func (s *Service) ListTVShows(ctx context.Context, query string) ([]TVShow, erro
 	for rows.Next() {
 		var show TVShow
 		var year sql.NullInt64
-		if err := rows.Scan(&show.ID, &show.SourceID, &show.RelativePath, &show.TitleHint, &year, &show.EpisodeCount, &show.SeasonCount, &show.Title); err != nil {
+		if err := rows.Scan(&show.ID, &show.SourceID, &show.RelativePath, &show.TitleHint, &year, &show.EpisodeCount, &show.SeasonCount, &show.Title, &show.AddedAt, &show.LatestAirDate); err != nil {
 			return nil, err
 		}
 		if year.Valid {
@@ -456,11 +465,7 @@ func (s *Service) currentSidecarsForMedia(root, relative string) []Sidecar {
 	return newDirectorySnapshot(entries).sidecars(root, relative)
 }
 
-func directoryHasOneVideo(directory string) bool {
-	entries, err := os.ReadDir(directory)
-	if err != nil {
-		return false
-	}
+func directoryHasOneVideo(entries []os.DirEntry) bool {
 	count := 0
 	for _, entry := range entries {
 		if entry.IsDir() || entry.Type()&os.ModeSymlink != 0 || !videoExtensions[strings.ToLower(filepath.Ext(entry.Name()))] || isSampleVideo(entry.Name()) {
@@ -665,18 +670,18 @@ func (s *Service) scheduleDueScans(ctx context.Context) {
 }
 
 func (s *Service) scan(ctx context.Context, jobID, sourceID int64, mode string, progress func(current int, message string)) error {
-	var root string
-	if err := s.db.QueryRowContext(ctx, `SELECT root_path FROM sources WHERE id=?`, sourceID).Scan(&root); err != nil {
-		return err
-	}
 	lockValue, _ := s.locks.LoadOrStore(sourceID, &sync.Mutex{})
 	lock := lockValue.(*sync.Mutex)
 	lock.Lock()
 	defer lock.Unlock()
+	var root string
+	if err := s.db.QueryRowContext(ctx, `SELECT root_path FROM sources WHERE id=?`, sourceID).Scan(&root); err != nil {
+		return err
+	}
 	// Reconcile absence only after a successful complete walk. Marking the whole
 	// source missing first can erase the visible catalog on a failed/offline scan.
 	seenAt := time.Now().UTC().Format(time.RFC3339Nano)
-	count := 0
+	count, added, restored := 0, 0, 0
 	batch := make([]scanCandidate, 0, scanBatchSize)
 	var rootTVHint *scanTVEpisode
 	flush := func() error {
@@ -685,6 +690,14 @@ func (s *Service) scan(ctx context.Context, jobID, sourceID int64, mode string, 
 		}
 		if err := s.hydrateScanBatch(ctx, batch); err != nil {
 			return err
+		}
+		for _, c := range batch {
+			if c.added {
+				added++
+			}
+			if c.restored {
+				restored++
+			}
 		}
 		clear(batch)
 		batch = batch[:0]
@@ -785,10 +798,16 @@ func (s *Service) scan(ctx context.Context, jobID, sourceID int64, mode string, 
 	if _, err := tx.ExecContext(ctx, `UPDATE sources SET last_scan_at=datetime('now') WHERE id=?`, sourceID); err != nil {
 		return err
 	}
-	if err := tx.Commit(); err != nil {
+	removed, err := result.RowsAffected()
+	if err != nil {
 		return err
 	}
-	removed, _ := result.RowsAffected()
+	if _, err = tx.ExecContext(ctx, `UPDATE jobs SET scan_added=?,scan_restored=?,scan_missing=? WHERE id=?`, added, restored, removed, jobID); err != nil {
+		return err
+	}
+	if err = tx.Commit(); err != nil {
+		return err
+	}
 	s.logger.Info("library scan indexed files", "job_id", jobID, "source_id", sourceID, "media_item_count", count, "missing_item_count", removed)
 	return nil
 }
@@ -866,7 +885,10 @@ func parseEpisodeHint(filename string) (season, firstEpisode, lastEpisode int, o
 func tvShowHint(relative string) (string, string, *int) {
 	directory := filepath.Dir(relative)
 	showDirectory := directory
-	if seasonDirectoryPattern.MatchString(filepath.Base(directory)) {
+	// Only nested Specials is a season container; a top-level show may itself
+	// be named Specials. The directory supplies identity, not season numbers.
+	isSpecials := strings.EqualFold(filepath.Base(directory), "Specials") && filepath.Dir(directory) != "."
+	if seasonDirectoryPattern.MatchString(filepath.Base(directory)) || isSpecials {
 		showDirectory = filepath.Dir(directory)
 	}
 	if showDirectory != "." {

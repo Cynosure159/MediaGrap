@@ -275,7 +275,7 @@ func (s *Service) Select(ctx context.Context, itemID int64, providerID string) (
 		return Record{}, err
 	}
 	record := Record{MediaItemID: itemID, Provider: "tmdb", ProviderID: details.ID, Title: details.Title, OriginalTitle: details.OriginalTitle, Year: details.Year, Overview: details.Overview, RuntimeMinutes: details.Runtime, Genres: details.Genres, PosterURL: details.PosterURL, BackdropURL: details.BackdropURL, Rating: details.Rating, Votes: details.Votes, ContentRating: details.ContentRating, Directors: details.Directors, Writers: details.Writers, Studios: details.Studios, Cast: details.Cast}
-	saved, err := s.Save(ctx, record)
+	saved, err := s.repo.ReplaceMovieRecord(ctx, record)
 	if err != nil {
 		s.logger.Warn("TMDb movie metadata save failed", "media_item_id", itemID, "error", err)
 		return Record{}, err
@@ -284,7 +284,7 @@ func (s *Service) Select(ctx context.Context, itemID int64, providerID string) (
 	return saved, nil
 }
 
-// SelectAndWrite replaces an item's metadata with the explicitly selected
+// SelectAndWrite replaces unlocked metadata with the explicitly selected
 // provider result and immediately writes its Kodi NFO using the same atomic
 // write and audit path as an applied write plan.
 func (s *Service) SelectAndWrite(ctx context.Context, itemID int64, providerID, mediaPath string, writable bool, allowed func(string) bool) (Record, error) {
@@ -292,7 +292,7 @@ func (s *Service) SelectAndWrite(ctx context.Context, itemID int64, providerID, 
 	if err != nil {
 		return Record{}, err
 	}
-	plan, err := s.Preview(ctx, record, mediaPath, writable)
+	plan, err := s.previewMovieRecord(ctx, record, mediaPath, writable)
 	if err != nil {
 		return Record{}, err
 	}
@@ -372,24 +372,8 @@ func (s *Service) SelectTVAndWrite(ctx context.Context, showID int64, providerID
 // ScrapeTVSeasonAndWrite refreshes only one indexed season. It retains show and
 // other-season metadata, then writes only that season's NFO and episode NFOs.
 func (s *Service) ScrapeTVSeasonAndWrite(ctx context.Context, showID int64, seasonNumber int, inputs []TVNFOInput, writable bool, allowed func(string) bool) (TVRecord, error) {
-	provider, ok := s.provider.(TVProvider)
-	if !ok {
-		return TVRecord{}, errors.New("TV metadata provider is unavailable")
-	}
-	record, err := s.TVRecord(ctx, showID)
-	if err != nil {
-		return TVRecord{}, err
-	}
-	if record.Title == "" || record.ProviderID == "" {
-		return TVRecord{}, errors.New("match the TV show before scraping an individual season")
-	}
 	s.logger.Info("TMDb TV season scrape started", "show_id", showID, "season_number", seasonNumber)
-	remote, err := provider.TVSeason(ctx, record.ProviderID, seasonNumber)
-	if err != nil {
-		return TVRecord{}, err
-	}
-	record.Episodes = mergeTVEpisodes(record.Episodes, remote, func(item TVEpisodeDetails) bool { return item.SeasonNumber == seasonNumber })
-	saved, err := s.SaveTV(ctx, record)
+	saved, err := s.ScrapeTVMetadata(ctx, showID, seasonNumber, nil)
 	if err != nil {
 		return TVRecord{}, err
 	}
@@ -409,35 +393,7 @@ func (s *Service) ScrapeTVSeasonAndWrite(ctx context.Context, showID int64, seas
 // ScrapeTVEpisodeAndWrite refreshes a single indexed episode without changing
 // the rest of the show. The owning show must already be matched to TMDb.
 func (s *Service) ScrapeTVEpisodeAndWrite(ctx context.Context, showID int64, seasonNumber int, episodeNumber int, input TVNFOInput, writable bool, allowed func(string) bool) (TVRecord, error) {
-	provider, ok := s.provider.(TVProvider)
-	if !ok {
-		return TVRecord{}, errors.New("TV metadata provider is unavailable")
-	}
-	record, err := s.TVRecord(ctx, showID)
-	if err != nil {
-		return TVRecord{}, err
-	}
-	if record.Title == "" || record.ProviderID == "" {
-		return TVRecord{}, errors.New("match the TV show before scraping an individual episode")
-	}
-	remote, err := provider.TVSeason(ctx, record.ProviderID, seasonNumber)
-	if err != nil {
-		return TVRecord{}, err
-	}
-	var selected *TVEpisodeDetails
-	for index := range remote {
-		if remote[index].SeasonNumber == seasonNumber && remote[index].EpisodeNumber == episodeNumber {
-			selected = &remote[index]
-			break
-		}
-	}
-	if selected == nil {
-		return TVRecord{}, fmt.Errorf("TMDb episode S%02dE%02d is unavailable", seasonNumber, episodeNumber)
-	}
-	record.Episodes = mergeTVEpisodes(record.Episodes, []TVEpisodeDetails{*selected}, func(item TVEpisodeDetails) bool {
-		return item.SeasonNumber == seasonNumber && item.EpisodeNumber == episodeNumber
-	})
-	saved, err := s.SaveTV(ctx, record)
+	saved, err := s.ScrapeTVMetadata(ctx, showID, seasonNumber, &episodeNumber)
 	if err != nil {
 		return TVRecord{}, err
 	}
@@ -450,16 +406,6 @@ func (s *Service) ScrapeTVEpisodeAndWrite(ctx context.Context, showID int64, sea
 	}
 	s.logger.Info("TMDb TV episode scrape completed", "show_id", showID, "season_number", seasonNumber, "episode_number", episodeNumber)
 	return saved, nil
-}
-
-func mergeTVEpisodes(existing, replacement []TVEpisodeDetails, remove func(TVEpisodeDetails) bool) []TVEpisodeDetails {
-	merged := make([]TVEpisodeDetails, 0, len(existing)+len(replacement))
-	for _, item := range existing {
-		if !remove(item) {
-			merged = append(merged, item)
-		}
-	}
-	return append(merged, replacement...)
 }
 
 func (s *Service) TVRecord(ctx context.Context, showID int64) (TVRecord, error) {
@@ -774,6 +720,15 @@ func (s *Service) Preview(ctx context.Context, record Record, mediaPath string, 
 	if err != nil {
 		return WritePlan{}, err
 	}
+	return s.previewMovieRecord(ctx, record, mediaPath, writable)
+}
+
+// previewMovieRecord plans an already-persisted snapshot without saving again.
+// Provider selection must not undo a manual save racing after its atomic merge.
+func (s *Service) previewMovieRecord(ctx context.Context, record Record, mediaPath string, writable bool) (WritePlan, error) {
+	if !writable {
+		return WritePlan{}, errors.New("the media source is read-only")
+	}
 	content, err := nfo.WriteMovie(nfo.Movie{Title: record.Title, OriginalTitle: record.OriginalTitle, Year: record.Year, Plot: record.Overview, Runtime: record.RuntimeMinutes, Genres: record.Genres, TMDbID: record.ProviderID, PosterURL: record.PosterURL, BackdropURL: record.BackdropURL, Rating: record.Rating, Votes: record.Votes, ContentRating: record.ContentRating, Directors: record.Directors, Writers: record.Writers, Studios: record.Studios, Cast: kodiPeople(record.Cast)})
 	if err != nil {
 		return WritePlan{}, err
@@ -911,7 +866,7 @@ func (s *Service) ArtworkCandidates(ctx context.Context, itemID int64) ([]Artwor
 			Width: asset.Width, Height: asset.Height, MimeType: imageMIME(asset.URL),
 		})
 	}
-	if err := s.repo.ReplaceArtworkCandidates(ctx, candidates); err != nil {
+	if err := s.repo.ReplaceArtworkCandidates(ctx, itemID, "fanart.tv", candidates); err != nil {
 		return nil, err
 	}
 	return s.repo.ListArtworkCandidates(ctx, itemID)

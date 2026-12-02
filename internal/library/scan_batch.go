@@ -23,6 +23,7 @@ type scanCandidate struct {
 	year                                                         *int
 	size                                                         int64
 	assets                                                       []Sidecar
+	added, restored                                              bool
 	changed, classify, hydrate, nfoPresent                       bool
 	tv                                                           *scanTVEpisode
 }
@@ -113,21 +114,23 @@ func (r scanRepository) applyBatch(ctx context.Context, sourceID int64, seenAt, 
 		c := &candidates[i]
 		byPath[c.relative] = i
 		args = append(args, c.relative)
+		c.added = true
 		c.changed, c.classify, c.hydrate = true, true, c.tv == nil && c.nfoPresent
 	}
-	rows, err := r.db.QueryContext(ctx, `SELECT m.id,m.relative_path,m.scan_fingerprint,m.nfo_fingerprint,COALESCE(meta.title,'') FROM media_items m LEFT JOIN media_metadata meta ON meta.media_item_id=m.id WHERE m.source_id=? AND m.relative_path IN (`+placeholders+`)`, args...)
+	rows, err := r.db.QueryContext(ctx, `SELECT m.id,m.relative_path,m.missing,m.scan_fingerprint,m.nfo_fingerprint,COALESCE(meta.title,'') FROM media_items m LEFT JOIN media_metadata meta ON meta.media_item_id=m.id WHERE m.source_id=? AND m.relative_path IN (`+placeholders+`)`, args...)
 	if err != nil {
 		return err
 	}
 	for rows.Next() {
 		var id int64
+		var missing bool
 		var relative, fingerprint, nfoFingerprint, metadataTitle string
-		if err = rows.Scan(&id, &relative, &fingerprint, &nfoFingerprint, &metadataTitle); err != nil {
+		if err = rows.Scan(&id, &relative, &missing, &fingerprint, &nfoFingerprint, &metadataTitle); err != nil {
 			rows.Close()
 			return err
 		}
 		c := &candidates[byPath[relative]]
-		c.id = id
+		c.id, c.added, c.restored = id, false, missing
 		c.changed = mode == "full" || fingerprint != c.fingerprint
 		c.classify = mode == "full" || fingerprint == ""
 		c.hydrate = c.tv == nil && c.nfoPresent && (mode == "full" || nfoFingerprint != c.nfoFingerprint || metadataTitle == "")

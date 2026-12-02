@@ -9,6 +9,8 @@ import type {
   TVShowDetail,
   TVMetadata,
   TVSelection,
+  TVJobResult,
+  TVJobSummary,
   Job,
   Metadata,
   Candidate,
@@ -72,6 +74,12 @@ export const scanSource = (csrf: string, id: number) =>
     method: "POST",
     headers: { "X-CSRF-Token": csrf },
   });
+
+export interface RelocationPreview { jobId: number; oldRoot: string; newRoot: string; found: number; absent: number; missingExamples: string[] }
+export const missingPaths = (id: number, after = 0) => request<{items: {id: number; path: string}[]; next: number}>(`/api/v1/sources/${id}/missing?after=${after}`)
+export const relocationPreview = (id: number) => request<RelocationPreview>(`/api/v1/sources/${id}/relocation`)
+export const startRelocation = (id: number, rootPath: string, csrf: string) => request<Job>(`/api/v1/sources/${id}/relocation`, {method: 'POST', headers: {'Content-Type':'application/json','X-CSRF-Token':csrf}, body: JSON.stringify({rootPath})})
+export const applyRelocation = (id: number, jobId: number, csrf: string) => request<{scanId:number}>(`/api/v1/sources/${id}/relocation`, {method:'PUT', headers:{'Content-Type':'application/json','X-CSRF-Token':csrf},body:JSON.stringify({jobId})})
 
 export const updateSourcePolicy = (
   csrf: string,
@@ -254,6 +262,26 @@ export const scrapeTVSeason = (
       headers: { "X-CSRF-Token": csrf },
     },
   );
+
+// Explicit persisted season replacement + NFO publication, not candidate selection.
+export const tvSeasonJobs = (showId: number, season: number, signal?: AbortSignal) =>
+  request<{ items: TVJobSummary[] }>(`/api/v1/tv/shows/${showId}/seasons/${season}/scrape-jobs`, { signal });
+
+export const tvSeasonJob = (id: number, signal?: AbortSignal) =>
+  request<TVJobResult>(`/api/v1/tv/scrape-jobs/${id}`, { signal });
+
+export const enqueueTVSeasonJob = (csrf: string, showId: number, season: number) =>
+  request<TVJobResult>(`/api/v1/tv/shows/${showId}/seasons/${season}/scrape-jobs`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "X-CSRF-Token": csrf },
+    body: JSON.stringify({ operation: "scrape_and_write_nfo" }),
+  });
+
+export const retryTVSeasonJob = (csrf: string, id: number) =>
+  request<TVJobResult>(`/api/v1/tv/scrape-jobs/${id}/retry-failed`, {
+    method: "POST",
+    headers: { "X-CSRF-Token": csrf },
+  });
 
 export const scrapeTVEpisode = (
   csrf: string,

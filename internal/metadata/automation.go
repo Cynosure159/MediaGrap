@@ -3,8 +3,10 @@ package metadata
 import (
 	"context"
 	"errors"
-	"github.com/mediagrap/mediagrap/internal/artwork"
+	"fmt"
 	"os"
+
+	"github.com/mediagrap/mediagrap/internal/artwork"
 )
 
 // ScrapeTVMetadata updates only the database draft. File output is deliberately
@@ -18,29 +20,26 @@ func (s *Service) ScrapeTVMetadata(ctx context.Context, showID int64, season int
 	if err != nil {
 		return TVRecord{}, err
 	}
-	if record.ProviderID == "" {
+	if record.Title == "" || record.ProviderID == "" {
 		return TVRecord{}, errors.New("match TV show first")
 	}
 	remote, err := provider.TVSeason(ctx, record.ProviderID, season)
 	if err != nil {
 		return TVRecord{}, err
 	}
-	if episode != nil {
-		selected := []TVEpisodeDetails{}
-		for _, item := range remote {
-			if item.SeasonNumber == season && item.EpisodeNumber == *episode {
-				selected = append(selected, item)
-			}
+	var selected []TVEpisodeDetails
+	for _, item := range remote {
+		if item.SeasonNumber == season && (episode == nil || item.EpisodeNumber == *episode) {
+			selected = append(selected, item)
 		}
-		if len(selected) == 0 {
-			return TVRecord{}, errors.New("episode unavailable")
-		}
-		remote = selected
 	}
-	record.Episodes = mergeTVEpisodes(record.Episodes, remote, func(item TVEpisodeDetails) bool {
-		return item.SeasonNumber == season && (episode == nil || item.EpisodeNumber == *episode)
-	})
-	return s.SaveTV(ctx, record)
+	if episode != nil && len(selected) == 0 {
+		return TVRecord{}, fmt.Errorf("TMDb episode S%02dE%02d is unavailable", season, *episode)
+	}
+	if err := s.repo.ReplaceTVEpisodes(ctx, record, season, episode, selected); err != nil {
+		return TVRecord{}, err
+	}
+	return s.TVRecord(ctx, showID)
 }
 
 // AutomationArtwork stages validated provider content outside the media tree.

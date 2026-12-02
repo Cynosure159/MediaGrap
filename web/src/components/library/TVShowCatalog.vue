@@ -1,9 +1,10 @@
 <script setup lang="ts">
-import { computed, shallowReactive, shallowRef, watch } from 'vue'
+import { computed, nextTick, shallowReactive, shallowRef, watch } from 'vue'
 import * as api from '@/api/library'
 import type { Job, TVSelection, TVShow, TVShowDetail } from '@/api/library'
 import TVShowTreeItem from './TVShowTreeItem.vue'
 import { useDismissiblePopover } from '@/composables/useDismissiblePopover'
+import { useCatalogSort, showSorts } from '@/composables/catalogSort'
 import SearchBar from '@/components/common/SearchBar.vue'
 
 const props = defineProps<{
@@ -19,6 +20,8 @@ const emit = defineEmits<{
   scan: []
 }>()
 
+const listElement = shallowRef<HTMLElement | null>(null)
+
 const query = shallowRef('')
 const expandedShowIds = shallowReactive(new Set<number>())
 const detailsByShowId = shallowReactive(new Map<number, TVShowDetail>())
@@ -26,8 +29,8 @@ const loadingShowIds = shallowReactive(new Set<number>())
 
 type FilterType = 'all' | 'multi_season'
 const filterMode = shallowRef<FilterType>('all')
-type SortType = 'title' | 'year' | 'seasons'
-const sortMode = shallowRef<SortType>('title')
+const sortLabels = { title: 'sortTitle', year: 'sortYear', seasons: 'sortSeasons', addedNewest: 'sortAddedNewest', addedOldest: 'sortAddedOldest', latestUpdate: 'sortLatestUpdate' }
+const sortMode = useCatalogSort('shows', showSorts)
 const { open: showFilterMenu, container: filterDropdownRef } = useDismissiblePopover()
 
 const isFilterActive = computed(() => filterMode.value !== 'all' || sortMode.value !== 'title')
@@ -48,6 +51,14 @@ const filteredItems = computed(() => {
     list = list.filter(show => show.seasonCount > 1)
   }
 
+  const mode = sortMode.value
+  if (mode === 'addedNewest' || mode === 'addedOldest') {
+    const direction = mode === 'addedNewest' ? -1 : 1
+    return [...list].sort((a, b) => direction * ((a.addedAt ?? '').localeCompare(b.addedAt ?? '') || a.id - b.id))
+  }
+  if (mode === 'latestUpdate') {
+    return [...list].sort((a, b) => (b.latestAirDate ?? '').localeCompare(a.latestAirDate ?? '') || a.id - b.id)
+  }
   if (sortMode.value === 'year') {
     return [...list].sort((a, b) => (b.yearHint || 0) - (a.yearHint || 0))
   }
@@ -95,10 +106,40 @@ async function toggleShow(showId: number) {
 watch(
   () => props.selected?.showId,
   showId => {
-    if (showId !== undefined) void ensureShowExpanded(showId)
+    if (showId !== undefined) {
+      void ensureShowExpanded(showId).then(() => {
+        void nextTick(scrollToActiveItem)
+      })
+    }
   },
   { immediate: true },
 )
+
+function scrollToActiveItem() {
+  if (!listElement.value || !props.selected) return
+  // Find the active element within the tree list
+  const activeEl = listElement.value.querySelector(
+    '.media-row--active, .season-row--active, .episode-row--active'
+  ) as HTMLElement | null
+  if (!activeEl) return
+
+  const container = listElement.value
+  const targetTop = activeEl.offsetTop
+  const targetBottom = targetTop + activeEl.offsetHeight
+
+  if (targetTop < container.scrollTop || targetBottom > container.scrollTop + container.clientHeight) {
+    const desired = Math.max(
+      0,
+      targetTop - Math.floor(container.clientHeight / 2) + Math.floor(activeEl.offsetHeight / 2)
+    )
+    container.scrollTop = desired
+  }
+}
+
+watch(() => props.items, async () => {
+  await nextTick()
+  scrollToActiveItem()
+})
 </script>
 
 <template>
@@ -161,36 +202,10 @@ watch(
 
                 <div class="popover-section">
                   <span class="popover-label">{{ labels.sortMovies || 'Sort by' }}</span>
-                  <button
-                    type="button"
-                    class="popover-item"
-                    :class="{ active: sortMode === 'title' }"
-                    @click="sortMode = 'title'; showFilterMenu = false"
-                  >
-                    <span>{{ labels.sortTitle || 'Title (A-Z)' }}</span>
-                    <svg v-if="sortMode === 'title'" class="check-icon" viewBox="0 0 24 24" fill="currentColor" width="12" height="12">
-                      <path d="M9 16.17L4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41z"/>
-                    </svg>
-                  </button>
-                  <button
-                    type="button"
-                    class="popover-item"
-                    :class="{ active: sortMode === 'year' }"
-                    @click="sortMode = 'year'; showFilterMenu = false"
-                  >
-                    <span>{{ labels.sortYear || 'Year (Newest)' }}</span>
-                    <svg v-if="sortMode === 'year'" class="check-icon" viewBox="0 0 24 24" fill="currentColor" width="12" height="12">
-                      <path d="M9 16.17L4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41z"/>
-                    </svg>
-                  </button>
-                  <button
-                    type="button"
-                    class="popover-item"
-                    :class="{ active: sortMode === 'seasons' }"
-                    @click="sortMode = 'seasons'; showFilterMenu = false"
-                  >
-                    <span>按季数最多</span>
-                    <svg v-if="sortMode === 'seasons'" class="check-icon" viewBox="0 0 24 24" fill="currentColor" width="12" height="12">
+                  <button v-for="choice in showSorts" :key="choice" type="button" class="popover-item"
+                    :class="{ active: sortMode === choice }" :aria-pressed="sortMode === choice" @click="sortMode = choice; showFilterMenu = false">
+                    <span>{{ labels[sortLabels[choice]] }}</span>
+                    <svg v-if="sortMode === choice" class="check-icon" viewBox="0 0 24 24" fill="currentColor" width="12" height="12">
                       <path d="M9 16.17L4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41z"/>
                     </svg>
                   </button>
@@ -223,7 +238,7 @@ watch(
     </div>
 
     <!-- TV Shows List / Tree -->
-    <div class="catalog-list">
+    <div ref="listElement" class="catalog-list">
       <TVShowTreeItem
         v-for="show in filteredItems"
         :key="show.id"

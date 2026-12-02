@@ -141,6 +141,55 @@ func TestSelectTVAndWriteReplacesMetadataAndWritesAllNFOs(t *testing.T) {
 	}
 }
 
+func TestScopedTVScrapePreservesConcurrentEdits(t *testing.T) {
+	for _, scope := range []string{"season", "episode", "rematched"} {
+		t.Run(scope, func(t *testing.T) {
+			f := newTVJobFixture(t, 2)
+			f.p.fetch = func(context.Context) ([]TVEpisodeDetails, error) {
+				f.exec(t, `UPDATE tv_metadata SET title='Concurrent edit' WHERE show_id=1`)
+				f.exec(t, `UPDATE tv_episode_metadata SET title='New season two title' WHERE show_id=1 AND season_number=2`)
+				f.exec(t, `INSERT INTO tv_episode_metadata(show_id,season_number,episode_number,title) VALUES(1,1,2,'New sibling title')`)
+				if scope == "rematched" {
+					f.exec(t, `UPDATE tv_metadata SET provider_id='99' WHERE show_id=1`)
+				}
+				return []TVEpisodeDetails{{SeasonNumber: 1, EpisodeNumber: 1, Title: "Fetched"}}, nil
+			}
+			input := TVNFOInput{Kind: "episode", MediaItemID: 1, SeasonNumber: 1, EpisodeNumber: 1, TargetPath: filepath.Join(f.root, "Show/Season 01/Show.S01E01.nfo")}
+			var record TVRecord
+			var err error
+			if scope == "season" {
+				record, err = f.s.metadata.ScrapeTVSeasonAndWrite(t.Context(), 1, 1, []TVNFOInput{input}, true, f.runner.Allowed)
+			} else {
+				record, err = f.s.metadata.ScrapeTVEpisodeAndWrite(t.Context(), 1, 1, 1, input, true, f.runner.Allowed)
+			}
+			if scope == "rematched" {
+				if err == nil {
+					t.Fatal("accepted stale provider match")
+				}
+				if _, statErr := os.Stat(input.TargetPath); !os.IsNotExist(statErr) {
+					t.Fatalf("unexpected NFO: %v", statErr)
+				}
+				return
+			}
+			if err != nil || record.Title != "Concurrent edit" {
+				t.Fatalf("show=%+v err=%v", record, err)
+			}
+			want := map[[2]int]string{{1, 1}: "Fetched", {2, 1}: "New season two title"}
+			if scope == "episode" {
+				want[[2]int{1, 2}] = "New sibling title"
+			}
+			if len(record.Episodes) != len(want) {
+				t.Fatalf("episodes=%+v want=%v", record.Episodes, want)
+			}
+			for _, ep := range record.Episodes {
+				if ep.Title != want[[2]int{ep.SeasonNumber, ep.EpisodeNumber}] {
+					t.Fatalf("unexpected episode: %+v", ep)
+				}
+			}
+		})
+	}
+}
+
 func TestReadExistingTVNFOUsesShowAndEpisodeSidecars(t *testing.T) {
 	root := t.TempDir()
 	showNFO := filepath.Join(root, "tvshow.nfo")

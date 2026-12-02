@@ -80,6 +80,25 @@ describe('InspectorToolbar', () => {
     expect(wrapper.emitted('scrape')).toHaveLength(1)
   })
 
+  it('supports the movie field-lock toolbar without implying TV marker persistence', async () => {
+    const wrapper = mount(InspectorToolbar, {
+      props: {
+        activeTab: 'overview', hasDetail: true, isWritable: true, isEditing: true,
+        isSaving: false, isScraping: false, isLocked: false, labels,
+        hideLock: true, saveLabel: labels.saveAndWriteNfo,
+      },
+    })
+    expect(wrapper.find('.btn-lock').exists()).toBe(false)
+    expect(wrapper.get('.btn-save').text()).toBe('Save & write NFO')
+    await wrapper.setProps({ hideLock: false, saveLabel: undefined })
+    const marker = wrapper.get('.btn-lock')
+    expect(marker.text()).toBe('Temporary marker')
+    expect(marker.attributes('title')).toContain('not saved and does not protect metadata')
+    await marker.trigger('click')
+    expect(wrapper.emitted('toggleLock')).toHaveLength(1)
+    wrapper.unmount()
+  })
+
   it('emits close when back button is clicked', async () => {
     const wrapper = mount(InspectorToolbar, {
       props: {

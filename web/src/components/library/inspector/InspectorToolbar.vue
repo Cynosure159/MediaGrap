@@ -12,6 +12,8 @@ defineProps<{
   isSaving: boolean
   isScraping: boolean
   isLocked: boolean
+  hideLock?: boolean
+  saveLabel?: string
   labels: Record<string, string>
 }>()
 
@@ -83,7 +85,7 @@ const emit = defineEmits<{
               <path d="M17 3H5c-1.1 0-2 .9-2 2v14c0 1.1.89 2 2 2h14c1.1 0 2-.9 2-2V7l-4-4zm-5 16c-1.66 0-3-1.34-3-3s1.34-3 3-3 3 1.34 3 3-1.34 3-3 3zm3-10H5V5h10v4z"/>
             </svg>
             <span v-else class="toolbar-spinner"></span>
-            <span>{{ isSaving ? (labels.saving || '保存中...') : (labels.save || '保存') }}</span>
+            <span>{{ isSaving ? (labels.saving || '保存中...') : (saveLabel || labels.save || '保存') }}</span>
           </button>
         </template>
 
@@ -102,9 +104,10 @@ const emit = defineEmits<{
 
         <!-- Lock Metadata Button -->
         <button
+          v-if="!hideLock"
           class="btn btn-outline btn-lock"
           :class="{ 'btn-lock--active': isLocked }"
-          :title="isLocked ? (labels.metadataLocked || '元数据已锁定') : (labels.lockMetadata || '锁定元数据')"
+          :title="labels.temporaryMetadataMarkerHelp || 'Temporary visual marker only; not saved and does not protect metadata.'"
           type="button"
           @click="emit('toggleLock')"
         >
@@ -112,7 +115,7 @@ const emit = defineEmits<{
             <path v-if="!isLocked" d="M18 8h-1V6c0-2.76-2.24-5-5-5S7 3.24 7 6v2H6c-1.1 0-2 .9-2 2v10c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2V10c0-1.1-.9-2-2-2zm-6 9c-1.1 0-2-.9-2-2s.9-2 2-2 2 .9 2 2-.9 2-2 2zm3.1-9H8.9V6c0-1.71 1.39-3.1 3.1-3.1 1.71 0 3.1 1.39 3.1 3.1v2z"/>
             <path v-else d="M18 8h-1V6c0-2.76-2.24-5-5-5S7 3.24 7 6h2c0-1.66 1.34-3 3-3s3 1.34 3 3v2H6c-1.1 0-2 .9-2 2v10c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2V10c0-1.1-.9-2-2-2zm-6 9c-1.1 0-2-.9-2-2s.9-2 2-2 2 .9 2 2-.9 2-2 2z"/>
           </svg>
-          <span>{{ isLocked ? (labels.locked || '已锁定') : (labels.lock || '锁定') }}</span>
+          <span>{{ labels.temporaryMetadataMarker || 'Temporary marker' }}</span>
         </button>
       </div>
     </div>

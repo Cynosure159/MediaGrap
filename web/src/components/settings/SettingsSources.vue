@@ -1,9 +1,11 @@
 <script setup lang="ts">
 import type { Source } from '@/api/library'
+import SourceMaintenance from './SourceMaintenance.vue'
 import AddSourceForm from './AddSourceForm.vue'
 import SourceListItem from './SourceListItem.vue'
 
 defineProps<{
+  csrfToken: string
   sources: Source[]
   mediaRoots: string[]
   labels: Record<string, string>
@@ -14,6 +16,7 @@ const sourceName = defineModel<string>('sourceName', { required: true })
 const sourcePath = defineModel<string>('sourcePath', { required: true })
 
 const emit = defineEmits<{
+  relocated: []
   add: []
   scan: [id: number]
   delete: [id: number]
@@ -73,15 +76,16 @@ const emit = defineEmits<{
 
       <!-- Configured Source List -->
       <div v-else class="source-list">
+        <div v-for="source in sources" :key="source.id">
         <SourceListItem
-          v-for="source in sources"
-          :key="source.id"
           :source="source"
           :labels="labels"
           @scan="emit('scan', $event)"
           @delete="emit('delete', $event)"
 		  @save-policy="(id, policy) => emit('savePolicy', id, policy)"
         />
+        <SourceMaintenance :source="source" :labels="labels" :csrf-token="csrfToken" @relocated="emit('relocated')" />
+        </div>
       </div>
     </div>
   </section>

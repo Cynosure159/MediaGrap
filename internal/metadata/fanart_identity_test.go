@@ -41,17 +41,27 @@ func TestFanartAcceptsTMDbIDImportedFromNFO(t *testing.T) {
 		t.Fatal(err)
 	}
 	calls := 0
+	response := `{"movieposter":[{"id":"1","url":"https://assets.fanart.tv/fanart/movies/335984/movieposter/test.jpg","lang":"en"}]}`
 	client := fanart.NewClient(nil, &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
 		calls++
 		if r.URL.Path != "/v3.2/movies/335984" {
 			t.Errorf("wrong TMDb endpoint %s", r.URL.Path)
 		}
-		return &http.Response{StatusCode: 200, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(`{"movieposter":[{"id":"1","url":"https://assets.fanart.tv/fanart/movies/335984/movieposter/test.jpg","lang":"en"}]}`))}, nil
+		return &http.Response{StatusCode: 200, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(response))}, nil
 	})}, "fixture-key")
 	service.SetFanartProvider(client)
 	candidates, err := service.ArtworkCandidates(t.Context(), id)
 	if err != nil || len(candidates) != 1 || calls != 1 {
 		t.Fatalf("NFO artwork: %+v %v calls=%d", candidates, err, calls)
+	}
+	response = `{"movieposter":[{"id":"2","url":""}]}`
+	candidates, err = service.ArtworkCandidates(t.Context(), id)
+	if err != nil || len(candidates) != 0 {
+		t.Fatalf("empty refresh returned stale artwork: %+v %v", candidates, err)
+	}
+	candidates, err = service.CachedArtworkCandidates(t.Context(), id)
+	if err != nil || len(candidates) != 0 {
+		t.Fatalf("empty refresh left cached artwork: %+v %v", candidates, err)
 	}
 	record, err := service.Record(t.Context(), id)
 	if err != nil {
@@ -70,7 +80,7 @@ func TestFanartAcceptsTMDbIDImportedFromNFO(t *testing.T) {
 			t.Fatalf("accepted invalid identity %+v", test)
 		}
 	}
-	if calls != 1 {
+	if calls != 2 {
 		t.Fatal("invalid IDs reached provider")
 	}
 }

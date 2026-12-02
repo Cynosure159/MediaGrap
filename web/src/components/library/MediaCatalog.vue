@@ -2,6 +2,7 @@
 import { computed, shallowRef, watch, onMounted, onBeforeUnmount, nextTick } from 'vue'
 import type { Job, MediaItem, CatalogOptions } from '@/api/library'
 import { useDismissiblePopover } from '@/composables/useDismissiblePopover'
+import { useCatalogSort, movieSorts } from '@/composables/catalogSort'
 import SearchBar from '@/components/common/SearchBar.vue'
 
 const props = defineProps<{
@@ -25,8 +26,8 @@ const emit = defineEmits<{
 const query = shallowRef('')
 type FilterType = 'all' | 'unscraped' | 'nfo_missing' | 'poster_missing' | '4k' | '1080p'
 const filterMode = shallowRef<FilterType>('all')
-type SortType = 'title' | 'year' | 'size'
-const sortMode = shallowRef<SortType>('title')
+const sortLabels = { title: 'sortTitle', year: 'sortYear', size: 'sortSize', addedNewest: 'sortAddedNewest', addedOldest: 'sortAddedOldest' }
+const sortMode = useCatalogSort('movies', movieSorts)
 const { open: showFilterMenu, container: filterDropdownRef } = useDismissiblePopover()
 
 const isFilterActive = computed(() => filterMode.value !== 'all' || sortMode.value !== 'title')
@@ -89,9 +90,31 @@ watch([filterMode, sortMode], () => {
 watch(() => props.items, async (items) => {
   if (!items.length) {
     resetScroll()
+  } else if (props.selectedId !== null) {
+    scrollToActiveItem()
   }
   await nextTick()
   checkMore()
+})
+
+function scrollToActiveItem() {
+  if (props.selectedId === null || !listElement.value) return
+  const index = props.items.findIndex(item => item.id === props.selectedId)
+  if (index === -1) return
+  const el = listElement.value
+  const targetTop = index * stride
+  // If the target item is outside the visible viewport, scroll it into view
+  if (targetTop < el.scrollTop || targetTop + stride > el.scrollTop + el.clientHeight) {
+    const desired = Math.max(0, targetTop - Math.floor(el.clientHeight / 2) + Math.floor(stride / 2))
+    el.scrollTop = desired
+    scrollTop.value = desired
+  }
+}
+
+watch(() => props.selectedId, (id) => {
+  if (id !== null) {
+    nextTick(() => scrollToActiveItem())
+  }
 })
 
 watch(() => props.loading, async () => {
@@ -118,7 +141,7 @@ function setFilter(f: FilterType) {
   showFilterMenu.value = false
 }
 
-function setSort(s: SortType) {
+function setSort(s: typeof movieSorts[number]) {
   sortMode.value = s
   showFilterMenu.value = false
 }
@@ -201,36 +224,10 @@ function setSort(s: SortType) {
 
                 <div class="popover-section">
                   <span class="popover-label">{{ labels.sortMovies || 'Sort by' }}</span>
-                  <button
-                    type="button"
-                    class="popover-item"
-                    :class="{ active: sortMode === 'title' }"
-                    @click="setSort('title')"
-                  >
-                    <span>{{ labels.sortTitle || 'Title (A-Z)' }}</span>
-                    <svg v-if="sortMode === 'title'" class="check-icon" viewBox="0 0 24 24" fill="currentColor" width="12" height="12">
-                      <path d="M9 16.17L4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41z"/>
-                    </svg>
-                  </button>
-                  <button
-                    type="button"
-                    class="popover-item"
-                    :class="{ active: sortMode === 'year' }"
-                    @click="setSort('year')"
-                  >
-                    <span>{{ labels.sortYear || 'Year (Newest)' }}</span>
-                    <svg v-if="sortMode === 'year'" class="check-icon" viewBox="0 0 24 24" fill="currentColor" width="12" height="12">
-                      <path d="M9 16.17L4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41z"/>
-                    </svg>
-                  </button>
-                  <button
-                    type="button"
-                    class="popover-item"
-                    :class="{ active: sortMode === 'size' }"
-                    @click="setSort('size')"
-                  >
-                    <span>{{ labels.sortSize || 'File Size' }}</span>
-                    <svg v-if="sortMode === 'size'" class="check-icon" viewBox="0 0 24 24" fill="currentColor" width="12" height="12">
+                  <button v-for="choice in movieSorts" :key="choice" type="button" class="popover-item"
+                    :class="{ active: sortMode === choice }" :aria-pressed="sortMode === choice" @click="setSort(choice)">
+                    <span>{{ labels[sortLabels[choice]] }}</span>
+                    <svg v-if="sortMode === choice" class="check-icon" viewBox="0 0 24 24" fill="currentColor" width="12" height="12">
                       <path d="M9 16.17L4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41z"/>
                     </svg>
                   </button>

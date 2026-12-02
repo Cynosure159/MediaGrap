@@ -14,16 +14,18 @@ import (
 type Repository interface {
 	GetRecord(ctx context.Context, itemID int64) (Record, error)
 	SaveRecord(ctx context.Context, record Record) error
+	ReplaceMovieRecord(ctx context.Context, record Record) (Record, error)
 	HydrateRecord(ctx context.Context, record Record) (bool, error)
 	GetTVRecord(ctx context.Context, showID int64) (TVRecord, error)
 	SaveTVRecord(ctx context.Context, record TVRecord) error
+	ReplaceTVEpisodes(ctx context.Context, match TVRecord, season int, episode *int, episodes []TVEpisodeDetails) error
 	GetWritePlan(ctx context.Context, id string) (WritePlan, error)
 	SaveWritePlan(ctx context.Context, plan WritePlan) error
 	UpdateWritePlanState(ctx context.Context, id, state string) error
 	GetArtworkPlan(ctx context.Context, id string) (ArtworkPlan, error)
 	SaveArtworkPlan(ctx context.Context, plan ArtworkPlan) error
 	UpdateArtworkPlanState(ctx context.Context, id, state string) error
-	ReplaceArtworkCandidates(ctx context.Context, candidates []ArtworkCandidate) error
+	ReplaceArtworkCandidates(ctx context.Context, itemID int64, provider string, candidates []ArtworkCandidate) error
 	ListArtworkCandidates(ctx context.Context, itemID int64) ([]ArtworkCandidate, error)
 	GetArtworkCandidate(ctx context.Context, id string) (ArtworkCandidate, error)
 	SetArtworkAsset(ctx context.Context, asset ArtworkAsset, mediaItemID int64) error
@@ -86,17 +88,35 @@ func (r *sqliteRepository) GetRecord(ctx context.Context, itemID int64) (Record,
 }
 
 func (r *sqliteRepository) SaveRecord(ctx context.Context, record Record) error {
-	_, err := r.saveRecord(ctx, record, false)
+	_, err := r.saveRecord(ctx, record, movieSaveManual)
 	return err
 }
 
 // HydrateRecord atomically preserves any saved title, including a save that
 // raced with NFO preparation. Ordinary user saves remain unconditional.
 func (r *sqliteRepository) HydrateRecord(ctx context.Context, record Record) (bool, error) {
-	return r.saveRecord(ctx, record, true)
+	return r.saveRecord(ctx, record, movieSaveHydration)
 }
 
-func (r *sqliteRepository) saveRecord(ctx context.Context, record Record, onlyEmpty bool) (bool, error) {
+// ReplaceMovieRecord merges the latest persisted locks atomically after provider
+// retrieval. No network or filesystem work runs under a database transaction.
+func (r *sqliteRepository) ReplaceMovieRecord(ctx context.Context, record Record) (Record, error) {
+	if strings.TrimSpace(record.Title) == "" {
+		return Record{}, errors.New("title is required")
+	}
+	if _, err := r.saveRecord(ctx, record, movieSaveProvider); err != nil {
+		return Record{}, err
+	}
+	return r.GetRecord(ctx, record.MediaItemID)
+}
+
+func (r *sqliteRepository) saveRecord(ctx context.Context, record Record, mode movieSaveMode) (bool, error) {
+	locks, err := validatedMovieLocks(record.LockedFields)
+	if err != nil {
+		return false, err
+	}
+	preserveLocks := locks == nil || mode == movieSaveProvider
+	record.LockedFields = locks
 	record = normalized(record)
 	genres, _ := json.Marshal(record.Genres)
 	directors, _ := json.Marshal(record.Directors)
@@ -104,7 +124,7 @@ func (r *sqliteRepository) saveRecord(ctx context.Context, record Record, onlyEm
 	studios, _ := json.Marshal(record.Studios)
 	cast, _ := json.Marshal(record.Cast)
 	locked, _ := json.Marshal(record.LockedFields)
-	result, err := r.db.ExecContext(ctx, `INSERT INTO media_metadata(media_item_id,provider,provider_id,title,original_title,year,overview,runtime_minutes,genres_json,poster_url,backdrop_url,rating,votes,content_rating,directors_json,writers_json,studios_json,cast_json,locked_fields_json,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,datetime('now')) ON CONFLICT(media_item_id) DO UPDATE SET provider=excluded.provider,provider_id=excluded.provider_id,title=excluded.title,original_title=excluded.original_title,year=excluded.year,overview=excluded.overview,runtime_minutes=excluded.runtime_minutes,genres_json=excluded.genres_json,poster_url=excluded.poster_url,backdrop_url=excluded.backdrop_url,rating=excluded.rating,votes=excluded.votes,content_rating=excluded.content_rating,directors_json=excluded.directors_json,writers_json=excluded.writers_json,studios_json=excluded.studios_json,cast_json=excluded.cast_json,locked_fields_json=excluded.locked_fields_json,updated_at=datetime('now') WHERE ?=0 OR media_metadata.title=''`, record.MediaItemID, record.Provider, record.ProviderID, strings.TrimSpace(record.Title), strings.TrimSpace(record.OriginalTitle), record.Year, strings.TrimSpace(record.Overview), record.RuntimeMinutes, string(genres), record.PosterURL, record.BackdropURL, record.Rating, record.Votes, strings.TrimSpace(record.ContentRating), string(directors), string(writers), string(studios), string(cast), string(locked), onlyEmpty)
+	result, err := r.db.ExecContext(ctx, `INSERT INTO media_metadata(media_item_id,provider,provider_id,title,original_title,year,overview,runtime_minutes,genres_json,poster_url,backdrop_url,rating,votes,content_rating,directors_json,writers_json,studios_json,cast_json,locked_fields_json,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,datetime('now')) ON CONFLICT(media_item_id) DO UPDATE SET `+movieUpdateColumns(mode, preserveLocks)+` WHERE ?=0 OR media_metadata.title=''`, record.MediaItemID, record.Provider, record.ProviderID, strings.TrimSpace(record.Title), strings.TrimSpace(record.OriginalTitle), record.Year, strings.TrimSpace(record.Overview), record.RuntimeMinutes, string(genres), record.PosterURL, record.BackdropURL, record.Rating, record.Votes, strings.TrimSpace(record.ContentRating), string(directors), string(writers), string(studios), string(cast), string(locked), mode == movieSaveHydration)
 	if err != nil {
 		return false, err
 	}
@@ -181,10 +201,40 @@ func (r *sqliteRepository) SaveTVRecord(ctx context.Context, record TVRecord) er
 		return err
 	}
 
-	for _, episode := range record.Episodes {
-		if _, err = tx.ExecContext(ctx, `INSERT INTO tv_episode_metadata(show_id,season_number,episode_number,title,overview,air_date,runtime_minutes,still_url) VALUES(?,?,?,?,?,?,?,?)`, record.ShowID, episode.SeasonNumber, episode.EpisodeNumber, strings.TrimSpace(episode.Title), strings.TrimSpace(episode.Overview), strings.TrimSpace(episode.AirDate), episode.RuntimeMinutes, episode.StillURL); err != nil {
+	if err := insertTVEpisodes(ctx, tx, record.ShowID, record.Episodes); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func insertTVEpisodes(ctx context.Context, tx *sql.Tx, showID int64, episodes []TVEpisodeDetails) error {
+	for _, episode := range episodes {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO tv_episode_metadata(show_id,season_number,episode_number,title,overview,air_date,runtime_minutes,still_url) VALUES(?,?,?,?,?,?,?,?)`, showID, episode.SeasonNumber, episode.EpisodeNumber, strings.TrimSpace(episode.Title), strings.TrimSpace(episode.Overview), strings.TrimSpace(episode.AirDate), episode.RuntimeMinutes, episode.StillURL); err != nil {
 			return err
 		}
+	}
+	return nil
+}
+
+func (r *sqliteRepository) ReplaceTVEpisodes(ctx context.Context, match TVRecord, season int, episode *int, episodes []TVEpisodeDetails) error {
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var showID int64
+	err = tx.QueryRowContext(ctx, `UPDATE tv_metadata SET updated_at=datetime('now') WHERE show_id=? AND provider=? AND provider_id=? RETURNING show_id`, match.ShowID, match.Provider, match.ProviderID).Scan(&showID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return errors.New("TV show match changed during scrape")
+	}
+	if err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM tv_episode_metadata WHERE show_id=? AND season_number=? AND (? IS NULL OR episode_number=?)`, showID, season, episode, episode); err != nil {
+		return err
+	}
+	if err := insertTVEpisodes(ctx, tx, showID, episodes); err != nil {
+		return err
 	}
 	return tx.Commit()
 }
@@ -252,20 +302,17 @@ func (r *sqliteRepository) SaveArtworkPlan(ctx context.Context, plan ArtworkPlan
 	return tx.Commit()
 }
 
-func (r *sqliteRepository) ReplaceArtworkCandidates(ctx context.Context, candidates []ArtworkCandidate) error {
-	if len(candidates) == 0 {
-		return nil
-	}
+func (r *sqliteRepository) ReplaceArtworkCandidates(ctx context.Context, itemID int64, provider string, candidates []ArtworkCandidate) error {
 	tx, err := r.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
-	if _, err := tx.ExecContext(ctx, `DELETE FROM artwork_candidates WHERE media_item_id=? AND provider=?`, candidates[0].MediaItemID, candidates[0].Provider); err != nil {
+	if _, err := tx.ExecContext(ctx, `DELETE FROM artwork_candidates WHERE media_item_id=? AND provider=?`, itemID, provider); err != nil {
 		return err
 	}
 	for _, candidate := range candidates {
-		if _, err := tx.ExecContext(ctx, `INSERT INTO artwork_candidates(id,media_item_id,provider,provider_asset_id,kind,source_url,preview_url,language,likes,width,height,mime_type) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`, candidate.ID, candidate.MediaItemID, candidate.Provider, candidate.ProviderAssetID, candidate.Kind, candidate.SourceURL, candidate.PreviewURL, candidate.Language, candidate.Likes, candidate.Width, candidate.Height, candidate.MimeType); err != nil {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO artwork_candidates(id,media_item_id,provider,provider_asset_id,kind,source_url,preview_url,language,likes,width,height,mime_type) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`, candidate.ID, itemID, provider, candidate.ProviderAssetID, candidate.Kind, candidate.SourceURL, candidate.PreviewURL, candidate.Language, candidate.Likes, candidate.Width, candidate.Height, candidate.MimeType); err != nil {
 			return err
 		}
 	}

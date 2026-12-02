@@ -99,6 +99,16 @@ export interface MediaInspection {
   audio: ReadonlyArray<AudioStream>;
   subtitles: ReadonlyArray<SubtitleStream>;
   files: ReadonlyArray<FileAuditEntry>;
+  supplementalFiles?: ReadonlyArray<FileAuditEntry>;
+  supplementalStatus?:
+    | "ready"
+    | "not_associated"
+    | "missing"
+    | "incomplete"
+    | "unsupported"
+    | "truncated"
+    | "unreadable";
+  supplementalWarning?: string;
 }
 
 export interface NamingPreviewItem {
@@ -117,6 +127,8 @@ export interface NamingPreview {
 }
 
 export interface TVShow {
+  addedAt?: string;
+  latestAirDate?: string;
   id: number;
   sourceId: number;
   relativePath: string;
@@ -192,6 +204,9 @@ export interface TVEpisodeMetadata {
 }
 
 export interface Job {
+  scanAdded?: number;
+  scanRestored?: number;
+  scanMissing?: number;
   id: number;
   kind?: string;
   sourceId?: number;
@@ -206,6 +221,32 @@ export interface Job {
   updatedAt?: string;
   retryCount?: number;
   maxRetries?: number;
+}
+
+export type TVJobTargetStatus = "pending" | "running" | "succeeded" | "failed" | "needs_review";
+export interface TVJobTarget {
+  id: number;
+  kind: "season" | "episode";
+  mediaItemId: number;
+  episodeNumber: number;
+  targetPath: string;
+  status: TVJobTargetStatus;
+  metadataSaved: boolean;
+  nfoWritten: boolean;
+  errorMessage: string;
+}
+export interface TVJobSummary {
+  job: Job;
+  showId: number;
+  seasonNumber: number;
+  provider: string;
+  providerId: string;
+  counts: Record<TVJobTargetStatus, number>;
+  needsReview: boolean;
+  retryEligible: boolean;
+}
+export interface TVJobResult extends TVJobSummary {
+  targets: TVJobTarget[];
 }
 
 export interface AuditEntry {

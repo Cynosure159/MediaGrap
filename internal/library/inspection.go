@@ -18,13 +18,14 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/mediagrap/mediagrap/internal/renamepattern"
 )
 
 const defaultNamingPattern = "${title} (${year})"
 const maxFFprobeOutputBytes = 8 << 20
 
 var (
-	namingTokenPattern  = regexp.MustCompile(`\$\{([A-Za-z][A-Za-z0-9]*)\}`)
 	unsafeFilenameChars = regexp.MustCompile(`[<>:"/\\|?*\x00-\x1f]`)
 	auditExtensions     = map[string]string{
 		".nfo": "nfo", ".jpg": "image", ".jpeg": "image", ".png": "image", ".webp": "image",
@@ -33,15 +34,18 @@ var (
 )
 
 type MediaInspection struct {
-	ProbeStatus string           `json:"probeStatus"`
-	ProbeError  string           `json:"probeError,omitempty"`
-	Cached      bool             `json:"cached"`
-	ProbedAt    string           `json:"probedAt,omitempty"`
-	Format      ProbeFormat      `json:"format"`
-	Video       []VideoStream    `json:"video"`
-	Audio       []AudioStream    `json:"audio"`
-	Subtitles   []SubtitleStream `json:"subtitles"`
-	Files       []FileAuditEntry `json:"files"`
+	ProbeStatus         string           `json:"probeStatus"`
+	ProbeError          string           `json:"probeError,omitempty"`
+	Cached              bool             `json:"cached"`
+	ProbedAt            string           `json:"probedAt,omitempty"`
+	Format              ProbeFormat      `json:"format"`
+	Video               []VideoStream    `json:"video"`
+	Audio               []AudioStream    `json:"audio"`
+	Subtitles           []SubtitleStream `json:"subtitles"`
+	Files               []FileAuditEntry `json:"files"`
+	SupplementalFiles   []FileAuditEntry `json:"supplementalFiles,omitempty"`
+	SupplementalStatus  string           `json:"supplementalStatus,omitempty"`
+	SupplementalWarning string           `json:"supplementalWarning,omitempty"`
 }
 
 type ProbeFormat struct {
@@ -252,13 +256,17 @@ func (s *Service) InspectMedia(ctx context.Context, id int64) (MediaInspection, 
 	if !resolvedParentWithinRoot(root, location.AbsolutePath) {
 		return MediaInspection{}, errors.New("media path escapes its configured root through a symlink")
 	}
+	supplemental := s.auditSupplementalFiles(ctx, location)
+	if err := ctx.Err(); err != nil {
+		return MediaInspection{}, err
+	}
 	files := s.auditFiles(ctx, location)
 	mainInfo, err := os.Lstat(location.AbsolutePath)
 	if err != nil {
-		return MediaInspection{ProbeStatus: "failed", ProbeError: "media file is unavailable", Files: files, Video: []VideoStream{}, Audio: []AudioStream{}, Subtitles: []SubtitleStream{}}, nil
+		return MediaInspection{ProbeStatus: "failed", ProbeError: "media file is unavailable", Files: files, SupplementalFiles: supplemental.files, SupplementalStatus: supplemental.status, SupplementalWarning: supplemental.warning, Video: []VideoStream{}, Audio: []AudioStream{}, Subtitles: []SubtitleStream{}}, nil
 	}
 	if mainInfo.Mode()&os.ModeSymlink != 0 || !mainInfo.Mode().IsRegular() {
-		return MediaInspection{ProbeStatus: "failed", ProbeError: "media file is not a regular file", Files: files, Video: []VideoStream{}, Audio: []AudioStream{}, Subtitles: []SubtitleStream{}}, nil
+		return MediaInspection{ProbeStatus: "failed", ProbeError: "media file is not a regular file", Files: files, SupplementalFiles: supplemental.files, SupplementalStatus: supplemental.status, SupplementalWarning: supplemental.warning, Video: []VideoStream{}, Audio: []AudioStream{}, Subtitles: []SubtitleStream{}}, nil
 	}
 	lockValue, _ := s.inspectionLocks.LoadOrStore(id, &sync.Mutex{})
 	lock := lockValue.(*sync.Mutex)
@@ -266,12 +274,15 @@ func (s *Service) InspectMedia(ctx context.Context, id int64) (MediaInspection, 
 	defer lock.Unlock()
 	mainInfo, err = os.Lstat(location.AbsolutePath)
 	if err != nil || mainInfo.Mode()&os.ModeSymlink != 0 || !mainInfo.Mode().IsRegular() {
-		return MediaInspection{ProbeStatus: "failed", ProbeError: "media file changed before inspection", Files: files, Video: []VideoStream{}, Audio: []AudioStream{}, Subtitles: []SubtitleStream{}}, nil
+		return MediaInspection{ProbeStatus: "failed", ProbeError: "media file changed before inspection", Files: files, SupplementalFiles: supplemental.files, SupplementalStatus: supplemental.status, SupplementalWarning: supplemental.warning, Video: []VideoStream{}, Audio: []AudioStream{}, Subtitles: []SubtitleStream{}}, nil
 	}
 	modifiedAt := mainInfo.ModTime().UTC().Format(time.RFC3339Nano)
 	if cached, ok := s.cachedInspection(ctx, id, mainInfo.Size(), modifiedAt); ok {
 		cached.Cached = true
 		cached.Files = files
+		cached.SupplementalFiles = supplemental.files
+		cached.SupplementalStatus = supplemental.status
+		cached.SupplementalWarning = supplemental.warning
 		return cached, nil
 	}
 	probeStarted := time.Now()
@@ -279,13 +290,16 @@ func (s *Service) InspectMedia(ctx context.Context, id int64) (MediaInspection, 
 	inspection, probeErr := s.prober.Probe(ctx, location.AbsolutePath)
 	if probeErr != nil {
 		s.logger.Warn("media probe failed", "media_item_id", id, "duration", time.Since(probeStarted), "error", probeErr)
-		return MediaInspection{ProbeStatus: "unavailable", ProbeError: probeErr.Error(), Files: files, Video: []VideoStream{}, Audio: []AudioStream{}, Subtitles: []SubtitleStream{}}, nil
+		return MediaInspection{ProbeStatus: "unavailable", ProbeError: probeErr.Error(), Files: files, SupplementalFiles: supplemental.files, SupplementalStatus: supplemental.status, SupplementalWarning: supplemental.warning, Video: []VideoStream{}, Audio: []AudioStream{}, Subtitles: []SubtitleStream{}}, nil
 	}
 	inspection.ProbedAt = time.Now().UTC().Format(time.RFC3339)
 	inspection.Files = files
+	inspection.SupplementalFiles = supplemental.files
+	inspection.SupplementalStatus = supplemental.status
+	inspection.SupplementalWarning = supplemental.warning
 	afterProbe, statErr := os.Lstat(location.AbsolutePath)
 	if statErr != nil || afterProbe.Size() != mainInfo.Size() || !afterProbe.ModTime().Equal(mainInfo.ModTime()) {
-		return MediaInspection{ProbeStatus: "failed", ProbeError: "media file changed during inspection", Files: files, Video: []VideoStream{}, Audio: []AudioStream{}, Subtitles: []SubtitleStream{}}, nil
+		return MediaInspection{ProbeStatus: "failed", ProbeError: "media file changed during inspection", Files: files, SupplementalFiles: supplemental.files, SupplementalStatus: supplemental.status, SupplementalWarning: supplemental.warning, Video: []VideoStream{}, Audio: []AudioStream{}, Subtitles: []SubtitleStream{}}, nil
 	}
 	if err := s.storeInspection(ctx, id, mainInfo.Size(), modifiedAt, inspection); err != nil {
 		s.logger.Warn("media probe cache write failed", "media_item_id", id, "error", err)
@@ -311,6 +325,9 @@ func (s *Service) cachedInspection(ctx context.Context, id, size int64, modified
 func (s *Service) storeInspection(ctx context.Context, id, size int64, modifiedAt string, inspection MediaInspection) error {
 	copyForCache := inspection
 	copyForCache.Files = nil
+	copyForCache.SupplementalFiles = nil
+	copyForCache.SupplementalStatus = ""
+	copyForCache.SupplementalWarning = ""
 	copyForCache.Cached = false
 	raw, err := json.Marshal(copyForCache)
 	if err != nil {
@@ -326,6 +343,7 @@ func (s *Service) auditFiles(ctx context.Context, location MediaLocation) []File
 	directory := filepath.Dir(location.AbsolutePath)
 	mediaBase := strings.TrimSuffix(filepath.Base(location.AbsolutePath), filepath.Ext(location.AbsolutePath))
 	entries, _ := os.ReadDir(directory)
+	hasOneVideo := directoryHasOneVideo(entries)
 	for _, entry := range entries {
 		extension := strings.ToLower(filepath.Ext(entry.Name()))
 		kind, supported := auditExtensions[extension]
@@ -334,7 +352,7 @@ func (s *Service) auditFiles(ctx context.Context, location MediaLocation) []File
 		}
 		base := strings.TrimSuffix(entry.Name(), filepath.Ext(entry.Name()))
 		isNamedForMedia := base == mediaBase || strings.HasPrefix(base, mediaBase+".")
-		isDirectorySidecar := directoryHasOneVideo(directory) && isStandardDirectorySidecar(entry.Name())
+		isDirectorySidecar := hasOneVideo && isStandardDirectorySidecar(entry.Name())
 		if isNamedForMedia || isDirectorySidecar {
 			paths = append(paths, struct{ path, kind string }{filepath.Join(directory, entry.Name()), kind})
 		}
@@ -467,25 +485,13 @@ func (s *Service) PreviewNaming(ctx context.Context, id int64, pattern string, v
 		year = strconv.Itoa(*values.Year)
 	}
 	tokens := map[string]string{"title": values.Title, "originalTitle": values.OriginalTitle, "year": year, "resolution": resolution, "videoCodec": videoCodec, "audioCodec": audioCodec}
-	unknown := ""
-	unavailable := ""
-	stem := namingTokenPattern.ReplaceAllStringFunc(pattern, func(token string) string {
-		name := namingTokenPattern.FindStringSubmatch(token)[1]
-		value, ok := tokens[name]
-		if !ok {
-			unknown = name
-			return token
-		}
-		if value == "" {
-			unavailable = name
-		}
-		return value
-	})
-	if unknown != "" {
-		return NamingPreview{}, fmt.Errorf("unsupported naming token %q", unknown)
+	allowed := renamepattern.Allowed("title", "originalTitle", "year", "resolution", "videoCodec", "audioCodec")
+	if err := renamepattern.Validate(pattern, allowed); err != nil {
+		return NamingPreview{}, err
 	}
-	if unavailable != "" {
-		return NamingPreview{}, fmt.Errorf("naming token %q has no available value", unavailable)
+	stem, err := renamepattern.Render(pattern, tokens, allowed)
+	if err != nil {
+		return NamingPreview{}, err
 	}
 	stem = sanitizeFilename(stem)
 	if stem == "" {

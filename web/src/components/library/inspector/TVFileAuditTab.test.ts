@@ -166,6 +166,57 @@ describe('TVFileAuditTab', () => {
     )
   })
 
+  it('ignores stale dry-run results after switching selection', async () => {
+    let resolveStale!: (plan: any) => void
+    const stalePromise = new Promise<any>(resolve => {
+      resolveStale = resolve
+    })
+    vi.mocked(api.previewTVRename).mockReturnValueOnce(stalePromise)
+
+    const wrapper = mount(TVFileAuditTab, {
+      props: {
+        showId: 1,
+        episodes,
+        selection: { kind: 'season', showId: 1, seasonNumber: 1 },
+        inspection,
+        inspectionLoading: false,
+        inspectionError: null,
+        labels,
+        csrfToken: 'csrf-123',
+      },
+    })
+
+    await wrapper.find('.btn-primary').trigger('click')
+    await wrapper.setProps({
+      selection: { kind: 'episode', showId: 1, seasonNumber: 1, episodeId: 101 },
+    })
+
+    resolveStale({
+      id: 'plan-stale-season',
+      tvShowId: 1,
+      pattern: '${showTitle}',
+      state: 'previewed' as const,
+      hasConflicts: false,
+      warnings: [],
+      createdAt: '2026-09-02T16:00:00Z',
+      items: [
+        {
+          kind: 'video',
+          currentPath: 'Breaking Bad/Season 1/Breaking.Bad.S01E01.mkv',
+          plannedPath: 'Breaking Bad/Season 1/Stale Season Result.mkv',
+          operation: 'rename' as const,
+          conflict: false,
+          status: 'pending',
+        },
+      ],
+    })
+    await Promise.resolve()
+    await wrapper.vm.$nextTick()
+
+    expect(wrapper.text()).not.toContain('Stale Season Result.mkv')
+    expect(wrapper.find('.sticky-action-bar').exists()).toBe(false)
+  })
+
   it('changes template when preset selector changes', async () => {
     const wrapper = mount(TVFileAuditTab, {
       props: {

@@ -369,7 +369,7 @@ func TestArtworkPlanPublishesValidatedCandidate(t *testing.T) {
 	})}
 	s.metadata = metadata.NewService(s.db, metadata.NewTMDb(slog.Default(), client, "test"))
 	candidate := metadata.ArtworkCandidate{ID: "candidate-1", MediaItemID: 1, Provider: "tmdb", ProviderAssetID: "a", Kind: "poster", SourceURL: "https://image.tmdb.org/t/p/original/a.jpg", MimeType: "image/jpeg"}
-	if err := metadata.NewRepository(s.db).ReplaceArtworkCandidates(t.Context(), []metadata.ArtworkCandidate{candidate}); err != nil {
+	if err := metadata.NewRepository(s.db).ReplaceArtworkCandidates(t.Context(), candidate.MediaItemID, candidate.Provider, []metadata.ArtworkCandidate{candidate}); err != nil {
 		t.Fatal(err)
 	}
 	plan, err := s.Preview(t.Context(), p, "artwork", PreviewInput{MediaID: 1, IdempotencyKey: "artwork-preview", Selections: []metadata.ArtworkSelection{{Kind: "poster", CandidateID: candidate.ID}}})

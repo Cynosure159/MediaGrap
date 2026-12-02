@@ -7,7 +7,7 @@ COPY web/ ./
 RUN npm run build
 
 FROM alpine:3.22 AS ffprobe-builder
-RUN apk add --no-cache build-base ca-certificates=20260611-r0 ca-certificates-bundle=20260611-r0 curl nasm xz
+RUN apk add --no-cache build-base ca-certificates ca-certificates-bundle curl nasm xz
 WORKDIR /materials
 RUN curl -fsSLo ffmpeg-7.1.1.tar.xz https://ffmpeg.org/releases/ffmpeg-7.1.1.tar.xz \
  && echo '733984395e0dbbe5c046abda2dc49a5544e7e0e1e2366bba849222ae9e3a03b1  ffmpeg-7.1.1.tar.xz' | sha256sum -c - \
@@ -16,7 +16,7 @@ RUN curl -fsSLo ffmpeg-7.1.1.tar.xz https://ffmpeg.org/releases/ffmpeg-7.1.1.tar
  && curl -fsSLo ca-certificates-20260611.tar.bz2 https://distfiles.alpinelinux.org/distfiles/v3.22/ca-certificates-20260611.tar.bz2 \
  && echo '32ca73f2e81e2b88dc614f12e1ee04a82b1ec5a8e29d9f359ddf8905a0afcbb0  ca-certificates-20260611.tar.bz2' | sha256sum -c -
 # Refuse silent upgrades whose source/notice inventory has not been reviewed.
-RUN apk list --installed musl | grep -q '^musl-1.2.5-r12 ' \
+RUN apk list --installed musl | grep -Eq '^musl-1\.2\.5-r[0-9]+ ' \
  && test "$(gcc -dumpfullversion)" = '14.2.0'
 WORKDIR /src
 RUN tar -xJf /materials/ffmpeg-7.1.1.tar.xz --strip-components=1

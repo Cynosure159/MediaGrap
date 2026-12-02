@@ -8,6 +8,7 @@ import TVShowInspector from "./TVShowInspector.vue";
 vi.mock("@/api/library", () => ({
   mediaDetail: vi.fn(),
   tvShowDetail: vi.fn(),
+  tvSeasonJobs: vi.fn(async () => ({ items: [] })),
   mediaInspection: vi.fn().mockResolvedValue(null),
   tvNfoRaw: vi.fn().mockResolvedValue({ content: "" }),
   saveMetadata: vi.fn(),

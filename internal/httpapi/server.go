@@ -6,6 +6,7 @@ import (
 	"embed"
 	"errors"
 	"github.com/mediagrap/mediagrap/internal/automation"
+	"github.com/mediagrap/mediagrap/internal/metadata"
 	"github.com/mediagrap/mediagrap/internal/platform/database"
 	"github.com/mediagrap/mediagrap/internal/tokens"
 	"github.com/mediagrap/mediagrap/internal/webhooks"
@@ -29,6 +30,7 @@ type BuildInfo struct {
 }
 
 type RuntimePaths struct {
+	TVJobs              *metadata.TVJobService
 	SecureSessionCookie bool
 	Automation          *automation.Service
 	ConfigDir           string
@@ -81,6 +83,7 @@ func NewServer(
 	application.tokens = tokens.New(db)
 	mux := http.NewServeMux()
 	application.integrationRoutes(mux)
+	application.tvJobRoutes(mux)
 	if application.runtime.MCP != nil {
 		mux.Handle("/mcp", application.runtime.MCP)
 	}
@@ -109,6 +112,10 @@ func NewServer(
 	mux.HandleFunc("POST /api/v1/sources", application.createSource)
 	mux.HandleFunc("DELETE /api/v1/sources/{id}", application.deleteSource)
 	mux.HandleFunc("POST /api/v1/sources/{id}/scans", application.scanSource)
+	mux.HandleFunc("GET /api/v1/sources/{id}/missing", application.sourceMaintenance)
+	mux.HandleFunc("POST /api/v1/sources/{id}/relocation", application.sourceMaintenance)
+	mux.HandleFunc("GET /api/v1/sources/{id}/relocation", application.sourceMaintenance)
+	mux.HandleFunc("PUT /api/v1/sources/{id}/relocation", application.sourceMaintenance)
 	mux.HandleFunc("PUT /api/v1/sources/{id}/policy", application.updateSourcePolicy)
 
 	// Media (Movies)
