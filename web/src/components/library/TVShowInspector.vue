@@ -3,6 +3,8 @@ import { computed, onBeforeUnmount, reactive, shallowRef, watch } from 'vue'
 import * as api from '@/api/library'
 import { RequestError } from '@/api/client'
 import InspectorToolbar, { type InspectorTab } from './inspector/InspectorToolbar.vue'
+import TVSeasonJobPanel from './inspector/TVSeasonJobPanel.vue'
+import { useTVSeasonJob } from '@/composables/useTVSeasonJob'
 import TVOverviewTab from './inspector/TVOverviewTab.vue'
 import TVArtworkTab from './inspector/TVArtworkTab.vue'
 import TVFileAuditTab from './inspector/TVFileAuditTab.vue'
@@ -37,7 +39,8 @@ const isLoading = shallowRef(false)
 const error = shallowRef<string | null>(null)
 const isLocked = shallowRef(false)
 const availability = shallowRef<'ready' | 'checking' | 'missing' | 'uncertain'>('ready')
-const mutationsBlocked = computed(() => availability.value !== 'ready')
+const mutationsBlocked = computed(() => availability.value !== 'ready' || seasonJob.busy.value ||
+  (props.selection?.kind === 'season' && (!seasonJob.verified.value || seasonJob.hasActive.value)))
 let selectionGeneration = 0
 let mutationSequence = 0
 let disposed = false
@@ -369,6 +372,10 @@ async function loadDetail(id: number) {
   try {
     const result = await api.tvShowDetail(id)
     if (disposed || generation !== selectionGeneration || requestSequence !== detailRequestSequence || props.selection?.showId !== id) return
+    const selection = props.selection
+    availability.value = selection?.kind === 'season' && !result.episodes.some(episode => episode.seasonNumber === selection.seasonNumber)
+      ? 'missing' : selection?.kind === 'episode' && !result.episodes.some(episode => episode.id === selection.episodeId)
+        ? 'missing' : 'ready'
     detail.value = result
     applyMetadataToDraft(result.metadata, result.show.titleHint, result.show.yearHint)
     if (result.episodes.length) {
@@ -376,6 +383,7 @@ async function loadDetail(id: number) {
     }
   } catch (caught) {
     if (disposed || generation !== selectionGeneration || requestSequence !== detailRequestSequence) return
+    availability.value = caught instanceof RequestError && caught.status === 404 ? 'missing' : 'uncertain'
     error.value = caught instanceof Error ? caught.message : props.labels.errorLoadShow
   } finally {
     if (requestSequence === detailRequestSequence) isLoading.value = false
@@ -421,6 +429,14 @@ const { retry: retryScanRefresh } = useInspectorScanRefresh(
       error.value = caught instanceof Error ? caught.message : 'Unable to refresh details'
     }
   },
+)
+
+const seasonJob = useTVSeasonJob(
+  () => props.selection?.kind === 'season' ? props.selection : null,
+  () => props.csrfToken,
+  () => availability.value !== 'ready' || isSaving.value || isLoading.value ||
+    !detail.value?.writable || detail.value?.metadata.provider !== 'tmdb' || !detail.value?.metadata.providerId,
+  () => { retryScanRefresh(); emit('metadataSaved') },
 )
 
 watch(() => props.selection, (selection, previous) => {
@@ -566,7 +582,7 @@ async function handleSaveAndWrite() {
       @close="emit('close')"
     />
 
-    <div v-if="mutationsBlocked" class="read-only-banner" role="alert">
+    <div v-if="availability !== 'ready'" class="read-only-banner" role="alert">
       {{ availability === 'missing' ? (labels.scanTargetMissing || 'This selection is no longer in the library. Your unsaved input is retained; writes are disabled.') : (labels.scanTargetUncertain || 'Checking selection availability. Unsaved input is retained; writes are disabled until verified.') }}
       <button v-if="availability !== 'checking'" class="btn btn-outline" type="button" @click="retryScanRefresh">{{ labels.retry || 'Retry' }}</button>
     </div>
@@ -592,7 +608,7 @@ async function handleSaveAndWrite() {
       <p>{{ labels.loading }}</p>
     </div>
 
-    <div v-else-if="error && showId" class="error-state">
+    <div v-else-if="error && showId && selection?.kind !== 'season'" class="error-state">
       <svg class="error-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5">
         <circle cx="12" cy="12" r="9" />
         <path d="M12 8v4M12 16h.01" />
@@ -600,7 +616,19 @@ async function handleSaveAndWrite() {
       <p>{{ labels.errorLoadShow || 'Unable to load TV show details.' }}</p>
     </div>
 
-    <div v-else-if="detail" class="inspector-content">
+    <div v-else-if="detail || selection?.kind === 'season'" class="inspector-content">
+      <TVSeasonJobPanel
+        v-if="selection?.kind === 'season'"
+        :scope-key="`${selection.showId}:${selection.seasonNumber}`"
+        :history="seasonJob.history.value" :result="seasonJob.result.value"
+        :verified="seasonJob.verified.value" :busy="seasonJob.busy.value"
+        :loading="seasonJob.loading.value" :can-start="seasonJob.canStart.value"
+        :can-retry="seasonJob.canRetry.value" :error="seasonJob.error.value"
+        :mutation-uncertain="seasonJob.mutationUncertain.value" :labels="labels"
+        @start="seasonJob.start" @retry="seasonJob.retry" @cancel="seasonJob.cancel"
+        @refresh="seasonJob.refresh" @select="seasonJob.select"
+      />
+      <template v-if="detail">
       <!-- Ambient Backdrop Background Layer in parent container -->
       <div v-if="activeTab === 'overview' && currentContextBackdropUrl" class="inspector-backdrop-bg" aria-hidden="true">
         <img :src="currentContextBackdropUrl" alt="" class="backdrop-img" />
@@ -677,6 +705,7 @@ async function handleSaveAndWrite() {
         :labels="labels"
         :csrf-token="csrfToken"
       />
+      </template>
     </div>
 
     <ScraperModal

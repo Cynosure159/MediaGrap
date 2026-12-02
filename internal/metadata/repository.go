@@ -14,6 +14,7 @@ import (
 type Repository interface {
 	GetRecord(ctx context.Context, itemID int64) (Record, error)
 	SaveRecord(ctx context.Context, record Record) error
+	ReplaceMovieRecord(ctx context.Context, record Record) (Record, error)
 	HydrateRecord(ctx context.Context, record Record) (bool, error)
 	GetTVRecord(ctx context.Context, showID int64) (TVRecord, error)
 	SaveTVRecord(ctx context.Context, record TVRecord) error
@@ -86,17 +87,35 @@ func (r *sqliteRepository) GetRecord(ctx context.Context, itemID int64) (Record,
 }
 
 func (r *sqliteRepository) SaveRecord(ctx context.Context, record Record) error {
-	_, err := r.saveRecord(ctx, record, false)
+	_, err := r.saveRecord(ctx, record, movieSaveManual)
 	return err
 }
 
 // HydrateRecord atomically preserves any saved title, including a save that
 // raced with NFO preparation. Ordinary user saves remain unconditional.
 func (r *sqliteRepository) HydrateRecord(ctx context.Context, record Record) (bool, error) {
-	return r.saveRecord(ctx, record, true)
+	return r.saveRecord(ctx, record, movieSaveHydration)
 }
 
-func (r *sqliteRepository) saveRecord(ctx context.Context, record Record, onlyEmpty bool) (bool, error) {
+// ReplaceMovieRecord merges the latest persisted locks atomically after provider
+// retrieval. No network or filesystem work runs under a database transaction.
+func (r *sqliteRepository) ReplaceMovieRecord(ctx context.Context, record Record) (Record, error) {
+	if strings.TrimSpace(record.Title) == "" {
+		return Record{}, errors.New("title is required")
+	}
+	if _, err := r.saveRecord(ctx, record, movieSaveProvider); err != nil {
+		return Record{}, err
+	}
+	return r.GetRecord(ctx, record.MediaItemID)
+}
+
+func (r *sqliteRepository) saveRecord(ctx context.Context, record Record, mode movieSaveMode) (bool, error) {
+	locks, err := validatedMovieLocks(record.LockedFields)
+	if err != nil {
+		return false, err
+	}
+	preserveLocks := locks == nil || mode == movieSaveProvider
+	record.LockedFields = locks
 	record = normalized(record)
 	genres, _ := json.Marshal(record.Genres)
 	directors, _ := json.Marshal(record.Directors)
@@ -104,7 +123,7 @@ func (r *sqliteRepository) saveRecord(ctx context.Context, record Record, onlyEm
 	studios, _ := json.Marshal(record.Studios)
 	cast, _ := json.Marshal(record.Cast)
 	locked, _ := json.Marshal(record.LockedFields)
-	result, err := r.db.ExecContext(ctx, `INSERT INTO media_metadata(media_item_id,provider,provider_id,title,original_title,year,overview,runtime_minutes,genres_json,poster_url,backdrop_url,rating,votes,content_rating,directors_json,writers_json,studios_json,cast_json,locked_fields_json,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,datetime('now')) ON CONFLICT(media_item_id) DO UPDATE SET provider=excluded.provider,provider_id=excluded.provider_id,title=excluded.title,original_title=excluded.original_title,year=excluded.year,overview=excluded.overview,runtime_minutes=excluded.runtime_minutes,genres_json=excluded.genres_json,poster_url=excluded.poster_url,backdrop_url=excluded.backdrop_url,rating=excluded.rating,votes=excluded.votes,content_rating=excluded.content_rating,directors_json=excluded.directors_json,writers_json=excluded.writers_json,studios_json=excluded.studios_json,cast_json=excluded.cast_json,locked_fields_json=excluded.locked_fields_json,updated_at=datetime('now') WHERE ?=0 OR media_metadata.title=''`, record.MediaItemID, record.Provider, record.ProviderID, strings.TrimSpace(record.Title), strings.TrimSpace(record.OriginalTitle), record.Year, strings.TrimSpace(record.Overview), record.RuntimeMinutes, string(genres), record.PosterURL, record.BackdropURL, record.Rating, record.Votes, strings.TrimSpace(record.ContentRating), string(directors), string(writers), string(studios), string(cast), string(locked), onlyEmpty)
+	result, err := r.db.ExecContext(ctx, `INSERT INTO media_metadata(media_item_id,provider,provider_id,title,original_title,year,overview,runtime_minutes,genres_json,poster_url,backdrop_url,rating,votes,content_rating,directors_json,writers_json,studios_json,cast_json,locked_fields_json,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,datetime('now')) ON CONFLICT(media_item_id) DO UPDATE SET `+movieUpdateColumns(mode, preserveLocks)+` WHERE ?=0 OR media_metadata.title=''`, record.MediaItemID, record.Provider, record.ProviderID, strings.TrimSpace(record.Title), strings.TrimSpace(record.OriginalTitle), record.Year, strings.TrimSpace(record.Overview), record.RuntimeMinutes, string(genres), record.PosterURL, record.BackdropURL, record.Rating, record.Votes, strings.TrimSpace(record.ContentRating), string(directors), string(writers), string(studios), string(cast), string(locked), mode == movieSaveHydration)
 	if err != nil {
 		return false, err
 	}

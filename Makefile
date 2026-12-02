@@ -1,7 +1,7 @@
 -include .env.local
 export MEDIAGRAP_MEDIA_ROOTS
 
-.PHONY: dev api web build test test-go test-web typecheck format docker-build prepare-ui
+.PHONY: dev api web build check test test-go test-web typecheck format docker-build prepare-ui
 
 dev:
 	@$(MAKE) -j2 api web
@@ -21,6 +21,10 @@ prepare-ui:
 build: prepare-ui
 	@echo "Development binary: /source returns 503 without matching baked distribution materials. Do not redistribute as a release."
 	go build -trimpath -ldflags "-s -w" -o bin/mediagrap ./cmd/mediagrap
+
+# One recipe keeps the gates sequential and fail-fast, including under make -j.
+check:
+	python3 scripts/check.py
 
 test: test-go test-web
 

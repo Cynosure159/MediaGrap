@@ -5,6 +5,7 @@ const props = defineProps<{ job: Job; labels: Record<string, string> }>()
 const emit = defineEmits<{ retry: [id: number] }>()
 const recovery = computed(() => {
   if (!['failed', 'cancelled', 'interrupted'].includes(props.job.state)) return null
+  if (props.job.kind === 'tv_season_scrape') return null
   if (props.job.kind === 'automation_task') return 'retryScopedTask'
   if (props.job.kind === 'automation_apply') return 'reviewNewPlan'
   return 'retry'
@@ -31,6 +32,7 @@ function jobLabel(kind = ''): string {
     </div>
 
     <div class="history-status-group">
+      <span v-if="job.kind === 'tv_season_scrape'" class="tv-job-hint">{{ labels.tvJobSeasonHint }}</span>
       <span class="history-state-pill font-code" :class="`state-pill--${job.state}`">
         {{ labels[`jobState_${job.state}`] || job.state }}
       </span>
@@ -131,6 +133,13 @@ function jobLabel(kind = ''): string {
   display: flex;
   align-items: center;
   gap: 8px;
+}
+
+.tv-job-hint {
+  max-width: 180px;
+  font-size: 11px;
+  overflow-wrap: anywhere;
+  color: var(--on-surface-variant);
 }
 
 .history-state-pill {

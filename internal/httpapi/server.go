@@ -6,6 +6,7 @@ import (
 	"embed"
 	"errors"
 	"github.com/mediagrap/mediagrap/internal/automation"
+	"github.com/mediagrap/mediagrap/internal/metadata"
 	"github.com/mediagrap/mediagrap/internal/platform/database"
 	"github.com/mediagrap/mediagrap/internal/tokens"
 	"github.com/mediagrap/mediagrap/internal/webhooks"
@@ -29,6 +30,7 @@ type BuildInfo struct {
 }
 
 type RuntimePaths struct {
+	TVJobs              *metadata.TVJobService
 	SecureSessionCookie bool
 	Automation          *automation.Service
 	ConfigDir           string
@@ -81,6 +83,7 @@ func NewServer(
 	application.tokens = tokens.New(db)
 	mux := http.NewServeMux()
 	application.integrationRoutes(mux)
+	application.tvJobRoutes(mux)
 	if application.runtime.MCP != nil {
 		mux.Handle("/mcp", application.runtime.MCP)
 	}

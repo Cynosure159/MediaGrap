@@ -113,6 +113,7 @@ type Service struct {
 	db               *sql.DB
 	repo             Repository
 	roots            []string
+	tvJobRoots       []tvJobRootAnchor
 	locks            sync.Map
 	inspectionLocks  sync.Map
 	logger           *slog.Logger
@@ -128,7 +129,7 @@ type Service struct {
 
 func NewService(db *sql.DB, roots []string) *Service {
 	logger := slog.Default()
-	s := &Service{db: db, repo: NewRepository(db), roots: roots, logger: logger, jobs: jobs.NewService(db, logger), prober: ffprobeRunner{path: "ffprobe"}, readDirectory: os.ReadDir}
+	s := &Service{db: db, repo: NewRepository(db), roots: roots, tvJobRoots: tvJobRootAnchors(roots), logger: logger, jobs: jobs.NewService(db, logger), prober: ffprobeRunner{path: "ffprobe"}, readDirectory: os.ReadDir}
 	s.registerScanJobHandler()
 	s.registerRenameJobHandler()
 	return s

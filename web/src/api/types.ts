@@ -223,6 +223,32 @@ export interface Job {
   maxRetries?: number;
 }
 
+export type TVJobTargetStatus = "pending" | "running" | "succeeded" | "failed" | "needs_review";
+export interface TVJobTarget {
+  id: number;
+  kind: "season" | "episode";
+  mediaItemId: number;
+  episodeNumber: number;
+  targetPath: string;
+  status: TVJobTargetStatus;
+  metadataSaved: boolean;
+  nfoWritten: boolean;
+  errorMessage: string;
+}
+export interface TVJobSummary {
+  job: Job;
+  showId: number;
+  seasonNumber: number;
+  provider: string;
+  providerId: string;
+  counts: Record<TVJobTargetStatus, number>;
+  needsReview: boolean;
+  retryEligible: boolean;
+}
+export interface TVJobResult extends TVJobSummary {
+  targets: TVJobTarget[];
+}
+
 export interface AuditEntry {
   id: number;
   action: string;
