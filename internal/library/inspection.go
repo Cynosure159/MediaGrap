@@ -343,6 +343,7 @@ func (s *Service) auditFiles(ctx context.Context, location MediaLocation) []File
 	directory := filepath.Dir(location.AbsolutePath)
 	mediaBase := strings.TrimSuffix(filepath.Base(location.AbsolutePath), filepath.Ext(location.AbsolutePath))
 	entries, _ := os.ReadDir(directory)
+	hasOneVideo := directoryHasOneVideo(entries)
 	for _, entry := range entries {
 		extension := strings.ToLower(filepath.Ext(entry.Name()))
 		kind, supported := auditExtensions[extension]
@@ -351,7 +352,7 @@ func (s *Service) auditFiles(ctx context.Context, location MediaLocation) []File
 		}
 		base := strings.TrimSuffix(entry.Name(), filepath.Ext(entry.Name()))
 		isNamedForMedia := base == mediaBase || strings.HasPrefix(base, mediaBase+".")
-		isDirectorySidecar := directoryHasOneVideo(directory) && isStandardDirectorySidecar(entry.Name())
+		isDirectorySidecar := hasOneVideo && isStandardDirectorySidecar(entry.Name())
 		if isNamedForMedia || isDirectorySidecar {
 			paths = append(paths, struct{ path, kind string }{filepath.Join(directory, entry.Name()), kind})
 		}

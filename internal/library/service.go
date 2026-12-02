@@ -465,11 +465,7 @@ func (s *Service) currentSidecarsForMedia(root, relative string) []Sidecar {
 	return newDirectorySnapshot(entries).sidecars(root, relative)
 }
 
-func directoryHasOneVideo(directory string) bool {
-	entries, err := os.ReadDir(directory)
-	if err != nil {
-		return false
-	}
+func directoryHasOneVideo(entries []os.DirEntry) bool {
 	count := 0
 	for _, entry := range entries {
 		if entry.IsDir() || entry.Type()&os.ModeSymlink != 0 || !videoExtensions[strings.ToLower(filepath.Ext(entry.Name()))] || isSampleVideo(entry.Name()) {

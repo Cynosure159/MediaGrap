@@ -310,14 +310,8 @@ func (s *TVJobService) executeTarget(ctx context.Context, job jobs.Job, b tvJobS
 	if err != nil {
 		return fail("nfo_stage_failed")
 	}
-	defer func() { f.Close(); _ = parent.Remove(temporary) }()
-	if _, err = f.Write(content); err != nil {
-		return fail("nfo_stage_failed")
-	}
-	if err = f.Sync(); err != nil {
-		return fail("nfo_stage_failed")
-	}
-	if err = f.Close(); err != nil {
+	defer parent.Remove(temporary)
+	if err = files.StageFile(f, content, filepath.Base(t.TargetPath), parent.Lstat); err != nil {
 		return fail("nfo_stage_failed")
 	}
 	if err = s.validateTarget(ctx, b, t.snapshot, root); err != nil {

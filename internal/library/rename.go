@@ -6,8 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/mediagrap/mediagrap/internal/files"
-	"github.com/mediagrap/mediagrap/internal/renamepattern"
 	"io"
 	"os"
 	"path/filepath"
@@ -17,7 +15,9 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/mediagrap/mediagrap/internal/files"
 	"github.com/mediagrap/mediagrap/internal/jobs"
+	"github.com/mediagrap/mediagrap/internal/renamepattern"
 )
 
 type RenamePlan struct {
@@ -34,6 +34,7 @@ type RenamePlan struct {
 }
 
 type RenamePlanItem struct {
+	MediaItemID int64  `json:"mediaItemId,omitempty"`
 	Kind        string `json:"kind"`        // video, nfo, image, subtitle, directory
 	CurrentPath string `json:"currentPath"` // source-relative path
 	PlannedPath string `json:"plannedPath"` // source-relative planned path
@@ -221,14 +222,18 @@ func (s *Service) PreviewRenamePlan(ctx context.Context, mediaID int64, pattern 
 			hasConflicts = true
 		}
 
-		items = append(items, RenamePlanItem{
+		item := RenamePlanItem{
 			Kind:        file.Kind,
 			CurrentPath: file.RelativePath,
 			PlannedPath: plannedRelPath,
 			Operation:   op,
 			Conflict:    conflict,
 			Status:      "pending",
-		})
+		}
+		if file.Kind == "video" {
+			item.MediaItemID = mediaID
+		}
+		items = append(items, item)
 	}
 
 	itemsBytes, _ := json.Marshal(items)
@@ -384,6 +389,7 @@ func (s *Service) PreviewTVRenamePlan(ctx context.Context, showID int64, seasonN
 
 		items = append(items, RenamePlanItem{
 			Kind:        "video",
+			MediaItemID: ep.ID,
 			CurrentPath: sourceRelPath,
 			PlannedPath: plannedVideoPath,
 			Operation:   videoOp,
@@ -585,79 +591,47 @@ func (s *Service) ApplyRenamePlan(ctx context.Context, planID string, progressFn
 	}
 
 	rootPath := s.sourceRoot(ctx, sourceID)
-	failedCount := 0
+	currentPaths := make([]string, len(plan.Items))
+	for i, item := range plan.Items {
+		currentPaths[i] = item.CurrentPath
+	}
+	changedVideos := make(map[int64]movedVideo)
 
 	// Handle directory renames first
 	for i := range plan.Items {
-		if plan.Items[i].Operation == "rename_dir" {
-			dirItem := &plan.Items[i]
-			src := filepath.Join(rootPath, dirItem.CurrentPath)
-			dst := filepath.Join(rootPath, dirItem.PlannedPath)
-
-			if !resolvedParentWithinRoot(rootPath, dst) {
-				dirItem.Status = "failed"
-				failedCount++
+		dir := &plan.Items[i]
+		if dir.Operation != "rename_dir" || dir.Status == "failed" {
+			continue
+		}
+		moveErr := moveRenameItem(rootPath, currentPaths[i], dir.PlannedPath)
+		for j, path := range currentPaths {
+			if !strings.HasPrefix(path, currentPaths[i]+string(filepath.Separator)) {
 				continue
 			}
-			if _, statErr := os.Stat(dst); statErr == nil && src != dst {
-				dirItem.Status = "failed"
-				failedCount++
-				continue
+			if moveErr != nil {
+				plan.Items[j].Status = "failed"
+			} else {
+				currentPaths[j] = dir.PlannedPath + strings.TrimPrefix(path, currentPaths[i])
 			}
-			if err := moveFile(src, dst); err != nil {
-				dirItem.Status = "failed"
-				failedCount++
-				continue
-			}
-			dirItem.Status = "success"
-
-			// Adjust current paths for any files inside this renamed directory
-			for j := range plan.Items {
-				if plan.Items[j].Operation != "rename_dir" {
-					if strings.HasPrefix(plan.Items[j].CurrentPath, dirItem.CurrentPath+"/") || plan.Items[j].CurrentPath == dirItem.CurrentPath {
-						plan.Items[j].CurrentPath = strings.Replace(plan.Items[j].CurrentPath, dirItem.CurrentPath, dirItem.PlannedPath, 1)
-					}
-				}
-			}
+		}
+		dir.Status = "success"
+		if moveErr != nil || s.trackDirectoryVideos(ctx, sourceID, dir, changedVideos) != nil {
+			dir.Status = "failed"
 		}
 	}
 
 	processed := 0
 	for i := range plan.Items {
 		item := &plan.Items[i]
-		if item.Operation == "rename_dir" || item.Operation == "keep" {
-			if item.Operation == "keep" {
-				item.Status = "success"
-			}
+		if item.Operation == "rename_dir" || item.Status == "failed" {
 			continue
 		}
-		if item.Status == "failed" {
+		if item.Operation == "keep" {
+			item.Status = "success"
 			continue
 		}
-
-		src := filepath.Join(rootPath, item.CurrentPath)
-		dst := filepath.Join(rootPath, item.PlannedPath)
-
-		if !resolvedParentWithinRoot(rootPath, dst) {
+		if err := moveRenameItem(rootPath, currentPaths[i], item.PlannedPath); err != nil {
 			item.Status = "failed"
-			failedCount++
-			continue
-		}
-
-		if _, statErr := os.Stat(src); statErr != nil {
-			item.Status = "failed"
-			failedCount++
-			continue
-		}
-		if _, statErr := os.Stat(dst); statErr == nil && src != dst {
-			item.Status = "failed"
-			failedCount++
-			continue
-		}
-
-		if err := moveFile(src, dst); err != nil {
-			item.Status = "failed"
-			failedCount++
 			continue
 		}
 
@@ -668,12 +642,13 @@ func (s *Service) ApplyRenamePlan(ctx context.Context, planID string, progressFn
 		}
 
 		if item.Kind == "video" {
-			var mediaItemID int64
-			err := s.db.QueryRowContext(ctx, `SELECT id FROM media_items WHERE source_id=? AND relative_path=?`, sourceID, item.CurrentPath).Scan(&mediaItemID)
-			if err == nil {
-				_, _ = s.db.ExecContext(ctx, `UPDATE media_items SET relative_path=?,scan_fingerprint='' WHERE id=?`, item.PlannedPath, mediaItemID)
-				s.recordSidecars(ctx, mediaItemID, rootPath, item.PlannedPath)
+			if item.MediaItemID == 0 {
+				if err := s.db.QueryRowContext(ctx, `SELECT id FROM media_items WHERE source_id=? AND relative_path=?`, sourceID, item.CurrentPath).Scan(&item.MediaItemID); err != nil {
+					item.Status = "failed"
+					continue
+				}
 			}
+			changedVideos[item.MediaItemID] = movedVideo{item.CurrentPath, item.PlannedPath, item}
 		}
 
 		var targetMediaID any = nil
@@ -686,17 +661,74 @@ func (s *Service) ApplyRenamePlan(ctx context.Context, planID string, progressFn
 			"file_rename", targetMediaID, item.PlannedPath, detail, "success", "none")
 	}
 
+	for id, video := range changedVideos {
+		var updatedID int64
+		err := s.db.QueryRowContext(ctx, `UPDATE media_items SET relative_path=?,scan_fingerprint='' WHERE id=? AND source_id=? AND relative_path=? RETURNING id`, video.path, id, sourceID, video.original).Scan(&updatedID)
+		if err != nil || s.recordSidecars(ctx, updatedID, rootPath, video.path) != nil {
+			video.item.Status = "failed"
+		}
+	}
+	failedCount := 0
+	for _, item := range plan.Items {
+		if item.Status == "failed" {
+			failedCount++
+		}
+	}
 	newState := "applied"
 	if failedCount > 0 {
 		newState = "partial"
 	}
 
 	itemsBytes, _ := json.Marshal(plan.Items)
-	_, _ = s.db.ExecContext(ctx,
+	_, err = s.db.ExecContext(ctx,
 		`UPDATE rename_plans SET state=?, items_json=?, applied_at=datetime('now') WHERE id=?`,
 		newState, string(itemsBytes), planID)
 
+	if err != nil {
+		return err
+	}
+	if failedCount > 0 {
+		return fmt.Errorf("rename plan partially applied: %d failed items", failedCount)
+	}
 	return nil
+}
+
+func moveRenameItem(root, current, planned string) error {
+	src, dst := filepath.Join(root, current), filepath.Join(root, planned)
+	if !resolvedParentWithinRoot(root, src) || !resolvedParentWithinRoot(root, dst) {
+		return files.ErrOutsideMediaRoot
+	}
+	if src == dst {
+		_, err := os.Stat(src)
+		return err
+	}
+	if _, err := os.Lstat(dst); !errors.Is(err, os.ErrNotExist) {
+		return files.ErrTargetConflict
+	}
+	return moveFile(src, dst)
+}
+
+type movedVideo struct {
+	original, path string
+	item           *RenamePlanItem
+}
+
+func (s *Service) trackDirectoryVideos(ctx context.Context, sourceID int64, item *RenamePlanItem, changed map[int64]movedVideo) error {
+	prefix := item.CurrentPath + string(filepath.Separator)
+	rows, err := s.db.QueryContext(ctx, `SELECT id,relative_path FROM media_items WHERE source_id=? AND substr(relative_path,1,length(?))=?`, sourceID, prefix, prefix)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id int64
+		var path string
+		if err := rows.Scan(&id, &path); err != nil {
+			return err
+		}
+		changed[id] = movedVideo{path, item.PlannedPath + strings.TrimPrefix(path, item.CurrentPath), item}
+	}
+	return rows.Err()
 }
 
 func (s *Service) registerRenameJobHandler() {

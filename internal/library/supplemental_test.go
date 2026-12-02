@@ -82,7 +82,8 @@ func TestRescanExcludesSupplementalVideosWithoutDeletingFiles(t *testing.T) {
 					t.Fatalf("file changed %s", relative)
 				}
 			}
-			if !directoryHasOneVideo(filepath.Join(root, "Movie [x%_]")) {
+			entries, err := os.ReadDir(filepath.Join(root, "Movie [x%_]"))
+			if err != nil || !directoryHasOneVideo(entries) {
 				t.Fatal("sample still counted as a main video")
 			}
 			sidecars := service.currentSidecarsForMedia(root, main)

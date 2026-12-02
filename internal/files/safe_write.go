@@ -45,21 +45,40 @@ func AtomicWriteFile(targetPath string, content []byte) error {
 	tempName := temp.Name()
 	defer os.Remove(tempName)
 
-	if _, err := temp.Write(content); err != nil {
-		_ = temp.Close()
-		return fmt.Errorf("write temporary file: %w", err)
-	}
-	if err := temp.Sync(); err != nil {
-		_ = temp.Close()
-		return fmt.Errorf("sync temporary file: %w", err)
-	}
-	if err := temp.Close(); err != nil {
-		return fmt.Errorf("close temporary file: %w", err)
+	if err := StageFile(temp, content, targetPath, os.Lstat); err != nil {
+		return fmt.Errorf("stage temporary file: %w", err)
 	}
 	if err := os.Rename(tempName, targetPath); err != nil {
 		return fmt.Errorf("atomic rename to target: %w", err)
 	}
 	return nil
+}
+
+// StageFile writes, sets permissions, syncs and closes an open temporary file.
+func StageFile(temp *os.File, content []byte, target string, lstat func(string) (os.FileInfo, error)) (err error) {
+	defer func() {
+		if closeErr := temp.Close(); err == nil {
+			err = closeErr
+		}
+	}()
+	mode := os.FileMode(0o644)
+	info, err := lstat(target)
+	switch {
+	case errors.Is(err, os.ErrNotExist):
+	case err != nil:
+		return err
+	case !info.Mode().IsRegular():
+		return ErrTargetConflict
+	default:
+		mode = info.Mode().Perm()
+	}
+	if _, err := temp.Write(content); err != nil {
+		return err
+	}
+	if err := temp.Chmod(mode); err != nil {
+		return err
+	}
+	return temp.Sync()
 }
 
 // WriteTempFromReader copies from a reader to a temporary file in dir with a max byte limit.

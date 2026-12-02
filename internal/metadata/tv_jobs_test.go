@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -165,6 +166,10 @@ func TestTVSeasonJobPublicationAndDurableRunner(t *testing.T) {
 		t.Fatalf("result: %+v", r)
 	}
 	for _, target := range r.Targets {
+		info, err := os.Stat(filepath.Join(f.root, target.TargetPath))
+		if err != nil || info.Mode().Perm() != 0o644 {
+			t.Fatalf("new NFO mode: %v %v", info, err)
+		}
 		data, err := os.ReadFile(filepath.Join(f.root, target.TargetPath))
 		if err != nil {
 			t.Fatal(err)
@@ -615,6 +620,22 @@ func TestTVSeasonJobListBoundedAndScoped(t *testing.T) {
 	if len(items) != 20 || items[0].Job.ID != last || items[19].Job.ID != last-19 {
 		t.Fatalf("list: %+v", items)
 	}
+	f.exec(t, `UPDATE tv_season_job_targets SET status='failed' WHERE job_id=? AND target_id=1`, last)
+	f.exec(t, `UPDATE tv_season_job_targets SET status='needs_review' WHERE job_id=? AND target_id=2`, last)
+	want := f.result(t, last).TVJobSummary
+	if !want.RetryEligible || !want.NeedsReview {
+		t.Fatalf("fixture summary: %+v", want)
+	}
+	f.exec(t, `UPDATE tv_season_job_targets SET snapshot_json='' WHERE job_id=?`, last)
+	items, err = f.s.List(t.Context(), 1, 1)
+	if err != nil || len(items) == 0 || !reflect.DeepEqual(items[0], want) {
+		t.Fatalf("summary mismatch: %+v, want %+v (%v)", items, want, err)
+	}
+	f.enqueue(t)
+	items, err = f.s.List(t.Context(), 1, 1)
+	if err != nil || len(items) < 2 || items[1].RetryEligible {
+		t.Fatalf("concurrent job should block retry: %+v (%v)", items, err)
+	}
 	for _, scope := range [][2]int{{1, 2}, {2, 1}} {
 		items, err = f.s.List(t.Context(), int64(scope[0]), scope[1])
 		if err != nil || len(items) != 0 {
@@ -723,7 +744,7 @@ func TestTVSeasonJobExistingNFOReplacementAndContentConflict(t *testing.T) {
 		t.Run(fmt.Sprint(changed), func(t *testing.T) {
 			f := newTVJobFixture(t, 1)
 			path := filepath.Join(f.root, "Show/Season 01/Show.S01E01.nfo")
-			if err := os.WriteFile(path, []byte("<old/>"), 0600); err != nil {
+			if err := os.WriteFile(path, []byte("<old/>"), 0640); err != nil {
 				t.Fatal(err)
 			}
 			before, err := os.Stat(path)
@@ -753,7 +774,7 @@ func TestTVSeasonJobExistingNFOReplacementAndContentConflict(t *testing.T) {
 					t.Fatal(err)
 				}
 				after, e := os.Stat(path)
-				if e != nil || os.SameFile(before, after) {
+				if e != nil || os.SameFile(before, after) || after.Mode().Perm() != before.Mode().Perm() {
 					t.Fatalf("not atomically replaced: %v", e)
 				}
 				data, e := os.ReadFile(path)

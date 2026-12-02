@@ -43,6 +43,17 @@ func TestAtomicWriteFile(t *testing.T) {
 	if err := AtomicWriteFile(targetPath, content); err != nil {
 		t.Fatalf("AtomicWriteFile failed: %v", err)
 	}
+	assertMode := func(want os.FileMode) {
+		t.Helper()
+		info, err := os.Stat(targetPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := info.Mode().Perm(); got != want {
+			t.Fatalf("NFO mode %o, want %o", got, want)
+		}
+	}
+	assertMode(0o644)
 
 	read, err := os.ReadFile(targetPath)
 	if err != nil || !bytes.Equal(read, content) {
@@ -54,6 +65,14 @@ func TestAtomicWriteFile(t *testing.T) {
 	if err := AtomicWriteFile(targetPath, newContent); err != nil {
 		t.Fatalf("AtomicWriteFile overwrite failed: %v", err)
 	}
+	assertMode(0o644)
+	if err := os.Chmod(targetPath, 0o640); err != nil {
+		t.Fatal(err)
+	}
+	if err := AtomicWriteFile(targetPath, newContent); err != nil {
+		t.Fatal(err)
+	}
+	assertMode(0o640)
 
 	read, err = os.ReadFile(targetPath)
 	if err != nil || !bytes.Equal(read, newContent) {

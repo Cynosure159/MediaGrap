@@ -332,7 +332,7 @@ func (s *TVJobService) Result(ctx context.Context, id int64) (TVJobResult, error
 		r.Counts[t.Status]++
 	}
 	r.NeedsReview = r.Counts["needs_review"] > 0
-	r.RetryEligible = !active && !b.invalidated && tvRetryState(job.State) && job.RetryCount < job.MaxRetries && eligibleFailures > 0
+	r.RetryEligible = tvRetryEligible(job, active || b.invalidated, eligibleFailures)
 	if r.RetryEligible {
 		var competing int
 		if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM tv_season_jobs b JOIN jobs j ON j.id=b.job_id WHERE b.show_id=? AND b.season_number=? AND b.job_id!=? AND (b.execution_active=1 OR j.state IN ('queued','running'))`, b.ShowID, b.Season, id).Scan(&competing); err != nil {
@@ -345,34 +345,44 @@ func (s *TVJobService) Result(ctx context.Context, id int64) (TVJobResult, error
 func tvRetryState(state string) bool {
 	return state == jobs.StateFailed || state == jobs.StateCancelled || state == jobs.StateInterrupted
 }
+func tvRetryEligible(job jobs.Job, blocked bool, eligibleFailures int) bool {
+	return !blocked && eligibleFailures > 0 && tvRetryState(job.State) && job.RetryCount < job.MaxRetries
+}
 func (s *TVJobService) List(ctx context.Context, showID int64, season int) ([]TVJobSummary, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT job_id FROM tv_season_jobs WHERE show_id=? AND season_number=? ORDER BY job_id DESC LIMIT 20`, showID, season)
+	rows, err := s.db.QueryContext(ctx, `WITH history AS (
+		SELECT * FROM tv_season_jobs WHERE show_id=?1 AND season_number=?2 ORDER BY job_id DESC LIMIT 20
+	)
+	SELECT j.id,j.kind,j.source_id,j.state,j.progress_current,j.progress_total,j.message,j.error_message,j.payload,
+		j.retry_count,j.max_retries,j.created_at,COALESCE(j.started_at,''),COALESCE(j.completed_at,''),j.updated_at,
+		json_extract(h.snapshot_json,'$.Provider'),json_extract(h.snapshot_json,'$.ProviderID'),
+		h.identity_invalidated OR EXISTS (SELECT 1 FROM tv_season_jobs b JOIN jobs active ON active.id=b.job_id
+			WHERE b.show_id=?1 AND b.season_number=?2 AND (b.execution_active=1 OR active.state IN ('queued','running'))),
+		COUNT(*) FILTER (WHERE t.status='pending'), COUNT(*) FILTER (WHERE t.status='running'),
+		COUNT(*) FILTER (WHERE t.status='succeeded'), COUNT(*) FILTER (WHERE t.status='failed'),
+		COUNT(*) FILTER (WHERE t.status='needs_review'), COUNT(*) FILTER (WHERE t.status='failed' AND t.identity_invalidated=0)
+	FROM history h JOIN jobs j ON j.id=h.job_id LEFT JOIN tv_season_job_targets t ON t.job_id=h.job_id
+	GROUP BY h.job_id ORDER BY h.job_id DESC`, showID, season)
 	if err != nil {
 		return nil, err
 	}
-	ids := []int64{}
-	for rows.Next() {
-		var id int64
-		if err = rows.Scan(&id); err != nil {
-			rows.Close()
-			return nil, err
-		}
-		ids = append(ids, id)
-	}
-	err = rows.Err()
-	rows.Close()
-	if err != nil {
-		return nil, err
-	}
+	defer rows.Close()
 	items := []TVJobSummary{}
-	for _, id := range ids {
-		r, err := s.Result(ctx, id)
-		if err != nil {
+	for rows.Next() {
+		summary := TVJobSummary{ShowID: showID, SeasonNumber: season}
+		job := &summary.Job
+		var blocked bool
+		var pending, running, succeeded, failed, review, eligible int
+		if err := rows.Scan(&job.ID, &job.Kind, &job.SourceID, &job.State, &job.ProgressCurrent, &job.ProgressTotal, &job.Message, &job.ErrorMessage, &job.Payload,
+			&job.RetryCount, &job.MaxRetries, &job.CreatedAt, &job.StartedAt, &job.CompletedAt, &job.UpdatedAt,
+			&summary.Provider, &summary.ProviderID, &blocked, &pending, &running, &succeeded, &failed, &review, &eligible); err != nil {
 			return nil, err
 		}
-		items = append(items, r.TVJobSummary)
+		summary.Counts = map[string]int{"pending": pending, "running": running, "succeeded": succeeded, "failed": failed, "needs_review": review}
+		summary.NeedsReview = review > 0
+		summary.RetryEligible = tvRetryEligible(*job, blocked, eligible)
+		items = append(items, summary)
 	}
-	return items, nil
+	return items, rows.Err()
 }
 func (s *TVJobService) RetryFailed(ctx context.Context, id int64) (TVJobResult, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
