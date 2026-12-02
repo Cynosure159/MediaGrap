@@ -2,6 +2,8 @@ import contextlib
 import importlib.util
 import io
 import json
+import shlex
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -16,6 +18,16 @@ spec.loader.exec_module(release)
 
 
 class DockerSourceTests(unittest.TestCase):
+    def test_musl_gate_accepts_package_revisions_of_reviewed_source(self):
+        dockerfile = (Path(__file__).resolve().parents[1] / "Dockerfile").read_text()
+        prefix = "RUN apk list --installed musl | "
+        gate = next(line for line in dockerfile.splitlines() if line.startswith(prefix))
+        command = shlex.split(gate.removeprefix(prefix).removesuffix(" \\"))
+        for version, expected in [("1.2.5-r12", 0), ("1.2.5-r13", 0), ("1.2.6-r0", 1), ("1x2x5-r12", 1)]:
+            with self.subTest(version=version):
+                result = subprocess.run(command, input=f"musl-{version} x86_64\n", text=True)
+                self.assertEqual(result.returncode, expected)
+
     def test_ca_source_uses_official_distfiles_and_unchanged_checksum(self):
         dockerfile = (Path(__file__).resolve().parents[1] / "Dockerfile").read_text()
         archive = "ca-certificates-20260611.tar.bz2"
