@@ -91,18 +91,19 @@ const previewLoading = ref(false)
 const isApplying = ref(false)
 const actionMessage = ref<string | null>(null)
 const actionError = ref<string | null>(null)
+let previewGeneration = 0
 
 const hasConflicts = computed(() => renamePlan.value?.hasConflicts ?? false)
 
-// Reset preview when switching scope selection in the catalog
-watch(() => props.selection, () => {
-  renamePlan.value = null
-  actionError.value = null
-  actionMessage.value = null
+// Reset preview and invalidate in-flight dry-run requests when switching show or scope selection
+watch(() => [props.showId, props.selection], () => {
+  clearPreview()
   isPreviewCollapsed.value = false
 })
 
 function clearPreview() {
+  previewGeneration += 1
+  previewLoading.value = false
   renamePlan.value = null
   actionError.value = null
   actionMessage.value = null
@@ -110,33 +111,43 @@ function clearPreview() {
 
 async function runDryRun() {
   if (!props.showId) return
+  const generation = ++previewGeneration
   previewLoading.value = true
   actionError.value = null
   actionMessage.value = null
   isPreviewCollapsed.value = false
   try {
-    renamePlan.value = await api.previewTVRename(
+    const plan = await api.previewTVRename(
       props.csrfToken,
       props.showId,
       patternInput.value,
       currentScopeInfo.value.scope,
     )
+    if (generation !== previewGeneration) return
+    renamePlan.value = plan
   } catch (err: any) {
+    if (generation !== previewGeneration) return
     actionError.value = err.message || 'Failed to generate rename plan'
   } finally {
-    previewLoading.value = false
+    if (generation === previewGeneration) {
+      previewLoading.value = false
+    }
   }
 }
 
 async function executeRename() {
-  if (!renamePlan.value?.id || hasConflicts.value || isApplying.value) return
+  const planId = renamePlan.value?.id
+  if (!planId || hasConflicts.value || isApplying.value) return
+  const generation = previewGeneration
   isApplying.value = true
   actionError.value = null
   actionMessage.value = null
   try {
-    await api.applyRenamePlan(props.csrfToken, renamePlan.value.id)
+    await api.applyRenamePlan(props.csrfToken, planId)
+    if (generation !== previewGeneration) return
     actionMessage.value = props.labels.renameQueued || 'Rename job queued. Track progress in the Jobs panel.'
   } catch (err: any) {
+    if (generation !== previewGeneration) return
     actionError.value = err.message || 'Failed to execute rename plan'
   } finally {
     isApplying.value = false
