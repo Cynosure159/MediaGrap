@@ -57,3 +57,11 @@ Maintain the existing application design tokens, responsive behavior, and reusab
 3. Usable desktop and mobile workflows.
 4. Provider extensibility and operational observability.
 5. Feature breadth.
+
+## Local Orca Orchestration Routing
+
+When delegating tasks through local Orca workers (`orca orchestration worker-start --environment local ...`):
+
+- **Solution analysis, backend development (Go), and code review**: `codex` with `codex/gpt-6.2-astra` (`--effort high`).
+- **Frontend development (`web/`) and documentation (`docs/`, `README*.md`)**: `antigravity` with `gemini-4-neon` (`--effort medium`).
+- **Post-change review**: After code modifications, run a review with `codex` (`codex/gpt-6.2-astra`, `--effort high`) using `/code-simplification` to verify clarity and simplicity without changing intended behavior.
