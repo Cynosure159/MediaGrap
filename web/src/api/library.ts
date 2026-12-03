@@ -423,6 +423,27 @@ export const saveSettings = (csrf: string, update: Partial<SettingsUpdate>) =>
     body: JSON.stringify(update),
   });
 
+export type RenamePatternPreviewResult =
+  | { ok: true; path: string; folder: string; filename: string }
+  | { ok: false; error: string };
+
+export const previewRenamePattern = (
+  csrf: string,
+  payload: {
+    kind: "movie" | "tv";
+    pattern: string;
+    values?: Record<string, string>;
+  },
+) =>
+  request<RenamePatternPreviewResult>("/api/v1/settings/rename-preview", {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      "X-CSRF-Token": csrf,
+    },
+    body: JSON.stringify(payload),
+  });
+
 export const testConnection = (
   csrf: string,
   target: ConnectionTest["target"],

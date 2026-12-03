@@ -3,6 +3,8 @@ package library
 import (
 	"strings"
 	"testing"
+
+	"github.com/mediagrap/mediagrap/internal/renamepattern"
 )
 
 func TestRename_SanitizeFilename(t *testing.T) {
@@ -20,7 +22,7 @@ func TestRename_SanitizeFilename(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := sanitizeFilename(tt.input)
+			got := renamepattern.SanitizeFilename(tt.input)
 			if got != tt.expected {
 				t.Errorf("sanitizeFilename(%q) = %q; want %q", tt.input, got, tt.expected)
 			}

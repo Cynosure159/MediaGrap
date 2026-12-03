@@ -2,7 +2,10 @@ package httpapi
 
 import (
 	"context"
+	"encoding/json"
+	"io"
 	"net/http"
+	"path"
 	"time"
 
 	"github.com/mediagrap/mediagrap/internal/metadata"
@@ -111,4 +114,30 @@ func nullableStatus(status int) any {
 		return nil
 	}
 	return status
+}
+
+func (s *server) previewRenamePattern(w http.ResponseWriter, r *http.Request) {
+	if _, ok := s.requireSession(w, r, true); !ok {
+		return
+	}
+	var body struct {
+		Kind    string            `json:"kind"`
+		Pattern string            `json:"pattern"`
+		Values  map[string]string `json:"values"`
+	}
+	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 32<<10))
+	if err != nil || json.Unmarshal(raw, &body) != nil {
+		writeError(w, http.StatusBadRequest, "invalid_json", "Request body must be valid JSON")
+		return
+	}
+	if body.Kind != "movie" && body.Kind != "tv" {
+		writeError(w, http.StatusBadRequest, "invalid_kind", "Rename preview kind must be movie or tv")
+		return
+	}
+	folder, filename, err := settings.PreviewRenamePattern(body.Pattern, body.Kind == "tv", body.Values)
+	if err != nil {
+		writeJSON(w, http.StatusOK, map[string]any{"ok": false, "error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "folder": folder, "filename": filename, "path": path.Join(folder, filename)})
 }

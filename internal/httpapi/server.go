@@ -105,6 +105,7 @@ func NewServer(
 	// Settings
 	mux.HandleFunc("GET /api/v1/settings", application.getSettings)
 	mux.HandleFunc("PUT /api/v1/settings", application.updateSettings)
+	mux.HandleFunc("POST /api/v1/settings/rename-preview", application.previewRenamePattern)
 	mux.HandleFunc("POST /api/v1/settings/connection-tests", application.testConnection)
 
 	// Sources
