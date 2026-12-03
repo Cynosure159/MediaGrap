@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import type { TVEpisode, TVSelection, TVShow, TVShowDetail } from '@/api/library'
+import { findMissingAiredEpisodes, formatSeasonEpisodeCode } from '@/composables/tvMissingEpisodes'
 
 const props = defineProps<{
   show: TVShow
@@ -22,11 +23,16 @@ const seasons = computed(() => {
     episodes.push(episode)
     grouped.set(episode.seasonNumber, episodes)
   }
-  return [...grouped.entries()]
+  const metadata = props.detail?.metadata?.episodes ?? []
+  return Array.from(grouped, ([seasonNumber, episodes]) => ({
+    seasonNumber,
+    episodes,
+    missingEpisodes: findMissingAiredEpisodes(seasonNumber, episodes, metadata),
+  }))
 })
 
 function episodeCode(episode: TVEpisode) {
-  return `S${String(episode.seasonNumber).padStart(2, '0')}E${String(episode.episodeStart).padStart(2, '0')}`
+  return formatSeasonEpisodeCode(episode.seasonNumber, episode.episodeStart)
 }
 
 function episodeTitle(episode: TVEpisode) {
@@ -100,7 +106,7 @@ function isEpisodeActive(seasonNumber: number, episodeId: number): boolean {
           {{ show.relativePath }}
         </div>
         <div class="row-meta">
-          <span class="year-txt font-code">{{ show.yearHint ?? '—' }}</span>
+          <span class="year-txt font-code">{{ show.year ?? show.yearHint ?? '—' }}</span>
           <div class="spec-pills-wrap">
             <span class="spec-badge font-code">{{ show.seasonCount }} {{ labels.seasons || '季' }}</span>
             <span class="spec-badge font-code">{{ show.episodeCount }} {{ labels.episodes || '集' }}</span>
@@ -120,7 +126,7 @@ function isEpisodeActive(seasonNumber: number, episodeId: number): boolean {
       <!-- Seasons & Episodes List -->
       <template v-else>
         <div
-          v-for="[seasonNumber, episodes] in seasons"
+          v-for="{ seasonNumber, episodes, missingEpisodes } in seasons"
           :key="seasonNumber"
           class="season-group"
         >
@@ -133,7 +139,16 @@ function isEpisodeActive(seasonNumber: number, episodeId: number): boolean {
             <span class="season-name font-code">
               {{ labels.season || '第' }} {{ seasonNumber }} {{ labels.seasons || '季' }}
             </span>
-            <span class="season-ep-count font-code">{{ episodes.length }} {{ labels.episodes || '集' }}</span>
+            <span class="season-counts">
+              <span
+                v-if="missingEpisodes.length"
+                class="season-missing-badge font-code"
+                :title="missingEpisodes.map(m => `${m.code} (${m.airDate})`).join(', ')"
+              >
+                {{ labels.missingEpisodes || 'Missing' }} {{ missingEpisodes.length }}
+              </span>
+              <span class="season-ep-count font-code">{{ episodes.length }} {{ labels.episodes || '集' }}</span>
+            </span>
           </div>
 
           <!-- Episode Rows -->
@@ -159,6 +174,18 @@ function isEpisodeActive(seasonNumber: number, episodeId: number): boolean {
                 :class="episode.sidecars.some(s => s.kind === 'nfo') ? 'dot-ok' : 'dot-off'"
                 :title="episode.sidecars.some(s => s.kind === 'nfo') ? (labels.nfoReady || 'NFO Complete') : (labels.nfoMissing || 'NFO Missing')"
               ></span>
+            </div>
+
+            <!-- Read-only Missing Aired Episodes -->
+            <div
+              v-for="missing in missingEpisodes"
+              :key="`missing-${missing.seasonNumber}-${missing.episodeNumber}`"
+              class="episode-row episode-row--missing"
+              :title="`${missing.code} · ${missing.title} (${missing.airDate})`"
+            >
+              <span class="episode-code episode-code--missing font-code">{{ missing.code }}</span>
+              <span class="episode-title">{{ missing.title }}</span>
+              <span class="missing-pill font-code">{{ labels.episodeMissing || 'Missing' }}</span>
             </div>
           </div>
         </div>
@@ -390,6 +417,42 @@ function isEpisodeActive(seasonNumber: number, episodeId: number): boolean {
 .season-ep-count {
   font-size: 10px;
   color: var(--outline, #908fa0);
+}
+
+.season-counts {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.season-missing-badge {
+  font-size: 10px;
+  font-weight: 600;
+  color: var(--tertiary, #ffb95f);
+  background: rgba(255, 185, 95, 0.12);
+  padding: 1px 5px;
+  border-radius: 3px;
+}
+
+.episode-row--missing {
+  cursor: default;
+  opacity: 0.72;
+  border-left: 2px dashed rgba(255, 185, 95, 0.35);
+}
+
+.episode-row--missing:hover {
+  background: transparent;
+}
+
+.episode-code--missing {
+  color: var(--tertiary, #ffb95f);
+}
+
+.missing-pill {
+  font-size: 9px;
+  font-weight: 600;
+  color: var(--tertiary, #ffb95f);
+  flex-shrink: 0;
 }
 
 .episodes-list {

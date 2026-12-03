@@ -134,6 +134,7 @@ export interface TVShow {
   relativePath: string;
   titleHint: string;
   title?: string;
+  year?: number | null;
   yearHint: number | null;
   episodeCount: number;
   seasonCount: number;

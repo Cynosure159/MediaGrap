@@ -83,4 +83,68 @@ describe("TVShowCatalog", () => {
     await new Promise((r) => setTimeout(r, 10));
     wrapper.unmount();
   });
+
+  it("displays scraped metadata year over yearHint in TV rows", async () => {
+    const show = {
+      id: 1,
+      sourceId: 1,
+      relativePath: "Breaking Bad",
+      titleHint: "Breaking Bad",
+      yearHint: null,
+      year: null as number | null,
+      seasonCount: 5,
+      episodeCount: 62,
+    };
+    const wrapper = mount(TVShowCatalog, {
+      props: {
+        items: [show],
+        selected: null,
+        activeJob: undefined,
+        labels: {},
+      },
+    });
+    expect(wrapper.get(".year-txt").text()).toBe("—");
+    await wrapper.setProps({ items: [{ ...show, year: 2008 }] });
+    expect(wrapper.get(".year-txt").text()).toBe("2008");
+    wrapper.unmount();
+  });
+
+  it("keeps scroll position when items refresh after the active show was already scrolled", async () => {
+    const shows = Array.from({ length: 20 }, (_, i) => ({
+      id: i + 1,
+      sourceId: 1,
+      relativePath: `Show ${i + 1}`,
+      titleHint: `Show ${i + 1}`,
+      yearHint: 2024,
+      seasonCount: 1,
+      episodeCount: 1,
+    }));
+    const wrapper = mount(TVShowCatalog, {
+      props: {
+        items: shows,
+        selected: { kind: "show", showId: 1 },
+        activeJob: undefined,
+        labels: {},
+      },
+    });
+    const list = wrapper.get(".catalog-list");
+    Object.defineProperty(list.element, "clientHeight", {
+      value: 400,
+      configurable: true,
+    });
+    let scrolledTop = 0;
+    Object.defineProperty(list.element, "scrollTop", {
+      get: () => scrolledTop,
+      set: (val: number) => { scrolledTop = val; },
+      configurable: true,
+    });
+
+    await new Promise((r) => setTimeout(r, 10));
+    scrolledTop = 900;
+
+    await wrapper.setProps({ items: [...shows], selected: { kind: "show", showId: 1 } });
+    await new Promise((r) => setTimeout(r, 10));
+    expect(scrolledTop).toBe(900);
+    wrapper.unmount();
+  });
 });

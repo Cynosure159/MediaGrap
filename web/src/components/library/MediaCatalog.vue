@@ -40,6 +40,11 @@ function hasSidecar(item: MediaItem, kind: string): boolean {
   return item.sidecars.some(s => s.kind === kind || s.relativePath.toLowerCase().includes(kind))
 }
 
+function getDirectoryPath(relativePath: string): string {
+  const slashIndex = relativePath.lastIndexOf('/')
+  return slashIndex > 0 ? relativePath.slice(0, slashIndex) : relativePath
+}
+
 function getResolution(item: MediaItem): string {
   const path = item.relativePath.toLowerCase()
   if (path.includes('2160p') || path.includes('4k') || path.includes('uhd')) return '4K'
@@ -82,15 +87,19 @@ function resetScroll() {
   scrollTop.value = 0
 }
 
+let lastScrolledId: number | null = null
+
 watch([filterMode, sortMode], () => {
+  lastScrolledId = null
   resetScroll()
   submitSearch()
 })
 
 watch(() => props.items, async (items) => {
   if (!items.length) {
+    lastScrolledId = null
     resetScroll()
-  } else if (props.selectedId !== null) {
+  } else if (props.selectedId !== null && props.selectedId !== lastScrolledId) {
     scrollToActiveItem()
   }
   await nextTick()
@@ -101,6 +110,7 @@ function scrollToActiveItem() {
   if (props.selectedId === null || !listElement.value) return
   const index = props.items.findIndex(item => item.id === props.selectedId)
   if (index === -1) return
+  lastScrolledId = props.selectedId
   const el = listElement.value
   const targetTop = index * stride
   // If the target item is outside the visible viewport, scroll it into view
@@ -112,9 +122,11 @@ function scrollToActiveItem() {
 }
 
 watch(() => props.selectedId, (id) => {
-  if (id !== null) {
-    nextTick(() => scrollToActiveItem())
+  if (id === null) {
+    lastScrolledId = null
+    return
   }
+  nextTick(() => scrollToActiveItem())
 })
 
 watch(() => props.loading, async () => {
@@ -123,6 +135,9 @@ watch(() => props.loading, async () => {
 })
 
 onMounted(() => {
+  if (props.selectedId !== null) {
+    scrollToActiveItem()
+  }
   if (typeof ResizeObserver !== 'undefined') {
     resizeObserver = new ResizeObserver(() => {
       viewportHeight.value = listElement.value?.clientHeight || 600
@@ -301,8 +316,8 @@ function setSort(s: typeof movieSorts[number]) {
           <div class="title-primary" :title="item.title || item.titleHint">
             {{ item.title || item.titleHint }}
           </div>
-          <div v-if="!item.title" class="title-sub" :title="item.relativePath">
-            {{ item.relativePath.split('/').pop() }}
+          <div class="title-sub" :title="item.relativePath">
+            {{ getDirectoryPath(item.relativePath) }}
           </div>
           <div class="row-meta">
             <span class="year-txt font-code">{{ item.year ?? item.yearHint ?? '—' }}</span>
@@ -549,7 +564,7 @@ function setSort(s: typeof movieSorts[number]) {
   display: flex;
   align-items: center;
   gap: 10px;
-  padding: 6px;
+  padding: 4px 6px;
   box-sizing: border-box;
   height: 56px;
   margin-bottom: 4px;
@@ -625,7 +640,7 @@ function setSort(s: typeof movieSorts[number]) {
   min-width: 0;
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 1px;
 }
 
 .title-primary {
@@ -649,13 +664,14 @@ function setSort(s: typeof movieSorts[number]) {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  line-height: 1.2;
 }
 
 .row-meta {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  margin-top: 2px;
+  margin-top: 1px;
 }
 
 .year-txt {

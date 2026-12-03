@@ -29,7 +29,7 @@ In **Settings → Library Sources**, expand **Missing files and source relocatio
 
 - **Saved metadata wins**: Once a movie or show has saved metadata in SQLite, local NFO edits won't overwrite it during scans. Unsaved items can import existing same-basename `.nfo` (or `movie.nfo` / `tvshow.nfo`). Malformed/unreadable NFOs show an `invalid_nfo` warning and are never silently overwritten.
 - **Local artwork**: JPEG, PNG, and WebP sidecars are discovered automatically (`poster`/`folder`/`cover`, `fanart`/`backdrop`/`landscape`, plus same-basename files).
-- **Browsing**: Movie catalogs load 50 items per page with virtualized scrolling, server-side search/filter (`all`, `unscraped`, `4k`, `1080p`), and sorting (title, year, size, date added). Show catalogs also support sorting by latest episode air date.
+- **Browsing**: Movie catalogs load 50 items per page with virtualized scrolling, server-side search/filter (`all`, `unscraped`, `4k`, `1080p`), and sorting (title, year, size, date added). Movie rows display their relative directory, or the filename for a movie at the source root. Show catalogs display and sort by the saved year, falling back to the folder year hint, and also support sorting by latest episode air date. Within an indexed season, a read-only indicator lists episodes with a saved air date through today and no corresponding local file. Multi-episode files cover their full episode range.
 
 ## Inspect, match, and write
 
@@ -90,7 +90,7 @@ Cancellation uses `POST /api/v1/jobs/{id}/cancel`. Browser session + CSRF are re
 | TV | `${showTitle}`, `${seasonNumber}`, `${seasonNumberPad}`, `${episodeNumber}`, `${episodeNumberPad}`, `${episodeTitle}`, `${year}`, `${resolution}`, `${videoCodec}`, `${audioCodec}` |
 
 - **Preview & apply**: Every rename requires an explicit dry-run preview first. Conflicting destinations block execution. Applying runs a persisted `rename_execute` job; directory and video renames preserve database media identity and sidecars, and partial/failed renames report job failure clearly so you can inspect the plan results and Audit log.
-- Default templates are saved in **Settings → Rename Patterns** (`/settings?section=renaming`).
+- Default templates are saved in **Settings → Rename Patterns** (`/settings?section=renaming`). The live sample calls `POST /api/v1/settings/rename-preview` with the session CSRF token, template, media kind, and sample values. The server returns a rendered folder and filename stem or a template error. The form adds the example video extension.
 
 ## Jobs and drafts
 

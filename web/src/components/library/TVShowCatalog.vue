@@ -60,7 +60,7 @@ const filteredItems = computed(() => {
     return [...list].sort((a, b) => (b.latestAirDate ?? '').localeCompare(a.latestAirDate ?? '') || a.id - b.id)
   }
   if (sortMode.value === 'year') {
-    return [...list].sort((a, b) => (b.yearHint || 0) - (a.yearHint || 0))
+    return [...list].sort((a, b) => (b.year ?? b.yearHint ?? 0) - (a.year ?? a.yearHint ?? 0))
   }
   if (sortMode.value === 'seasons') {
     return [...list].sort((a, b) => b.seasonCount - a.seasonCount)
@@ -103,25 +103,39 @@ async function toggleShow(showId: number) {
   await ensureShowExpanded(showId)
 }
 
+let lastScrolledKey: string | null = null
+
+function selectionKey(selection: TVSelection | null): string | null {
+  if (!selection) return null
+  if (selection.kind === 'episode') return `episode:${selection.showId}:${selection.seasonNumber}:${selection.episodeId}`
+  if (selection.kind === 'season') return `season:${selection.showId}:${selection.seasonNumber}`
+  return `show:${selection.showId}`
+}
+
 watch(
-  () => props.selected?.showId,
-  showId => {
-    if (showId !== undefined) {
-      void ensureShowExpanded(showId).then(() => {
-        void nextTick(scrollToActiveItem)
-      })
+  () => selectionKey(props.selected),
+  () => {
+    const selection = props.selected
+    if (!selection) {
+      lastScrolledKey = null
+      return
     }
+    void ensureShowExpanded(selection.showId).then(() => {
+      void nextTick(scrollToActiveItem)
+    })
   },
   { immediate: true },
 )
 
 function scrollToActiveItem() {
-  if (!listElement.value || !props.selected) return
+  const key = selectionKey(props.selected)
+  if (!listElement.value || !key) return
   // Find the active element within the tree list
   const activeEl = listElement.value.querySelector(
     '.media-row--active, .season-row--active, .episode-row--active'
   ) as HTMLElement | null
   if (!activeEl) return
+  lastScrolledKey = key
 
   const container = listElement.value
   const targetTop = activeEl.offsetTop
@@ -137,6 +151,8 @@ function scrollToActiveItem() {
 }
 
 watch(() => props.items, async () => {
+  const key = selectionKey(props.selected)
+  if (!key || key === lastScrolledKey) return
   await nextTick()
   scrollToActiveItem()
 })

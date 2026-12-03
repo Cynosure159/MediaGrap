@@ -134,4 +134,60 @@ describe("MediaCatalog", () => {
     expect(scrolledTop).toBeGreaterThan(0);
     wrapper.unmount();
   });
+
+  it("keeps scroll position when loading more items while an earlier movie is selected", async () => {
+    const firstPage = movies.slice(0, 50);
+    const wrapper = mount(MediaCatalog, {
+      props: {
+        items: firstPage,
+        selectedId: 1,
+        activeJob: undefined,
+        labels: { movies: "Movies" },
+        hasMore: true,
+      },
+    });
+    const list = wrapper.get(".catalog-list");
+    Object.defineProperty(list.element, "clientHeight", {
+      value: 600,
+      configurable: true,
+    });
+    let scrolledTop = 0;
+    Object.defineProperty(list.element, "scrollTop", {
+      get: () => scrolledTop,
+      set: (val: number) => { scrolledTop = val; },
+      configurable: true,
+    });
+
+    // Initial mount already settled selection; user scrolls down to load the next page.
+    await new Promise((r) => setTimeout(r, 10));
+    scrolledTop = 2400;
+    await list.trigger("scroll");
+
+    await wrapper.setProps({ items: movies.slice(0, 100) });
+    await new Promise((r) => setTimeout(r, 10));
+    expect(scrolledTop).toBe(2400);
+    wrapper.unmount();
+  });
+
+  it("displays the directory path for scraped movies like the TV catalog", () => {
+    const wrapper = mount(MediaCatalog, {
+      props: {
+        items: [
+          {
+            ...movies[0]!,
+            title: "Inception",
+            relativePath: "Sci-Fi/Inception (2010)/Inception.2010.mkv",
+          },
+        ],
+        selectedId: null,
+        activeJob: undefined,
+        labels: {},
+      },
+    });
+    expect(wrapper.get(".title-sub").text()).toBe("Sci-Fi/Inception (2010)");
+    expect(wrapper.get(".title-sub").attributes("title")).toBe(
+      "Sci-Fi/Inception (2010)/Inception.2010.mkv",
+    );
+    wrapper.unmount();
+  });
 });
