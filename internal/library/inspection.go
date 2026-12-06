@@ -12,7 +12,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -26,8 +25,7 @@ const defaultNamingPattern = "${title} (${year})"
 const maxFFprobeOutputBytes = 8 << 20
 
 var (
-	unsafeFilenameChars = regexp.MustCompile(`[<>:"/\\|?*\x00-\x1f]`)
-	auditExtensions     = map[string]string{
+	auditExtensions = map[string]string{
 		".nfo": "nfo", ".jpg": "image", ".jpeg": "image", ".png": "image", ".webp": "image",
 		".srt": "subtitle", ".ass": "subtitle", ".ssa": "subtitle", ".sub": "subtitle", ".idx": "subtitle",
 	}
@@ -493,7 +491,7 @@ func (s *Service) PreviewNaming(ctx context.Context, id int64, pattern string, v
 	if err != nil {
 		return NamingPreview{}, err
 	}
-	stem = sanitizeFilename(stem)
+	stem = renamepattern.SanitizeFilename(stem)
 	if stem == "" {
 		return NamingPreview{}, errors.New("naming pattern produced an empty filename")
 	}
@@ -525,12 +523,6 @@ func (s *Service) PreviewNaming(ctx context.Context, id int64, pattern string, v
 		preview.Items = append(preview.Items, NamingPreviewItem{Kind: file.Kind, CurrentPath: file.RelativePath, PlannedPath: plannedPath, Operation: operation, Conflict: conflict})
 	}
 	return preview, nil
-}
-
-func sanitizeFilename(value string) string {
-	value = unsafeFilenameChars.ReplaceAllString(value, " ")
-	value = strings.Join(strings.Fields(value), " ")
-	return strings.Trim(value, " .")
 }
 
 func resolutionLabel(width, height int) string {

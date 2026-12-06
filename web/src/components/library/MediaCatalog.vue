@@ -4,6 +4,7 @@ import type { Job, MediaItem, CatalogOptions } from '@/api/library'
 import { useDismissiblePopover } from '@/composables/useDismissiblePopover'
 import { useCatalogSort, movieSorts } from '@/composables/catalogSort'
 import SearchBar from '@/components/common/SearchBar.vue'
+import CatalogContextMenu, { type ContextMenuItem } from './CatalogContextMenu.vue'
 
 const props = defineProps<{
   items: MediaItem[]
@@ -20,6 +21,11 @@ const emit = defineEmits<{
   search: [query: string, options: CatalogOptions]
   loadMore: []
   select: [id: number]
+  openTab: [id: number, tab: 'overview' | 'artwork' | 'files']
+  scrape: [item: MediaItem]
+  autoScrape: [item: MediaItem]
+  delete: [id: number]
+  copyPath: [path: string]
   scan: []
 }>()
 
@@ -38,6 +44,11 @@ function submitSearch() {
 
 function hasSidecar(item: MediaItem, kind: string): boolean {
   return item.sidecars.some(s => s.kind === kind || s.relativePath.toLowerCase().includes(kind))
+}
+
+function getDirectoryPath(relativePath: string): string {
+  const slashIndex = relativePath.lastIndexOf('/')
+  return slashIndex > 0 ? relativePath.slice(0, slashIndex) : relativePath
 }
 
 function getResolution(item: MediaItem): string {
@@ -82,15 +93,19 @@ function resetScroll() {
   scrollTop.value = 0
 }
 
+let lastScrolledId: number | null = null
+
 watch([filterMode, sortMode], () => {
+  lastScrolledId = null
   resetScroll()
   submitSearch()
 })
 
 watch(() => props.items, async (items) => {
   if (!items.length) {
+    lastScrolledId = null
     resetScroll()
-  } else if (props.selectedId !== null) {
+  } else if (props.selectedId !== null && props.selectedId !== lastScrolledId) {
     scrollToActiveItem()
   }
   await nextTick()
@@ -101,6 +116,7 @@ function scrollToActiveItem() {
   if (props.selectedId === null || !listElement.value) return
   const index = props.items.findIndex(item => item.id === props.selectedId)
   if (index === -1) return
+  lastScrolledId = props.selectedId
   const el = listElement.value
   const targetTop = index * stride
   // If the target item is outside the visible viewport, scroll it into view
@@ -112,9 +128,11 @@ function scrollToActiveItem() {
 }
 
 watch(() => props.selectedId, (id) => {
-  if (id !== null) {
-    nextTick(() => scrollToActiveItem())
+  if (id === null) {
+    lastScrolledId = null
+    return
   }
+  nextTick(() => scrollToActiveItem())
 })
 
 watch(() => props.loading, async () => {
@@ -123,6 +141,9 @@ watch(() => props.loading, async () => {
 })
 
 onMounted(() => {
+  if (props.selectedId !== null) {
+    scrollToActiveItem()
+  }
   if (typeof ResizeObserver !== 'undefined') {
     resizeObserver = new ResizeObserver(() => {
       viewportHeight.value = listElement.value?.clientHeight || 600
@@ -144,6 +165,47 @@ function setFilter(f: FilterType) {
 function setSort(s: typeof movieSorts[number]) {
   sortMode.value = s
   showFilterMenu.value = false
+}
+
+const contextMenu = shallowRef<{ x: number; y: number; item: MediaItem } | null>(null)
+const contextMenuItems = computed<ContextMenuItem[]>(() => {
+  if (!contextMenu.value) return []
+  return [
+    { id: 'autoScrape', label: props.labels.contextAutoScrape || 'Auto-scrape' },
+    { id: 'scrape', label: props.labels.contextScrape || 'Scrape' },
+    { id: 'overview', label: props.labels.contextOpenOverview || 'Open overview', dividerBefore: true },
+    { id: 'artwork', label: props.labels.contextOpenArtwork || 'Artwork' },
+    { id: 'files', label: props.labels.contextOpenFiles || 'File audit & rename' },
+    { id: 'copyPath', label: props.labels.contextCopyPath || 'Copy relative path' },
+    {
+      id: 'delete',
+      label: props.labels.contextRemoveIndex || 'Remove from library',
+      danger: true,
+      dividerBefore: true,
+      confirmLabel: props.labels.contextRemoveConfirm || 'Confirm remove (DB only)',
+      confirmHint: props.labels.contextRemoveHint || 'Removes only the database index; disk files stay untouched.',
+    },
+  ]
+})
+
+function openContextMenu(event: MouseEvent, item: MediaItem) {
+  contextMenu.value = { x: event.clientX, y: event.clientY, item }
+}
+
+function handleContextAction(actionId: string) {
+  const item = contextMenu.value?.item
+  if (!item) return
+  if (actionId === 'scrape') {
+    emit('scrape', item)
+  } else if (actionId === 'autoScrape') {
+    emit('autoScrape', item)
+  } else if (actionId === 'overview' || actionId === 'artwork' || actionId === 'files') {
+    emit('openTab', item.id, actionId)
+  } else if (actionId === 'copyPath') {
+    emit('copyPath', item.relativePath)
+  } else if (actionId === 'delete') {
+    emit('delete', item.id)
+  }
 }
 </script>
 
@@ -274,6 +336,7 @@ function setSort(s: typeof movieSorts[number]) {
         @keydown.enter="emit('select', item.id)"
         @keydown.space.prevent="emit('select', item.id)"
         @click="emit('select', item.id)"
+        @contextmenu.prevent="openContextMenu($event, item)"
       >
         <!-- Poster Thumbnail with 4K badge -->
         <div class="thumb-box">
@@ -301,8 +364,8 @@ function setSort(s: typeof movieSorts[number]) {
           <div class="title-primary" :title="item.title || item.titleHint">
             {{ item.title || item.titleHint }}
           </div>
-          <div v-if="!item.title" class="title-sub" :title="item.relativePath">
-            {{ item.relativePath.split('/').pop() }}
+          <div class="title-sub" :title="item.relativePath">
+            {{ getDirectoryPath(item.relativePath) }}
           </div>
           <div class="row-meta">
             <span class="year-txt font-code">{{ item.year ?? item.yearHint ?? '—' }}</span>
@@ -345,6 +408,15 @@ function setSort(s: typeof movieSorts[number]) {
         <p>{{ labels.noFilms || 'No media items found.' }}</p>
       </div>
     </div>
+
+    <CatalogContextMenu
+      :open="contextMenu !== null"
+      :x="contextMenu?.x ?? 0"
+      :y="contextMenu?.y ?? 0"
+      :items="contextMenuItems"
+      @close="contextMenu = null"
+      @action="handleContextAction"
+    />
   </aside>
 </template>
 
@@ -549,7 +621,7 @@ function setSort(s: typeof movieSorts[number]) {
   display: flex;
   align-items: center;
   gap: 10px;
-  padding: 6px;
+  padding: 4px 6px;
   box-sizing: border-box;
   height: 56px;
   margin-bottom: 4px;
@@ -625,7 +697,7 @@ function setSort(s: typeof movieSorts[number]) {
   min-width: 0;
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 1px;
 }
 
 .title-primary {
@@ -649,13 +721,14 @@ function setSort(s: typeof movieSorts[number]) {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  line-height: 1.2;
 }
 
 .row-meta {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  margin-top: 2px;
+  margin-top: 1px;
 }
 
 .year-txt {

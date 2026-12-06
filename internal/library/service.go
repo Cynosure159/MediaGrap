@@ -87,6 +87,7 @@ type TVShow struct {
 	TitleHint     string `json:"titleHint"`
 	Title         string `json:"title,omitempty"`
 	YearHint      *int   `json:"yearHint"`
+	Year          *int   `json:"year,omitempty"`
 	EpisodeCount  int    `json:"episodeCount"`
 	SeasonCount   int    `json:"seasonCount"`
 	PosterURL     string `json:"posterUrl,omitempty"`
@@ -380,7 +381,7 @@ func (s *Service) ListMedia(ctx context.Context, query string, page, pageSize in
 
 func (s *Service) ListTVShows(ctx context.Context, query string) ([]TVShow, error) {
 	query = strings.TrimSpace(query)
-	rows, err := s.db.QueryContext(ctx, `SELECT sh.id, sh.source_id, sh.relative_path, sh.title_hint, sh.year_hint, COUNT(DISTINCT e.media_item_id), COUNT(DISTINCT e.season_number), COALESCE(meta.title, ''), sh.created_at, COALESCE(MAX(ep.air_date),'')
+	rows, err := s.db.QueryContext(ctx, `SELECT sh.id, sh.source_id, sh.relative_path, sh.title_hint, sh.year_hint, meta.year, COUNT(DISTINCT e.media_item_id), COUNT(DISTINCT e.season_number), COALESCE(meta.title, ''), sh.created_at, COALESCE(MAX(ep.air_date),'')
 		FROM tv_shows sh JOIN tv_episodes e ON e.show_id=sh.id JOIN media_items m ON m.id=e.media_item_id
 		LEFT JOIN tv_metadata meta ON meta.show_id=sh.id
         LEFT JOIN tv_episode_metadata ep ON ep.show_id=e.show_id AND ep.season_number=e.season_number AND ep.episode_number BETWEEN e.episode_start AND e.episode_end
@@ -393,13 +394,8 @@ func (s *Service) ListTVShows(ctx context.Context, query string) ([]TVShow, erro
 	shows := []TVShow{}
 	for rows.Next() {
 		var show TVShow
-		var year sql.NullInt64
-		if err := rows.Scan(&show.ID, &show.SourceID, &show.RelativePath, &show.TitleHint, &year, &show.EpisodeCount, &show.SeasonCount, &show.Title, &show.AddedAt, &show.LatestAirDate); err != nil {
+		if err := rows.Scan(&show.ID, &show.SourceID, &show.RelativePath, &show.TitleHint, &show.YearHint, &show.Year, &show.EpisodeCount, &show.SeasonCount, &show.Title, &show.AddedAt, &show.LatestAirDate); err != nil {
 			return nil, err
-		}
-		if year.Valid {
-			value := int(year.Int64)
-			show.YearHint = &value
 		}
 		shows = append(shows, show)
 	}

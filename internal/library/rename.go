@@ -43,45 +43,12 @@ type RenamePlanItem struct {
 	Status      string `json:"status"` // pending, success, failed, skipped
 }
 
-// renderNamingTemplate parses and renders a template, then validates every
-// resulting path segment after metadata sanitization. Only literal slashes in
-// the template can remain directory boundaries.
-func renderNamingTemplate(pattern string, tokens map[string]string) (dirTemplate, fileTemplate string, err error) {
-	if err := renamepattern.Validate(pattern, renamepattern.Allowed(keys(tokens)...)); err != nil {
-		return "", "", err
+func renderNamingTemplate(pattern string, tokens map[string]string) (string, string, error) {
+	allowed := make(map[string]struct{}, len(tokens))
+	for token := range tokens {
+		allowed[token] = struct{}{}
 	}
-	stem, err := renamepattern.Render(pattern, tokens, renamepattern.Allowed(keys(tokens)...))
-	if err != nil {
-		return "", "", err
-	}
-
-	parts := strings.Split(stem, "/")
-	for i := range parts {
-		parts[i] = sanitizeFilename(parts[i])
-		if parts[i] == "" || parts[i] == "." || parts[i] == ".." {
-			if i == len(parts)-1 {
-				return "", "", errors.New("naming pattern produced an empty filename")
-			}
-			return "", "", errors.New("naming pattern produced an invalid directory segment")
-		}
-	}
-	stem = strings.Join(parts, "/")
-
-	if idx := strings.LastIndex(stem, "/"); idx != -1 {
-		dirTemplate = stem[:idx]
-		fileTemplate = stem[idx+1:]
-	} else {
-		fileTemplate = stem
-	}
-	return dirTemplate, fileTemplate, nil
-}
-
-func keys(values map[string]string) []string {
-	result := make([]string, 0, len(values))
-	for key := range values {
-		result = append(result, key)
-	}
-	return result
+	return renamepattern.RenderPath(pattern, tokens, allowed)
 }
 
 // evaluateFileRename checks if a planned rename path has collisions against the filesystem or other planned files.

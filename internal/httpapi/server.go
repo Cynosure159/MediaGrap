@@ -105,6 +105,7 @@ func NewServer(
 	// Settings
 	mux.HandleFunc("GET /api/v1/settings", application.getSettings)
 	mux.HandleFunc("PUT /api/v1/settings", application.updateSettings)
+	mux.HandleFunc("POST /api/v1/settings/rename-preview", application.previewRenamePattern)
 	mux.HandleFunc("POST /api/v1/settings/connection-tests", application.testConnection)
 
 	// Sources
@@ -120,6 +121,7 @@ func NewServer(
 
 	// Media (Movies)
 	mux.HandleFunc("GET /api/v1/media", application.listMedia)
+	mux.HandleFunc("DELETE /api/v1/media/{id}", application.deleteMedia)
 	mux.HandleFunc("GET /api/v1/media/{id}", application.getMedia)
 	mux.HandleFunc("GET /api/v1/media/{id}/inspection", application.getMediaInspection)
 	mux.HandleFunc("POST /api/v1/media/{id}/naming-preview", application.previewMediaNaming)
@@ -136,6 +138,7 @@ func NewServer(
 
 	// TV Shows & Episodes
 	mux.HandleFunc("GET /api/v1/tv/shows", application.listTVShows)
+	mux.HandleFunc("DELETE /api/v1/tv/shows/{id}", application.deleteTVShow)
 	mux.HandleFunc("GET /api/v1/tv/shows/{id}", application.getTVShow)
 	mux.HandleFunc("GET /api/v1/tv/shows/{id}/candidates", application.getTVShowCandidates)
 	mux.HandleFunc("POST /api/v1/tv/shows/{id}/select", application.selectTVShowCandidate)

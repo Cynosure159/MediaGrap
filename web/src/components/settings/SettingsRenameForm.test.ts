@@ -1,10 +1,38 @@
 import { flushPromises, mount } from "@vue/test-utils";
-import { beforeEach, describe, expect, it, vi } from "vitest";
-import { saveSettings } from "@/api/library";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { previewRenamePattern, saveSettings } from "@/api/library";
 import type { Settings } from "@/api/types";
 import SettingsRenameForm from "./SettingsRenameForm.vue";
-vi.mock("@/api/library", () => ({ saveSettings: vi.fn() }));
-beforeEach(() => vi.clearAllMocks());
+
+vi.mock("@/api/library", () => ({
+  saveSettings: vi.fn(),
+  previewRenamePattern: vi.fn(),
+}));
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  vi.mocked(previewRenamePattern).mockImplementation(async (_csrf, payload) => {
+    if (payload.pattern.includes("${,unknown,}")) {
+      return { ok: false, error: 'unsupported naming token "unknown"' };
+    }
+    const res = payload.values?.resolution || "";
+    const rendered = payload.pattern
+      .replace(/\$\{title\}/g, payload.values?.title || "盗梦空间")
+      .replace(/\$\{showTitle\}/g, payload.values?.showTitle || "绝命毒师")
+      .replace(/\$\{year\}/g, payload.values?.year || "2010")
+      .replace(/\$\{resolution\}/g, res)
+      .replace(/\$\{ \[,\s*resolution\s*,\]\}/g, res ? ` [${res}]` : "");
+    const parts = rendered.split("/");
+    const filename = parts.pop() || "file";
+    const folder = parts.join("/");
+    return { ok: true, path: folder ? `${folder}/${filename}` : filename, folder, filename };
+  });
+});
+
+afterEach(() => {
+  vi.useRealTimers();
+});
+
 describe("rename defaults settings", () => {
   it("saves movie and TV patterns together using session CSRF", async () => {
     const settings = {
@@ -29,6 +57,7 @@ describe("rename defaults settings", () => {
     expect(wrapper.emitted("saved")?.[0]).toEqual([settings]);
     wrapper.unmount();
   });
+
   it("shows server validation failures without losing input", async () => {
     vi.mocked(saveSettings).mockRejectedValue(
       new Error("unsupported naming token"),
@@ -46,7 +75,8 @@ describe("rename defaults settings", () => {
     wrapper.unmount();
   });
 
-  it("updates input and live preview when clicking a preset chip", async () => {
+  it("updates input and server-evaluated live preview when clicking a preset chip", async () => {
+    vi.useFakeTimers();
     const settings = {
       movieRenamePattern: "${title}",
       tvRenamePattern: "${showTitle}",
@@ -54,19 +84,37 @@ describe("rename defaults settings", () => {
     const wrapper = mount(SettingsRenameForm, {
       props: { settings, csrfToken: "csrf", locale: "zh-CN" },
     });
+    await flushPromises();
 
-    // Find preset buttons for movie
     const presetBtns = wrapper.findAll(".preset-chip");
     expect(presetBtns.length).toBeGreaterThan(0);
-    // Click second preset (with specs)
     await presetBtns[1]!.trigger("click");
+    await vi.advanceTimersByTimeAsync(150);
+    await flushPromises();
 
     const inputs = wrapper.findAll("input");
     expect(inputs[0]!.element.value).toContain("${resolution}");
+    expect(wrapper.find(".preview-box").text()).toContain("4K");
+    expect(wrapper.find(".preview-file").text()).toMatch(/\.mkv$/);
+    wrapper.unmount();
+  });
 
-    // Check live preview updates
-    const previewContent = wrapper.find(".preview-box").text();
-    expect(previewContent).toContain("4K");
+  it("ignores a previous preview that resolves while the next edit is debouncing", async () => {
+    vi.useFakeTimers();
+    let finishFirst!: (value: Awaited<ReturnType<typeof previewRenamePattern>>) => void;
+    vi.mocked(previewRenamePattern).mockImplementationOnce(() => new Promise(resolve => {
+      finishFirst = resolve;
+    }));
+    const wrapper = mount(SettingsRenameForm, {
+      props: { settings: {} as Settings, csrfToken: "csrf", locale: "en" },
+    });
+    await wrapper.get("#default-movie-pattern").setValue("New");
+    finishFirst({ ok: true, folder: "", filename: "Old", path: "Old" });
+    await flushPromises();
+    const preview = wrapper.find(".preview-box");
+    expect(preview.text()).toContain("Evaluating preview");
+    await vi.advanceTimersByTimeAsync(120);
+    expect(preview.text()).toContain("New.mkv");
     wrapper.unmount();
   });
 
@@ -119,7 +167,8 @@ describe("rename defaults settings", () => {
     wrapper.unmount();
   });
 
-  it("switches meaningful sample data and localizes simulation errors", async () => {
+  it("switches sample data modes and displays server validation errors", async () => {
+    vi.useFakeTimers();
     const settings = {
       movieRenamePattern: "${title}${ [,resolution,]}",
       tvRenamePattern: "${showTitle}",
@@ -127,13 +176,20 @@ describe("rename defaults settings", () => {
     const wrapper = mount(SettingsRenameForm, {
       props: { settings, csrfToken: "csrf", locale: "zh-CN" },
     });
+    await flushPromises();
     const moviePreview = wrapper.findAll(".preview-box")[0]!;
     expect(moviePreview.text()).toContain("4K");
+
     const sampleButtons = moviePreview.findAll(".assist-choice");
     await sampleButtons[1]!.trigger("click");
+    await vi.advanceTimersByTimeAsync(150);
+    await flushPromises();
     expect(moviePreview.text()).not.toContain("4K");
+
     await wrapper.findAll("input")[0]!.setValue("${,unknown,}");
-    expect(moviePreview.text()).toContain("不支持的命名占位符");
+    await vi.advanceTimersByTimeAsync(150);
+    await flushPromises();
+    expect(moviePreview.text()).toContain("unsupported naming token");
     wrapper.unmount();
   });
 

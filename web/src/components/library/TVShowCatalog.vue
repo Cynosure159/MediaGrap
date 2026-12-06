@@ -6,6 +6,7 @@ import TVShowTreeItem from './TVShowTreeItem.vue'
 import { useDismissiblePopover } from '@/composables/useDismissiblePopover'
 import { useCatalogSort, showSorts } from '@/composables/catalogSort'
 import SearchBar from '@/components/common/SearchBar.vue'
+import CatalogContextMenu, { type ContextMenuItem } from './CatalogContextMenu.vue'
 
 const props = defineProps<{
   items: TVShow[]
@@ -17,6 +18,12 @@ const props = defineProps<{
 const emit = defineEmits<{
   search: [query: string]
   select: [selection: TVSelection]
+  openTab: [selection: TVSelection, tab: 'overview' | 'artwork' | 'files']
+  scrapeShow: [show: TVShow]
+  autoScrapeShow: [show: TVShow]
+  deleteShow: [showId: number]
+  deleteEpisode: [episodeId: number, showId: number]
+  copyPath: [path: string]
   scan: []
 }>()
 
@@ -60,7 +67,7 @@ const filteredItems = computed(() => {
     return [...list].sort((a, b) => (b.latestAirDate ?? '').localeCompare(a.latestAirDate ?? '') || a.id - b.id)
   }
   if (sortMode.value === 'year') {
-    return [...list].sort((a, b) => (b.yearHint || 0) - (a.yearHint || 0))
+    return [...list].sort((a, b) => (b.year ?? b.yearHint ?? 0) - (a.year ?? a.yearHint ?? 0))
   }
   if (sortMode.value === 'seasons') {
     return [...list].sort((a, b) => b.seasonCount - a.seasonCount)
@@ -103,25 +110,39 @@ async function toggleShow(showId: number) {
   await ensureShowExpanded(showId)
 }
 
+let lastScrolledKey: string | null = null
+
+function selectionKey(selection: TVSelection | null): string | null {
+  if (!selection) return null
+  if (selection.kind === 'episode') return `episode:${selection.showId}:${selection.seasonNumber}:${selection.episodeId}`
+  if (selection.kind === 'season') return `season:${selection.showId}:${selection.seasonNumber}`
+  return `show:${selection.showId}`
+}
+
 watch(
-  () => props.selected?.showId,
-  showId => {
-    if (showId !== undefined) {
-      void ensureShowExpanded(showId).then(() => {
-        void nextTick(scrollToActiveItem)
-      })
+  () => selectionKey(props.selected),
+  () => {
+    const selection = props.selected
+    if (!selection) {
+      lastScrolledKey = null
+      return
     }
+    void ensureShowExpanded(selection.showId).then(() => {
+      void nextTick(scrollToActiveItem)
+    })
   },
   { immediate: true },
 )
 
 function scrollToActiveItem() {
-  if (!listElement.value || !props.selected) return
+  const key = selectionKey(props.selected)
+  if (!listElement.value || !key) return
   // Find the active element within the tree list
   const activeEl = listElement.value.querySelector(
     '.media-row--active, .season-row--active, .episode-row--active'
   ) as HTMLElement | null
   if (!activeEl) return
+  lastScrolledKey = key
 
   const container = listElement.value
   const targetTop = activeEl.offsetTop
@@ -137,9 +158,82 @@ function scrollToActiveItem() {
 }
 
 watch(() => props.items, async () => {
+  const key = selectionKey(props.selected)
+  if (!key || key === lastScrolledKey) return
   await nextTick()
   scrollToActiveItem()
 })
+
+type TVContextTarget =
+  | { kind: 'show'; show: TVShow }
+  | { kind: 'episode'; show: TVShow; episode: api.TVEpisode }
+
+const contextMenu = shallowRef<{ x: number; y: number; target: TVContextTarget } | null>(null)
+const contextMenuItems = computed<ContextMenuItem[]>(() => {
+  const target = contextMenu.value?.target
+  if (!target) return []
+  if (target.kind === 'show') {
+    const isExpanded = expandedShowIds.has(target.show.id)
+    return [
+      { id: 'autoScrapeShow', label: props.labels.contextAutoScrape || 'Auto-scrape' },
+      { id: 'scrapeShow', label: props.labels.contextScrape || 'Scrape' },
+      { id: 'overview', label: props.labels.contextOpenOverview || 'Open overview', dividerBefore: true },
+      { id: 'toggle', label: isExpanded ? (props.labels.contextCollapseSeasons || 'Collapse seasons') : (props.labels.contextExpandSeasons || 'Expand seasons') },
+      { id: 'artwork', label: props.labels.contextOpenArtwork || 'Artwork' },
+      { id: 'files', label: props.labels.contextOpenFiles || 'File audit & rename' },
+      { id: 'copyPath', label: props.labels.contextCopyPath || 'Copy relative path' },
+      {
+        id: 'deleteShow',
+        label: props.labels.contextRemoveIndex || 'Remove from library',
+        danger: true,
+        dividerBefore: true,
+        confirmLabel: props.labels.contextRemoveConfirm || 'Confirm remove (DB only)',
+        confirmHint: props.labels.contextRemoveHint || 'Removes only the database index; disk files stay untouched.',
+      },
+    ]
+  }
+  return [
+    { id: 'overview', label: props.labels.contextOpenOverview || 'Open overview' },
+    { id: 'files', label: props.labels.contextOpenFiles || 'File audit & rename' },
+    { id: 'copyPath', label: props.labels.contextCopyPath || 'Copy relative path' },
+    {
+      id: 'deleteEpisode',
+      label: props.labels.contextRemoveIndex || 'Remove from library',
+      danger: true,
+      dividerBefore: true,
+      confirmLabel: props.labels.contextRemoveConfirm || 'Confirm remove (DB only)',
+      confirmHint: props.labels.contextRemoveHint || 'Removes only the database index; disk files stay untouched.',
+    },
+  ]
+})
+
+function openContextMenu(event: MouseEvent, target: TVContextTarget) {
+  contextMenu.value = { x: event.clientX, y: event.clientY, target }
+}
+
+function handleContextAction(actionId: string) {
+  const target = contextMenu.value?.target
+  if (!target) return
+  if (target.kind === 'show') {
+    const sel: TVSelection = { kind: 'show', showId: target.show.id }
+    if (actionId === 'scrapeShow') emit('scrapeShow', target.show)
+    else if (actionId === 'autoScrapeShow') emit('autoScrapeShow', target.show)
+    else if (actionId === 'overview' || actionId === 'artwork' || actionId === 'files') emit('openTab', sel, actionId)
+    else if (actionId === 'toggle') void toggleShow(target.show.id)
+    else if (actionId === 'copyPath') emit('copyPath', target.show.relativePath)
+    else if (actionId === 'deleteShow') emit('deleteShow', target.show.id)
+    return
+  }
+  const epSel: TVSelection = {
+    kind: 'episode',
+    showId: target.show.id,
+    seasonNumber: target.episode.seasonNumber,
+    episodeId: target.episode.id,
+  }
+  if (actionId === 'overview' || actionId === 'files') emit('openTab', epSel, actionId)
+  else if (actionId === 'copyPath') emit('copyPath', target.episode.relativePath)
+  else if (actionId === 'deleteEpisode') emit('deleteEpisode', target.episode.id, target.show.id)
+}
 </script>
 
 <template>
@@ -249,11 +343,21 @@ watch(() => props.items, async () => {
         :labels="labels"
         @toggle="toggleShow"
         @select="emit('select', $event)"
+        @contextmenu="openContextMenu"
       />
       <div v-if="filteredItems.length === 0" class="catalog-empty">
         <p>{{ labels.noShows || 'No TV shows found.' }}</p>
       </div>
     </div>
+
+    <CatalogContextMenu
+      :open="contextMenu !== null"
+      :x="contextMenu?.x ?? 0"
+      :y="contextMenu?.y ?? 0"
+      :items="contextMenuItems"
+      @close="contextMenu = null"
+      @action="handleContextAction"
+    />
   </aside>
 </template>
 

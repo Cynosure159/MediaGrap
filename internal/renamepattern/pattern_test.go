@@ -87,3 +87,11 @@ func TestValidatePathLimits(t *testing.T) {
 		t.Fatal("accepted a pattern over the UTF-8 byte limit")
 	}
 }
+
+func TestRenderPathSanitizesAfterSubstitution(t *testing.T) {
+	values := map[string]string{"title": " .Film\u00a0A... ", "year": "2024", "edition": "A/B"}
+	folder, filename, err := RenderPath("${title}/${year}/${title}${ [,edition,]}", values, Allowed("title", "year", "edition"))
+	if err != nil || folder != "Film A/2024" || filename != "Film A... [A B]" {
+		t.Fatalf("folder=%q filename=%q err=%v", folder, filename, err)
+	}
+}

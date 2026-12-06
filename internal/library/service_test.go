@@ -1,6 +1,7 @@
 package library
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"testing"
@@ -84,7 +85,7 @@ func TestScanIndexesTVSeparatelyFromMovies(t *testing.T) {
 	if err != nil || len(detail.Artwork) != 1 || detail.Artwork[0].Kind != "poster" || len(detail.Episodes[0].Sidecars) != 1 || detail.Episodes[0].Sidecars[0].Kind != "nfo" {
 		t.Fatalf("unexpected TV detail: %#v err=%v", detail, err)
 	}
-	if _, err := db.ExecContext(t.Context(), `INSERT INTO tv_metadata(show_id,title) VALUES(?,?)`, shows[0].ID, "刮削后的剧名"); err != nil {
+	if _, err := db.ExecContext(t.Context(), `INSERT INTO tv_metadata(show_id,title,year) VALUES(?,?,?)`, shows[0].ID, "刮削后的剧名", 2019); err != nil {
 		t.Fatal(err)
 	}
 	for _, query := range []string{"", "刮削后的剧名", "Example Show"} {
@@ -93,6 +94,29 @@ func TestScanIndexesTVSeparatelyFromMovies(t *testing.T) {
 			t.Fatalf("updated title/search: %+v %v", updated, err)
 		}
 	}
+	t.Run("saved year preserves folder hint", func(t *testing.T) {
+		if shows[0].Year != nil {
+			t.Fatalf("year before metadata save = %d, want nil", *shows[0].Year)
+		}
+		assertYears := func(show TVShow) {
+			t.Helper()
+			if show.Year == nil || *show.Year != 2019 || show.YearHint == nil || *show.YearHint != 2024 {
+				t.Fatalf("expected saved year 2019 and folder hint 2024, got %+v", show)
+			}
+		}
+		for _, list := range []func(context.Context, string) ([]TVShow, error){service.ListTVShows, service.repo.ListTVShows} {
+			listed, err := list(t.Context(), "")
+			if err != nil || len(listed) != 1 {
+				t.Fatalf("list shows: %+v, err=%v", listed, err)
+			}
+			assertYears(listed[0])
+		}
+		detail, err := service.repo.GetTVShowDetail(t.Context(), shows[0].ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		assertYears(detail.Show)
+	})
 }
 
 func TestDirectoryLevelKodiSidecarsBelongToOnlyMovieInDirectory(t *testing.T) {

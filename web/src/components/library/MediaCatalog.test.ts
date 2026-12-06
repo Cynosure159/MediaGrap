@@ -134,4 +134,92 @@ describe("MediaCatalog", () => {
     expect(scrolledTop).toBeGreaterThan(0);
     wrapper.unmount();
   });
+
+  it("keeps scroll position when loading more items while an earlier movie is selected", async () => {
+    const firstPage = movies.slice(0, 50);
+    const wrapper = mount(MediaCatalog, {
+      props: {
+        items: firstPage,
+        selectedId: 1,
+        activeJob: undefined,
+        labels: { movies: "Movies" },
+        hasMore: true,
+      },
+    });
+    const list = wrapper.get(".catalog-list");
+    Object.defineProperty(list.element, "clientHeight", {
+      value: 600,
+      configurable: true,
+    });
+    let scrolledTop = 0;
+    Object.defineProperty(list.element, "scrollTop", {
+      get: () => scrolledTop,
+      set: (val: number) => { scrolledTop = val; },
+      configurable: true,
+    });
+
+    // Initial mount already settled selection; user scrolls down to load the next page.
+    await new Promise((r) => setTimeout(r, 10));
+    scrolledTop = 2400;
+    await list.trigger("scroll");
+
+    await wrapper.setProps({ items: movies.slice(0, 100) });
+    await new Promise((r) => setTimeout(r, 10));
+    expect(scrolledTop).toBe(2400);
+    wrapper.unmount();
+  });
+
+  it("displays the directory path for scraped movies like the TV catalog", () => {
+    const wrapper = mount(MediaCatalog, {
+      props: {
+        items: [
+          {
+            ...movies[0]!,
+            title: "Inception",
+            relativePath: "Sci-Fi/Inception (2010)/Inception.2010.mkv",
+          },
+        ],
+        selectedId: null,
+        activeJob: undefined,
+        labels: {},
+      },
+    });
+    expect(wrapper.get(".title-sub").text()).toBe("Sci-Fi/Inception (2010)");
+    expect(wrapper.get(".title-sub").attributes("title")).toBe(
+      "Sci-Fi/Inception (2010)/Inception.2010.mkv",
+    );
+    wrapper.unmount();
+  });
+
+  it("opens right-click context menu with quick actions and two-step DB-only removal", async () => {
+    const wrapper = mount(MediaCatalog, {
+      attachTo: document.body,
+      props: {
+        items: [movies[0]!],
+        selectedId: null,
+        activeJob: undefined,
+        labels: {
+          contextOpenArtwork: "Artwork",
+          contextRemoveIndex: "Remove from library",
+          contextRemoveConfirm: "Confirm remove (DB only)",
+        },
+      },
+    });
+
+    await wrapper.get(".media-row").trigger("contextmenu", { clientX: 100, clientY: 120 });
+    const menuItems = document.body.querySelectorAll('[role="menuitem"]');
+    expect(menuItems.length).toBe(7);
+
+    // First click on Remove switches to inline confirmation without emitting delete yet
+    (menuItems[6] as HTMLButtonElement).click();
+    await wrapper.vm.$nextTick();
+    expect(wrapper.emitted("delete")).toBeUndefined();
+    expect(document.body.textContent).toContain("Confirm remove (DB only)");
+
+    // Second click confirms and emits delete
+    (document.body.querySelectorAll('[role="menuitem"]')[6] as HTMLButtonElement).click();
+    await wrapper.vm.$nextTick();
+    expect(wrapper.emitted("delete")).toEqual([[1]]);
+    wrapper.unmount();
+  });
 });

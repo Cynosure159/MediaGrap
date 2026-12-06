@@ -97,6 +97,19 @@ export const updateSourcePolicy = (
 
 // Media (Movies)
 export type CatalogOptions = { filter?: string; sort?: string };
+
+export const deleteMediaItem = (csrf: string, id: number) =>
+  request<{ deleted: boolean; id: number }>(`/api/v1/media/${id}`, {
+    method: "DELETE",
+    headers: { "X-CSRF-Token": csrf },
+  });
+
+export const deleteTVShow = (csrf: string, id: number) =>
+  request<{ deleted: boolean; id: number }>(`/api/v1/tv/shows/${id}`, {
+    method: "DELETE",
+    headers: { "X-CSRF-Token": csrf },
+  });
+
 export const media = (
   q = "",
   page = 1,
@@ -421,6 +434,27 @@ export const saveSettings = (csrf: string, update: Partial<SettingsUpdate>) =>
       "X-CSRF-Token": csrf,
     },
     body: JSON.stringify(update),
+  });
+
+export type RenamePatternPreviewResult =
+  | { ok: true; path: string; folder: string; filename: string }
+  | { ok: false; error: string };
+
+export const previewRenamePattern = (
+  csrf: string,
+  payload: {
+    kind: "movie" | "tv";
+    pattern: string;
+    values?: Record<string, string>;
+  },
+) =>
+  request<RenamePatternPreviewResult>("/api/v1/settings/rename-preview", {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      "X-CSRF-Token": csrf,
+    },
+    body: JSON.stringify(payload),
   });
 
 export const testConnection = (
