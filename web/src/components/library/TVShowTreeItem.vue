@@ -14,6 +14,7 @@ const props = defineProps<{
 const emit = defineEmits<{
   toggle: [showId: number]
   select: [selection: TVSelection]
+  contextmenu: [event: MouseEvent, target: { kind: 'show'; show: TVShow } | { kind: 'episode'; show: TVShow; episode: TVEpisode }]
 }>()
 
 const seasons = computed(() => {
@@ -65,6 +66,7 @@ function isEpisodeActive(seasonNumber: number, episodeId: number): boolean {
       class="media-row group"
       :class="{ 'media-row--active': isShowActive() }"
       @click="emit('select', { kind: 'show', showId: show.id })"
+      @contextmenu.prevent="emit('contextmenu', $event, { kind: 'show', show })"
     >
       <!-- Left Expand / Collapse Button -->
       <button
@@ -159,6 +161,7 @@ function isEpisodeActive(seasonNumber: number, episodeId: number): boolean {
               class="episode-row"
               :class="{ 'episode-row--active': isEpisodeActive(seasonNumber, episode.id) }"
               @click="emit('select', { kind: 'episode', showId: show.id, seasonNumber, episodeId: episode.id })"
+              @contextmenu.prevent="emit('contextmenu', $event, { kind: 'episode', show, episode })"
             >
               <!-- S01E01 Badge -->
               <span class="episode-code font-code">{{ episodeCode(episode) }}</span>

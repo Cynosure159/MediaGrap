@@ -4,6 +4,7 @@ import type { Job, MediaItem, CatalogOptions } from '@/api/library'
 import { useDismissiblePopover } from '@/composables/useDismissiblePopover'
 import { useCatalogSort, movieSorts } from '@/composables/catalogSort'
 import SearchBar from '@/components/common/SearchBar.vue'
+import CatalogContextMenu, { type ContextMenuItem } from './CatalogContextMenu.vue'
 
 const props = defineProps<{
   items: MediaItem[]
@@ -20,6 +21,11 @@ const emit = defineEmits<{
   search: [query: string, options: CatalogOptions]
   loadMore: []
   select: [id: number]
+  openTab: [id: number, tab: 'overview' | 'artwork' | 'files']
+  scrape: [item: MediaItem]
+  autoScrape: [item: MediaItem]
+  delete: [id: number]
+  copyPath: [path: string]
   scan: []
 }>()
 
@@ -160,6 +166,47 @@ function setSort(s: typeof movieSorts[number]) {
   sortMode.value = s
   showFilterMenu.value = false
 }
+
+const contextMenu = shallowRef<{ x: number; y: number; item: MediaItem } | null>(null)
+const contextMenuItems = computed<ContextMenuItem[]>(() => {
+  if (!contextMenu.value) return []
+  return [
+    { id: 'autoScrape', label: props.labels.contextAutoScrape || 'Auto-scrape' },
+    { id: 'scrape', label: props.labels.contextScrape || 'Scrape' },
+    { id: 'overview', label: props.labels.contextOpenOverview || 'Open overview', dividerBefore: true },
+    { id: 'artwork', label: props.labels.contextOpenArtwork || 'Artwork' },
+    { id: 'files', label: props.labels.contextOpenFiles || 'File audit & rename' },
+    { id: 'copyPath', label: props.labels.contextCopyPath || 'Copy relative path' },
+    {
+      id: 'delete',
+      label: props.labels.contextRemoveIndex || 'Remove from library',
+      danger: true,
+      dividerBefore: true,
+      confirmLabel: props.labels.contextRemoveConfirm || 'Confirm remove (DB only)',
+      confirmHint: props.labels.contextRemoveHint || 'Removes only the database index; disk files stay untouched.',
+    },
+  ]
+})
+
+function openContextMenu(event: MouseEvent, item: MediaItem) {
+  contextMenu.value = { x: event.clientX, y: event.clientY, item }
+}
+
+function handleContextAction(actionId: string) {
+  const item = contextMenu.value?.item
+  if (!item) return
+  if (actionId === 'scrape') {
+    emit('scrape', item)
+  } else if (actionId === 'autoScrape') {
+    emit('autoScrape', item)
+  } else if (actionId === 'overview' || actionId === 'artwork' || actionId === 'files') {
+    emit('openTab', item.id, actionId)
+  } else if (actionId === 'copyPath') {
+    emit('copyPath', item.relativePath)
+  } else if (actionId === 'delete') {
+    emit('delete', item.id)
+  }
+}
 </script>
 
 <template>
@@ -289,6 +336,7 @@ function setSort(s: typeof movieSorts[number]) {
         @keydown.enter="emit('select', item.id)"
         @keydown.space.prevent="emit('select', item.id)"
         @click="emit('select', item.id)"
+        @contextmenu.prevent="openContextMenu($event, item)"
       >
         <!-- Poster Thumbnail with 4K badge -->
         <div class="thumb-box">
@@ -360,6 +408,15 @@ function setSort(s: typeof movieSorts[number]) {
         <p>{{ labels.noFilms || 'No media items found.' }}</p>
       </div>
     </div>
+
+    <CatalogContextMenu
+      :open="contextMenu !== null"
+      :x="contextMenu?.x ?? 0"
+      :y="contextMenu?.y ?? 0"
+      :items="contextMenuItems"
+      @close="contextMenu = null"
+      @action="handleContextAction"
+    />
   </aside>
 </template>
 

@@ -9,6 +9,7 @@ const props = withDefaults(defineProps<{
   itemId: number
   itemTitle: string
   itemYear?: number | null
+  initialCandidates?: Candidate[]
   labels: Record<string, string>
   mediaType?: 'movie' | 'tv'
 }>(), {
@@ -54,6 +55,10 @@ function handleChoose(candidate: Candidate) {
 }
 
 onMounted(() => {
+  if (props.initialCandidates !== undefined) {
+    candidatesList.value = props.initialCandidates
+    return
+  }
   performSearch()
 })
 </script>

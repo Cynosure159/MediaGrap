@@ -46,12 +46,12 @@ function canonicalizeQuery() {
 
 watch(() => route.fullPath, canonicalizeQuery, { immediate: true })
 
-function selectMovie(id: number) {
-  void router.push({ name: 'movies', query: movieRouteQuery(id) })
+function selectMovie(id: number, tab?: InspectorTab) {
+  void router.push({ name: 'movies', query: movieRouteQuery(id, tab) })
 }
 
-function selectTV(selection: TVSelection) {
-  void router.push({ name: 'shows', query: tvRouteQuery(selection) })
+function selectTV(selection: TVSelection, tab?: InspectorTab) {
+  void router.push({ name: 'shows', query: tvRouteQuery(selection, tab) })
 }
 
 function selectTab(tab: InspectorTab) {

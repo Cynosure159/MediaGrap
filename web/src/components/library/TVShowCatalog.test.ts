@@ -147,4 +147,41 @@ describe("TVShowCatalog", () => {
     expect(scrolledTop).toBe(900);
     wrapper.unmount();
   });
+
+  it("opens right-click context menu on TV show row and requires two-step confirmation for delete", async () => {
+    const show = {
+      id: 7,
+      sourceId: 1,
+      relativePath: "Breaking Bad",
+      titleHint: "Breaking Bad",
+      yearHint: 2008,
+      seasonCount: 5,
+      episodeCount: 62,
+    };
+    const wrapper = mount(TVShowCatalog, {
+      attachTo: document.body,
+      props: {
+        items: [show],
+        selected: null,
+        activeJob: undefined,
+        labels: {
+          contextRemoveIndex: "Remove from library",
+          contextRemoveConfirm: "Confirm remove (DB only)",
+        },
+      },
+    });
+
+    await wrapper.get(".media-row").trigger("contextmenu", { clientX: 80, clientY: 90 });
+    const items = document.body.querySelectorAll('[role="menuitem"]');
+    expect(items.length).toBe(8);
+
+    (items[7] as HTMLButtonElement).click();
+    await wrapper.vm.$nextTick();
+    expect(wrapper.emitted("deleteShow")).toBeUndefined();
+
+    (document.body.querySelectorAll('[role="menuitem"]')[7] as HTMLButtonElement).click();
+    await wrapper.vm.$nextTick();
+    expect(wrapper.emitted("deleteShow")).toEqual([[7]]);
+    wrapper.unmount();
+  });
 });

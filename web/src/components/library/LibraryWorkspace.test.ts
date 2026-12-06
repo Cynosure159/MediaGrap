@@ -3,6 +3,8 @@ import { shallowRef } from "vue";
 import { describe, expect, it, vi } from "vitest";
 import { useLibrary } from "@/composables/useLibrary";
 import LibraryWorkspace from "./LibraryWorkspace.vue";
+import TVShowCatalog from "./TVShowCatalog.vue";
+import * as api from "@/api/library";
 
 vi.mock("@/composables/useLibrary", () => ({ useLibrary: vi.fn() }));
 
@@ -65,6 +67,31 @@ describe("catalog scanning", () => {
     await wrapper.get("button").trigger("click");
     expect(refreshTVShows).toHaveBeenCalledWith("");
     wrapper.unmount();
+  });
+  it("closes the selected show when deleting its final episode", async () => {
+    const remove = vi.spyOn(api, "deleteMediaItem").mockResolvedValue({ deleted: true, id: 10 });
+    vi.mocked(useLibrary).mockReturnValue({
+      scanRevision: shallowRef(0),
+      jobItems: shallowRef([]),
+      tvShowItems: shallowRef([]),
+      hasSources: shallowRef(true),
+      error: shallowRef(null),
+      refresh: vi.fn(),
+      refreshTVShows: vi.fn(),
+    } as unknown as ReturnType<typeof useLibrary>);
+    const wrapper = mount(LibraryWorkspace, {
+      props: {
+        mediaKind: "shows", csrfToken: "csrf", username: "", labels: {},
+        selectedTvSelection: { kind: "episode", showId: 1, seasonNumber: 1, episodeId: 10 },
+      },
+      global: { stubs: { TVShowCatalog: true, TVShowInspector: true } },
+    });
+    wrapper.getComponent(TVShowCatalog).vm.$emit("deleteEpisode", 10, 1);
+    await flushPromises();
+    expect(remove).toHaveBeenCalledWith("csrf", 10);
+    expect(wrapper.emitted("closeSelection")).toHaveLength(1);
+    wrapper.unmount();
+    remove.mockRestore();
   });
   it.each(["movies", "shows"] as const)(
     "scans all enabled sources from %s without duplicate clicks",

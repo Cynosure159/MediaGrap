@@ -41,6 +41,7 @@ const isLocked = shallowRef(false)
 const availability = shallowRef<'ready' | 'checking' | 'missing' | 'uncertain'>('ready')
 const mutationsBlocked = computed(() => availability.value !== 'ready' || seasonJob.busy.value ||
   (props.selection?.kind === 'season' && (!seasonJob.verified.value || seasonJob.hasActive.value)))
+defineExpose({ scrapeBlocked: computed(() => mutationsBlocked.value || isSaving.value || isLoading.value) })
 let selectionGeneration = 0
 let mutationSequence = 0
 let disposed = false

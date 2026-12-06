@@ -190,4 +190,36 @@ describe("MediaCatalog", () => {
     );
     wrapper.unmount();
   });
+
+  it("opens right-click context menu with quick actions and two-step DB-only removal", async () => {
+    const wrapper = mount(MediaCatalog, {
+      attachTo: document.body,
+      props: {
+        items: [movies[0]!],
+        selectedId: null,
+        activeJob: undefined,
+        labels: {
+          contextOpenArtwork: "Artwork",
+          contextRemoveIndex: "Remove from library",
+          contextRemoveConfirm: "Confirm remove (DB only)",
+        },
+      },
+    });
+
+    await wrapper.get(".media-row").trigger("contextmenu", { clientX: 100, clientY: 120 });
+    const menuItems = document.body.querySelectorAll('[role="menuitem"]');
+    expect(menuItems.length).toBe(7);
+
+    // First click on Remove switches to inline confirmation without emitting delete yet
+    (menuItems[6] as HTMLButtonElement).click();
+    await wrapper.vm.$nextTick();
+    expect(wrapper.emitted("delete")).toBeUndefined();
+    expect(document.body.textContent).toContain("Confirm remove (DB only)");
+
+    // Second click confirms and emits delete
+    (document.body.querySelectorAll('[role="menuitem"]')[6] as HTMLButtonElement).click();
+    await wrapper.vm.$nextTick();
+    expect(wrapper.emitted("delete")).toEqual([[1]]);
+    wrapper.unmount();
+  });
 });

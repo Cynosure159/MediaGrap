@@ -97,6 +97,19 @@ export const updateSourcePolicy = (
 
 // Media (Movies)
 export type CatalogOptions = { filter?: string; sort?: string };
+
+export const deleteMediaItem = (csrf: string, id: number) =>
+  request<{ deleted: boolean; id: number }>(`/api/v1/media/${id}`, {
+    method: "DELETE",
+    headers: { "X-CSRF-Token": csrf },
+  });
+
+export const deleteTVShow = (csrf: string, id: number) =>
+  request<{ deleted: boolean; id: number }>(`/api/v1/tv/shows/${id}`, {
+    method: "DELETE",
+    headers: { "X-CSRF-Token": csrf },
+  });
+
 export const media = (
   q = "",
   page = 1,

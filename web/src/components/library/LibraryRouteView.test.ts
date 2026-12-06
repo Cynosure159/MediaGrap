@@ -38,6 +38,18 @@ describe('LibraryRouteView', () => {
     expect(router.currentRoute.value.fullPath).toBe('/shows?show=42')
   })
 
+  it('opens the requested tab on another movie in a single navigation', async () => {
+    await router.push('/movies?movie=1')
+    const wrapper = mount(LibraryRouteView, {
+      props: { mediaKind: 'movies', csrfToken: 'csrf', username: 'admin', labels: {} },
+      global: { plugins: [router], stubs: { LibraryWorkspace: true } },
+    })
+    wrapper.getComponent({ name: 'LibraryWorkspace' }).vm.$emit('selectMovie', 2, 'artwork')
+    await flushPromises()
+    expect(router.currentRoute.value.fullPath).toBe('/movies?movie=2&tab=artwork')
+    wrapper.unmount()
+  })
+
   it('keeps a direct TV selection rendered through the real workspace', async () => {
     vi.spyOn(api, 'sources').mockResolvedValue({ items: [{ id: 1, name: 'TV', rootPath: '/tv', enabled: true, itemCount: 1, writable: true, scanMode: 'incremental', scheduleEnabled: false, scheduleIntervalMinutes: 1440 }] })
     vi.spyOn(api, 'media').mockResolvedValue({ items: [], total: 0 })

@@ -1,11 +1,14 @@
 <script setup lang="ts">
-import { computed, onMounted, shallowRef } from 'vue'
+import { computed, onBeforeUnmount, onMounted, shallowRef } from 'vue'
 import { useLibrary } from '@/composables/useLibrary'
 import MediaCatalog from './MediaCatalog.vue'
 import MovieInspector from './MovieInspector.vue'
 import TVShowCatalog from './TVShowCatalog.vue'
 import TVShowInspector from './TVShowInspector.vue'
-import type { TVSelection, CatalogOptions } from '@/api/library'
+import ScraperModal from './ScraperModal.vue'
+import { pickConfidentCandidate } from '@/composables/autoScrapeMatch'
+import * as api from '@/api/library'
+import type { Candidate, MediaItem, TVSelection, TVShow, CatalogOptions } from '@/api/library'
 import type { InspectorTab } from '@/router'
 
 const props = defineProps<{
@@ -20,14 +23,28 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   toggleLocale: []
-  selectMovie: [id: number]
-  selectTvSelection: [selection: TVSelection]
+  selectMovie: [id: number, tab?: InspectorTab]
+  selectTvSelection: [selection: TVSelection, tab?: InspectorTab]
   selectTab: [tab: InspectorTab]
   closeSelection: []
 }>()
 
 const query = shallowRef('')
 const submittingScans = shallowRef(false)
+const statusNotice = shallowRef<string | null>(null)
+const catalogRevision = shallowRef(0)
+const contextScraper = shallowRef<{
+  mediaType: 'movie' | 'tv'
+  itemId: number
+  itemTitle: string
+  itemYear?: number | null
+  initialCandidates?: Candidate[]
+} | null>(null)
+const applyingCandidate = shallowRef(false)
+let scrapeGeneration = 0
+onBeforeUnmount(() => { scrapeGeneration++ })
+const movieInspector = shallowRef<InstanceType<typeof MovieInspector> | null>(null)
+const tvInspector = shallowRef<InstanceType<typeof TVShowInspector> | null>(null)
 const selectedMovieId = computed(() => props.selectedMovieId ?? null)
 const selectedTvSelection = computed(() => props.selectedTvSelection ?? null)
 const activeTab = computed(() => props.activeTab ?? 'overview')
@@ -59,6 +76,131 @@ async function scanSources() {
   }
 }
 
+async function copyPath(path: string) {
+  try {
+    await navigator.clipboard.writeText(path)
+  } catch {
+    window.prompt(props.labels.contextCopyPath || 'Copy relative path', path)
+  }
+}
+
+async function removeMovieRecord(id: number) {
+  scrapeGeneration++
+  statusNotice.value = null
+  error.value = null
+  try {
+    await api.deleteMediaItem(props.csrfToken, id)
+    if (selectedMovieId.value === id) emit('closeSelection')
+    await refreshMedia(query.value)
+  } catch (caught) {
+    error.value = caught instanceof Error ? caught.message : 'Unable to remove movie from library'
+  }
+}
+
+async function removeTvShowRecord(showId: number) {
+  scrapeGeneration++
+  statusNotice.value = null
+  error.value = null
+  try {
+    await api.deleteTVShow(props.csrfToken, showId)
+    if (selectedTvSelection.value?.showId === showId) emit('closeSelection')
+    await refreshTVShows(query.value)
+  } catch (caught) {
+    error.value = caught instanceof Error ? caught.message : 'Unable to remove TV show from library'
+  }
+}
+
+async function removeTvEpisodeRecord(episodeId: number, showId: number) {
+  scrapeGeneration++
+  statusNotice.value = null
+  error.value = null
+  try {
+    await api.deleteMediaItem(props.csrfToken, episodeId)
+    await refreshTVShows(query.value)
+    const selected = selectedTvSelection.value
+    if (selected?.showId !== showId) return
+    if (!error.value && !tvShowItems.value.some(show => show.id === showId)) {
+      emit('closeSelection')
+    } else if (selected.kind === 'episode' && selected.episodeId === episodeId) {
+      emit('selectTvSelection', { kind: 'show', showId })
+    }
+    catalogRevision.value += 1
+  } catch (caught) {
+    error.value = caught instanceof Error ? caught.message : 'Unable to remove episode from library'
+  }
+}
+
+type ScrapeType = 'movie' | 'tv'
+
+function scrapeBlocked(mediaType: ScrapeType, id: number) {
+  if (applyingCandidate.value) return true
+  if (mediaType === 'movie') return selectedMovieId.value === id && movieInspector.value?.scrapeBlocked
+  return selectedTvSelection.value?.showId === id && tvInspector.value?.scrapeBlocked
+}
+
+function openScraper(mediaType: ScrapeType, item: MediaItem | TVShow, initialCandidates?: Candidate[]) {
+  if (scrapeBlocked(mediaType, item.id)) return
+  scrapeGeneration++
+  contextScraper.value = {
+    mediaType,
+    itemId: item.id,
+    itemTitle: item.title || item.titleHint,
+    itemYear: item.year ?? item.yearHint,
+    initialCandidates,
+  }
+}
+
+async function applyScrapedCandidate(mediaType: ScrapeType, itemId: number, candidate: Candidate, autoMatched = false) {
+  if (scrapeBlocked(mediaType, itemId)) return
+  applyingCandidate.value = true
+  const modal = contextScraper.value
+  error.value = null
+  statusNotice.value = null
+  try {
+    if (mediaType === 'tv') {
+      await api.selectTVShowCandidate(props.csrfToken, itemId, candidate.id)
+      await refreshTVShows(query.value)
+      if (selectedTvSelection.value?.showId === itemId) catalogRevision.value += 1
+    } else {
+      await api.selectCandidate(props.csrfToken, itemId, candidate.id)
+      await refreshMedia(query.value)
+      if (selectedMovieId.value === itemId) catalogRevision.value += 1
+    }
+    if (autoMatched) {
+      const yearLabel = candidate.year ? ` (${candidate.year})` : ''
+      statusNotice.value = `${props.labels.autoScrapeMatched || 'Auto-matched'}: ${candidate.title}${yearLabel}`
+    }
+  } catch (caught) {
+    error.value = caught instanceof Error ? caught.message : 'Unable to scrape item'
+  } finally {
+    applyingCandidate.value = false
+    if (contextScraper.value === modal) contextScraper.value = null
+  }
+}
+
+async function autoScrape(mediaType: ScrapeType, item: MediaItem | TVShow) {
+  if (scrapeBlocked(mediaType, item.id)) return
+  const generation = ++scrapeGeneration
+  error.value = null
+  statusNotice.value = null
+  try {
+    const title = item.title || item.titleHint
+    const year = item.year ?? item.yearHint
+    const searchCandidates = mediaType === 'movie' ? api.candidates : api.tvShowCandidates
+    const res = await searchCandidates(item.id, title)
+    if (generation !== scrapeGeneration) return
+    const list = res.items || []
+    const match = pickConfidentCandidate(list, title, year)
+    if (match) {
+      await applyScrapedCandidate(mediaType, item.id, match, true)
+    } else {
+      openScraper(mediaType, item, list)
+    }
+  } catch (caught) {
+    if (generation === scrapeGeneration) error.value = caught instanceof Error ? caught.message : 'Unable to search candidates'
+  }
+}
+
 onMounted(async () => {
   await refresh()
 })
@@ -67,6 +209,7 @@ onMounted(async () => {
 <template>
   <div class="workspace-shell">
     <p v-if="error" class="workspace-alert" role="alert">{{ error }}</p>
+    <p v-else-if="statusNotice" class="workspace-notice" role="status">{{ statusNotice }}</p>
     <!-- If no sources exist -->
     <div v-if="!hasSources && !hasSelection" class="source-onboarding">
       <div class="onboarding-card">
@@ -94,11 +237,17 @@ onMounted(async () => {
           :labels="labels"
           @search="search"
           @select="emit('selectMovie', $event)"
+          @open-tab="(id, tab) => emit('selectMovie', id, tab)"
+          @scrape="openScraper('movie', $event)"
+          @auto-scrape="autoScrape('movie', $event)"
+          @delete="removeMovieRecord"
+          @copy-path="copyPath"
           @scan="scanSources"
         />
         <MovieInspector
+          ref="movieInspector"
           :key="selectedMovieId ?? 'no-selection'"
-          :scan-revision="scanRevision"
+          :scan-revision="scanRevision + catalogRevision"
           :item-id="selectedMovieId"
           :active-tab="activeTab"
           :csrf-token="csrfToken"
@@ -118,11 +267,18 @@ onMounted(async () => {
           :labels="labels"
           @search="search"
           @select="emit('selectTvSelection', $event)"
+          @open-tab="(selection, tab) => emit('selectTvSelection', selection, tab)"
+          @scrape-show="openScraper('tv', $event)"
+          @auto-scrape-show="autoScrape('tv', $event)"
+          @delete-show="removeTvShowRecord"
+          @delete-episode="removeTvEpisodeRecord"
+          @copy-path="copyPath"
           @scan="scanSources"
         />
         <TVShowInspector
+          ref="tvInspector"
           :key="selectedTvSelection?.showId ?? 'no-selection'"
-          :scan-revision="scanRevision"
+          :scan-revision="scanRevision + catalogRevision"
           :selection="selectedTvSelection"
           @metadata-saved="refreshTVShows(query)"
           :active-tab="activeTab"
@@ -133,6 +289,20 @@ onMounted(async () => {
         />
       </template>
     </div>
+
+    <ScraperModal
+      v-if="contextScraper"
+      :key="`${contextScraper.mediaType}-${contextScraper.itemId}`"
+      :item-id="contextScraper.itemId"
+      :item-title="contextScraper.itemTitle"
+      :item-year="contextScraper.itemYear"
+      :disabled="!!scrapeBlocked(contextScraper.mediaType, contextScraper.itemId)"
+      :initial-candidates="contextScraper.initialCandidates"
+      :media-type="contextScraper.mediaType"
+      :labels="labels"
+      @select="applyScrapedCandidate(contextScraper.mediaType, contextScraper.itemId, $event)"
+      @close="contextScraper = null"
+    />
   </div>
 </template>
 
@@ -156,6 +326,16 @@ onMounted(async () => {
   overflow-wrap: anywhere;
   color: var(--error, #ffb4ab);
   background: var(--surface-container, #191f31);
+}
+
+.workspace-notice {
+  flex: none;
+  margin: 0;
+  padding: 8px 12px;
+  font-size: 12px;
+  color: var(--secondary, #4edea3);
+  background: var(--surface-container, #191f31);
+  border-bottom: 1px solid var(--outline-variant, #2e3447);
 }
 
 .split-pane-layout {
