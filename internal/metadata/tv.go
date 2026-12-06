@@ -145,6 +145,7 @@ func (s *Service) TVRecord(ctx context.Context, showID int64) (TVRecord, error) 
 // persisting or changing them. It is used only when no selected draft exists.
 func (s *Service) ReadExistingTVNFO(showID int64, inputs []TVNFOInput) (TVRecord, bool, error) {
 	record := normalizedTV(TVRecord{ShowID: showID, Provider: "nfo"})
+	seenEpisodes := make(map[[2]int]bool)
 	found := false
 	for _, input := range inputs {
 		contents, exists, err := readRegularNFO(input.TargetPath)
@@ -160,8 +161,8 @@ func (s *Service) ReadExistingTVNFO(showID int64, inputs []TVNFOInput) (TVRecord
 			if err != nil {
 				return TVRecord{}, false, fmt.Errorf("parse existing TV show NFO: %w", err)
 			}
-			if show.Title == "" {
-				return TVRecord{}, false, errors.New("existing TV show NFO has no title")
+			if strings.TrimSpace(show.Title) == "" {
+				continue
 			}
 			record.Title, record.OriginalTitle, record.Year, record.Overview = show.Title, show.OriginalTitle, show.Year, show.Plot
 			record.ProviderID, record.TVDBID, record.Genres, record.PosterURL, record.BackdropURL = show.TMDbID, show.TVDBID, show.Genres, show.PosterURL, show.BackdropURL
@@ -172,6 +173,11 @@ func (s *Service) ReadExistingTVNFO(showID int64, inputs []TVNFOInput) (TVRecord
 			if err != nil {
 				return TVRecord{}, false, fmt.Errorf("parse existing episode NFO: %w", err)
 			}
+			key := [2]int{episode.Season, episode.Episode}
+			if seenEpisodes[key] {
+				continue
+			}
+			seenEpisodes[key] = true
 			record.Episodes = append(record.Episodes, TVEpisodeDetails{SeasonNumber: episode.Season, EpisodeNumber: episode.Episode, Title: episode.Title, Overview: episode.Plot, AirDate: episode.AirDate, RuntimeMinutes: episode.Runtime, StillURL: episode.StillURL})
 			found = true
 		}

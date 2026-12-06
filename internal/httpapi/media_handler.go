@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"context"
 	"encoding/base64"
 	"errors"
 	"io"
@@ -487,4 +488,29 @@ func (s *server) getMediaArtworkPreview(w http.ResponseWriter, r *http.Request) 
 		w.Header().Set("Content-Length", strconv.FormatInt(preview.ContentLength, 10))
 	}
 	_, _ = io.Copy(w, preview.Body)
+}
+
+func (s *server) deleteMedia(w http.ResponseWriter, r *http.Request) {
+	s.deleteCatalog(w, r, s.library.DeleteMediaItem)
+}
+
+func (s *server) deleteCatalog(w http.ResponseWriter, r *http.Request, remove func(context.Context, int64) error) {
+	if _, ok := s.requireSession(w, r, true); !ok {
+		return
+	}
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil || id < 1 {
+		writeError(w, http.StatusBadRequest, "invalid_id", "Invalid catalog id")
+		return
+	}
+	if err := remove(r.Context(), id); err != nil {
+		if errors.Is(err, library.ErrCatalogItemNotFound) {
+			writeError(w, http.StatusNotFound, "catalog_not_found", "Catalog item not found")
+			return
+		}
+		s.logger.Error("Catalog removal failed", "id", id, "error", err)
+		writeError(w, http.StatusInternalServerError, "internal_error", "Unable to remove catalog item")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"deleted": true, "id": id})
 }

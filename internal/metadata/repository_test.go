@@ -97,6 +97,11 @@ func TestMetadataRepositoryTVRecordCRUD(t *testing.T) {
 		t.Fatalf("SaveTVRecord failed: %v", err)
 	}
 
+	// An NFO import started before the draft was saved must preserve its episodes too.
+	if err := repo.SaveTVRecord(ctx, TVRecord{ShowID: 1, Provider: "nfo", Title: "Stale sidecar"}); err != nil {
+		t.Fatal(err)
+	}
+
 	got, err := repo.GetTVRecord(ctx, 1)
 	if err != nil {
 		t.Fatalf("GetTVRecord failed: %v", err)

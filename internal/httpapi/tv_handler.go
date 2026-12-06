@@ -77,19 +77,24 @@ func (s *server) getTVShow(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		fromNFO, found, readErr := s.metadata.ReadExistingTVNFO(id, tvNFOInputs(root, result))
+		origin = "empty"
 		if readErr != nil {
 			writeError(w, http.StatusBadRequest, "nfo_read_failed", readErr.Error())
 			return
 		}
 		if found {
-			metadata, err = s.metadata.SaveTV(r.Context(), fromNFO)
-			if err != nil {
-				writeError(w, http.StatusInternalServerError, "internal_error", "Unable to cache local TV metadata")
-				return
-			}
 			origin = "nfo"
-		} else {
-			origin = "empty"
+			metadata = fromNFO
+			if strings.TrimSpace(fromNFO.Title) != "" {
+				if saved, err := s.metadata.SaveTV(r.Context(), fromNFO); err != nil {
+					s.logger.Warn("Unable to cache local TV metadata", "show_id", id, "error", err)
+				} else {
+					metadata = saved
+					if saved.Provider != "nfo" {
+						origin = "draft"
+					}
+				}
+			}
 		}
 	}
 	for _, asset := range result.Artwork {
@@ -643,4 +648,8 @@ func tvSeasonNFOInputs(root string, detail library.TVShowDetail, seasonNumber in
 func tvEpisodeNFOInput(root string, episode library.TVEpisode) metadata.TVNFOInput {
 	absolute := filepath.Join(root, episode.RelativePath)
 	return metadata.TVNFOInput{MediaItemID: episode.ID, Kind: "episode", SeasonNumber: episode.SeasonNumber, EpisodeNumber: episode.EpisodeStart, TargetPath: strings.TrimSuffix(absolute, filepath.Ext(absolute)) + ".nfo"}
+}
+
+func (s *server) deleteTVShow(w http.ResponseWriter, r *http.Request) {
+	s.deleteCatalog(w, r, s.library.DeleteTVShow)
 }

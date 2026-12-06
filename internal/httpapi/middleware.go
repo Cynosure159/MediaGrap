@@ -14,6 +14,8 @@ import (
 
 // LibraryService defines the subset of library methods needed by httpapi handlers.
 type LibraryService interface {
+	DeleteTVShow(context.Context, int64) error
+	DeleteMediaItem(context.Context, int64) error
 	MissingPaths(context.Context, int64, int64) (library.PathPage, error)
 	QueueRelocation(context.Context, int64, string) (library.Job, error)
 	ApplyRelocation(context.Context, int64, int64) (int64, error)
