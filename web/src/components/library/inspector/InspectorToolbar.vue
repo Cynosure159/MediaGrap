@@ -416,7 +416,7 @@ const emit = defineEmits<{
   to { transform: rotate(360deg); }
 }
 
-@media (max-width: 700px) {
+@media (max-width: 760px) {
   .mobile-back-btn {
     display: inline-flex;
   }

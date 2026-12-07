@@ -422,4 +422,11 @@ onMounted(initialize)
     padding: 16px;
   }
 }
+
+@media (max-width: 1100px) {
+  .workspace-main-column { width: 100%; }
+}
+.console-top-toolbar { background: var(--surface-container-low); }
+.console-body-scroll { padding: clamp(12px, 2vw, 26px); }
+
 </style>

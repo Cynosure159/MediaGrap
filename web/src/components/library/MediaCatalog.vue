@@ -364,7 +364,7 @@ function handleContextAction(actionId: string) {
           <div class="title-primary" :title="item.title || item.titleHint">
             {{ item.title || item.titleHint }}
           </div>
-          <div class="title-sub" :title="item.relativePath">
+          <div v-if="getDirectoryPath(item.relativePath) !== (item.title || item.titleHint)" class="title-sub" :title="item.relativePath">
             {{ getDirectoryPath(item.relativePath) }}
           </div>
           <div class="row-meta">
@@ -424,7 +424,7 @@ function handleContextAction(actionId: string) {
 .catalog-panel {
   width: var(--catalog-width, 320px);
   min-width: var(--catalog-width, 320px);
-  height: 100vh;
+  height: 100%;
   background: var(--surface-container, #191f31);
   border-right: 1px solid var(--outline-variant, #2e3447);
   display: flex;
@@ -638,13 +638,13 @@ function handleContextAction(actionId: string) {
 }
 
 .media-row--active {
-  background: var(--surface-container-highest, #2e3447) !important;
+  background: color-mix(in srgb, var(--primary-container) 24%, var(--surface-container)) !important;
   border-left-color: var(--primary, #c0c1ff) !important;
 }
 
 .thumb-box {
   position: relative;
-  width: 30px;
+  width: 40px;
   height: 44px;
   border-radius: var(--radius-sm, 0.25rem);
   overflow: hidden;

@@ -77,6 +77,8 @@ async function copyXml() {
 
 .workshop-header {
   display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
   align-items: center;
   justify-content: space-between;
   padding-bottom: 4px;
@@ -97,6 +99,7 @@ async function copyXml() {
 
 .workshop-actions {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 8px;
 }

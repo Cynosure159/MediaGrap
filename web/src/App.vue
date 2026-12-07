@@ -136,7 +136,7 @@ onMounted(initialize)
 
 .loading-screen {
   width: 100vw;
-  height: 100vh;
+  height: 100dvh;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -161,7 +161,7 @@ onMounted(initialize)
 
 .app-shell {
   width: 100vw;
-  height: 100vh;
+  height: 100dvh;
   overflow: hidden;
   background: var(--surface-base, #0c1324);
   display: flex;
@@ -170,7 +170,7 @@ onMounted(initialize)
 .app-main-content {
   margin-left: var(--sidebar-width, 64px);
   flex: 1;
-  height: 100vh;
+  height: 100dvh;
   min-width: 0;
   overflow: hidden;
   display: flex;
@@ -178,10 +178,11 @@ onMounted(initialize)
 
 /* ── Mobile Layout ────────────────────────────────────────── */
 @media (max-width: 768px) {
+  .source-download { bottom: env(safe-area-inset-bottom); font-size: 9px; line-height: 12px; padding-block: 0; }
   .app-shell {
     display: flex;
     flex-direction: column;
-    height: 100vh;
+    height: 100dvh;
     width: 100vw;
     max-width: 100vw;
     overflow: hidden;
@@ -190,6 +191,7 @@ onMounted(initialize)
 
   .app-main-content {
     margin-left: 0;
+    padding-bottom: calc(var(--mobile-nav-height) + env(safe-area-inset-bottom));
     flex: 1;
     height: 100%;
     min-height: 0;

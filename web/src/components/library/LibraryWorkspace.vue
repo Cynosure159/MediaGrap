@@ -309,7 +309,7 @@ onMounted(async () => {
 <style scoped>
 .workspace-shell {
   width: 100%;
-  height: 100vh;
+  height: 100%;
   overflow: hidden;
   background: var(--surface-base, #0c1324);
   display: flex;
@@ -395,28 +395,7 @@ onMounted(async () => {
   .split-pane-layout :deep(.catalog-panel) {
     width: 100%;
     min-width: 100%;
-    height: calc(100dvh - 60px);
     border-right: none;
-  }
-
-  .workspace-shell {
-    height: auto;
-    min-height: 100vh;
-    overflow-x: hidden;
-    width: 100%;
-    max-width: 100vw;
-    box-sizing: border-box;
-  }
-
-  .split-pane-layout {
-    display: block;
-    height: auto;
-    min-height: 100vh;
-    padding-bottom: 60px;
-    width: 100%;
-    max-width: 100vw;
-    overflow-x: hidden;
-    box-sizing: border-box;
   }
 
   .split-pane-layout.mobile-show-detail :deep(.catalog-panel) {

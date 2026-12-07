@@ -170,6 +170,7 @@ const emit = defineEmits<{ applied: [] }>()
 
 <style scoped>
 .artwork-workshop-view {
+  container-type: inline-size;
   display: flex;
   flex-direction: column;
   gap: 16px;
@@ -178,6 +179,8 @@ const emit = defineEmits<{ applied: [] }>()
 
 .workshop-header {
   display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
   align-items: center;
   justify-content: space-between;
   padding-bottom: 4px;
@@ -359,7 +362,7 @@ const emit = defineEmits<{ applied: [] }>()
   padding: 12px 14px;
 }
 
-@media (max-width: 900px) {
+@container (max-width: 620px) {
   .artwork-layout-grid {
     grid-template-columns: 1fr;
   }

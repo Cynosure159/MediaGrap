@@ -249,10 +249,10 @@ const emit = defineEmits<{
     right: 0;
     width: 100%;
     height: auto;
-    min-height: 0;
+    min-height: calc(var(--mobile-nav-height) + env(safe-area-inset-bottom));
     flex-direction: row;
     justify-content: space-around;
-    padding: 0.35rem 0.5rem calc(0.35rem + env(safe-area-inset-bottom));
+    padding: 0.35rem 0.5rem calc(16px + env(safe-area-inset-bottom));
     border-right: none;
     border-top: 1px solid var(--outline-variant, #2e3447);
     z-index: 50;

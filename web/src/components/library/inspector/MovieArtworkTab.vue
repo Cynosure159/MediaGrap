@@ -301,6 +301,7 @@ const resolvedBannerUrl = computed(() => {
 
 <style scoped>
 .artwork-workshop-view {
+  container-type: inline-size;
   display: flex;
   flex-direction: column;
   gap: 16px;
@@ -312,12 +313,14 @@ const resolvedBannerUrl = computed(() => {
 .artwork-entry-card strong { color: var(--on-surface, #dce1fb); font-size: 13px; }
 .artwork-entry-card span { overflow: hidden; color: var(--on-surface-variant, #c7c4d7); font-size: 11px; text-overflow: ellipsis; white-space: nowrap; }
 
-@media (max-width: 700px) {
+@container (max-width: 520px) {
   .artwork-entry-card { align-items: stretch; flex-direction: column; }
 }
 
 .workshop-header {
   display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
   align-items: center;
   justify-content: space-between;
   padding-bottom: 4px;
@@ -338,6 +341,7 @@ const resolvedBannerUrl = computed(() => {
 
 .workshop-actions {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 8px;
 }
@@ -563,7 +567,7 @@ const resolvedBannerUrl = computed(() => {
   letter-spacing: 0.05em;
 }
 
-@media (max-width: 900px) {
+@container (max-width: 620px) {
   .artwork-layout-grid {
     grid-template-columns: 1fr;
   }

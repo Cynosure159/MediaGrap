@@ -223,7 +223,7 @@ function isEpisodeActive(seasonNumber: number, episodeId: number): boolean {
 }
 
 .media-row--active {
-  background: var(--surface-container-highest, #2e3447) !important;
+  background: color-mix(in srgb, var(--primary-container) 24%, var(--surface-container)) !important;
   border-left-color: var(--primary, #c0c1ff) !important;
 }
 
@@ -257,7 +257,7 @@ function isEpisodeActive(seasonNumber: number, episodeId: number): boolean {
 .thumb-box {
   position: relative;
   width: 40px;
-  height: 56px;
+  height: 48px;
   border-radius: var(--radius-sm, 0.25rem);
   overflow: hidden;
   background: var(--surface-container-lowest, #070d1f);
@@ -481,7 +481,7 @@ function isEpisodeActive(seasonNumber: number, episodeId: number): boolean {
 }
 
 .episode-row--active {
-  background: var(--surface-container-highest, #2e3447) !important;
+  background: color-mix(in srgb, var(--primary-container) 24%, var(--surface-container)) !important;
   border-left-color: var(--primary, #c0c1ff) !important;
 }
 

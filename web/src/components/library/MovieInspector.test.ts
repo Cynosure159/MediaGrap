@@ -225,20 +225,20 @@ describe("MovieInspector persisted field locks", () => {
     vi.mocked(api.applyNfo).mockResolvedValue(undefined as never);
     const wrapper = shallowMount(MovieInspector, {
       props: { itemId: 1, csrfToken: "", labels },
-      global: { stubs: { MovieOverviewTab: false } },
+      global: { stubs: { MovieOverviewTab: false, InspectorHero: false } },
     });
     try {
       await flushPromises();
-      const posterSources = () => wrapper.findAll("img.poster-img").map(image => image.attributes("src"));
+      const posterSources = () => wrapper.get("picture source").attributes("srcset");
       const draft = () => wrapper.findComponent({ name: "MovieOverviewTab" }).props("draft") as MovieDraft;
-      expect(posterSources()).toEqual(["/poster/1", "/poster/1"]);
+      expect(posterSources()).toBe("/poster/1");
       expect(draft().posterUrl).toBe(providerPoster);
       expect(draft().lockedFields).toContain("posterUrl");
 
       persisted.item.posterUrl = "/poster/1-updated";
       await wrapper.setProps({ scanRevision: 1 });
       await flushPromises();
-      expect(posterSources()).toEqual(["/poster/1-updated", "/poster/1-updated"]);
+      expect(posterSources()).toBe("/poster/1-updated");
       expect(draft().posterUrl).toBe(providerPoster);
       expect(draft().lockedFields).toEqual(persisted.metadata.lockedFields);
       expect(api.saveMetadata).not.toHaveBeenCalled();
@@ -254,7 +254,7 @@ describe("MovieInspector persisted field locks", () => {
       });
       expect(api.saveMetadata).toHaveBeenCalledExactlyOnceWith("", 1, savedArtwork);
       expect(api.previewNfo).toHaveBeenCalledExactlyOnceWith("", 1, savedArtwork);
-      expect(posterSources()).toEqual(["/poster/1-updated", "/poster/1-updated"]);
+      expect(posterSources()).toBe("/poster/1-updated");
       expect(draft().posterUrl).toBe(providerPoster);
       expect(draft().lockedFields).toContain("posterUrl");
     } finally {

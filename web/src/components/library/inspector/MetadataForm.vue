@@ -109,7 +109,7 @@ const genresInput = computed({
 .meta-blocks-grid {
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-  gap: 12px;
+  gap: 0 20px;
   width: 100%;
   max-width: 100%;
   min-width: 0;
@@ -117,14 +117,12 @@ const genresInput = computed({
 }
 
 .meta-card {
-  background: var(--surface-container, #191f31);
-  border: 1px solid var(--outline-variant, #2e3447);
-  border-radius: var(--radius-lg, 0.5rem);
-  padding: 10px 14px;
+  border-bottom: 1px solid var(--border-subtle);
+  padding: 9px 2px;
+  min-height: 46px;
   display: flex;
   flex-direction: column;
   gap: 4px;
-  min-height: 58px;
   justify-content: center;
   min-width: 0;
   max-width: 100%;
@@ -160,7 +158,7 @@ const genresInput = computed({
   color: var(--on-surface, #dce1fb);
   overflow: hidden;
   text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
 }
 
 .meta-val-highlight {
@@ -225,4 +223,5 @@ const genresInput = computed({
     gap: 8px;
   }
 }
+
 </style>

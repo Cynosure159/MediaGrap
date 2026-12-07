@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import type { MediaInspection, TVShowDetail, TVEpisode, TVSelection } from '@/api/types'
+import InspectorHero from './InspectorHero.vue'
 import TechSpecGrid from './TechSpecGrid.vue'
 
 export interface TVDraft {
@@ -31,6 +32,7 @@ const props = withDefaults(defineProps<{
   selection: TVSelection | null
   detail: TVShowDetail
   draft: TVDraft
+  backdropUrl?: string
   isEditing: boolean
   resolvedPosterUrl: string
   selectedUnitTitle: string
@@ -119,7 +121,7 @@ const streamSummary = computed(() => {
 <template>
   <section class="overview-view">
     <!-- Hero Title & Identity -->
-    <div class="hero-banner">
+    <InspectorHero :poster="resolvedPosterUrl" :backdrop="backdropUrl || ''">
       <div class="hero-main-group">
         <div class="title-cluster">
           <template v-if="!isEditing">
@@ -161,44 +163,9 @@ const streamSummary = computed(() => {
         </p>
       </div>
 
-      <!-- Mobile Poster on the right -->
-      <div class="poster-container mobile-hero-poster">
-        <div class="compact-poster-card group">
-          <img
-            v-if="resolvedPosterUrl"
-            :src="resolvedPosterUrl"
-            :alt="draft.title || 'Poster'"
-            class="poster-img"
-          />
-          <div v-else class="poster-empty">
-            <svg viewBox="0 0 24 24" fill="currentColor" width="24" height="24" opacity="0.3">
-              <path d="M21 3H3c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h5v2h8v-2h5c1.1 0 1.99-.9 1.99-2L23 5c0-1.1-.9-2-2-2zm0 14H3V5h18v12z"/>
-            </svg>
-            <span>{{ labels.noPosterLoaded || '未加载海报' }}</span>
-          </div>
-        </div>
-      </div>
-    </div>
+    </InspectorHero>
 
     <div class="overview-body-layout">
-      <!-- Desktop Poster on Left -->
-      <div class="poster-container desktop-body-poster">
-        <div class="compact-poster-card group">
-          <img
-            v-if="resolvedPosterUrl"
-            :src="resolvedPosterUrl"
-            :alt="draft.title || 'Poster'"
-            class="poster-img"
-          />
-          <div v-else class="poster-empty">
-            <svg viewBox="0 0 24 24" fill="currentColor" width="32" height="32" opacity="0.3">
-              <path d="M21 3H3c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h5v2h8v-2h5c1.1 0 1.99-.9 1.99-2L23 5c0-1.1-.9-2-2-2zm0 14H3V5h18v12z"/>
-            </svg>
-            <span>{{ labels.noPosterLoaded || '未加载海报' }}</span>
-          </div>
-        </div>
-      </div>
-
       <div class="details-container">
         <div class="meta-blocks-grid">
           <div class="meta-card">
@@ -365,23 +332,14 @@ const streamSummary = computed(() => {
   max-width: 100%;
   min-width: 0;
   box-sizing: border-box;
-  overflow-x: hidden;
+  overflow-x: clip;
+  flex-shrink: 0;
 }
 
-.hero-banner,
 .overview-body-layout,
 .seasons-container {
   position: relative;
   z-index: 1;
-}
-
-.hero-banner {
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-  width: 100%;
-  max-width: 100%;
-  min-width: 0;
 }
 
 .hero-main-group {
@@ -394,16 +352,6 @@ const streamSummary = computed(() => {
   flex: 1;
 }
 
-.poster-container.mobile-hero-poster {
-  display: none;
-}
-
-.poster-container.desktop-body-poster {
-  display: block;
-  width: 180px;
-  flex-shrink: 0;
-}
-
 .title-cluster {
   display: flex;
   flex-direction: column;
@@ -411,7 +359,8 @@ const streamSummary = computed(() => {
 }
 
 .main-title {
-  font-size: 26px;
+  font-size: clamp(30px, 3.6vw, 58px);
+  font-family: Georgia, "Songti SC", serif;
   font-weight: 800;
   color: var(--on-surface, #dce1fb);
   line-height: 1.2;
@@ -450,7 +399,7 @@ const streamSummary = computed(() => {
 .meta-strip {
   display: flex;
   align-items: center;
-  justify-content: space-between;
+  justify-content: flex-start;
   gap: 8px;
   flex-wrap: wrap;
 }
@@ -518,54 +467,8 @@ const streamSummary = computed(() => {
 
 .overview-body-layout {
   display: grid;
-  grid-template-columns: 200px 1fr;
+  grid-template-columns: minmax(0, 1fr);
   gap: 20px;
-}
-
-.poster-container {
-  display: flex;
-  flex-direction: column;
-}
-
-.compact-poster-card {
-  width: 100%;
-  aspect-ratio: 2 / 3;
-  background: var(--surface-container, #191f31);
-  border: 1px solid var(--outline-variant, #2e3447);
-  border-radius: var(--radius-lg, 0.5rem);
-  overflow: hidden;
-  position: relative;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-}
-
-.poster-img {
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
-}
-
-.poster-empty {
-  color: var(--outline, #908fa0);
-  font-size: 11px;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 8px;
-}
-
-.poster-res-badge {
-  position: absolute;
-  bottom: 6px;
-  right: 6px;
-  font-size: 9px;
-  font-weight: 700;
-  background: rgba(0, 0, 0, 0.7);
-  color: #ffffff;
-  padding: 2px 6px;
-  border-radius: 3px;
-  border: 1px solid rgba(255, 255, 255, 0.1);
 }
 
 .details-container {
@@ -581,7 +484,7 @@ const streamSummary = computed(() => {
 .meta-blocks-grid {
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-  gap: 10px;
+  gap: 0 20px;
   width: 100%;
   max-width: 100%;
   min-width: 0;
@@ -589,10 +492,9 @@ const streamSummary = computed(() => {
 }
 
 .meta-card {
-  background: var(--surface-container, #191f31);
-  border: 1px solid var(--outline-variant, #2e3447);
-  border-radius: var(--radius-md, 0.375rem);
-  padding: 8px 12px;
+  border-bottom: 1px solid var(--border-subtle);
+  padding: 9px 2px;
+  min-height: 46px;
   display: flex;
   flex-direction: column;
   gap: 4px;
@@ -618,7 +520,7 @@ const streamSummary = computed(() => {
 .meta-val {
   font-size: 13px;
   color: var(--on-surface, #dce1fb);
-  white-space: nowrap;
+  overflow-wrap: anywhere;
   overflow: hidden;
   text-overflow: ellipsis;
   max-width: 100%;
@@ -835,6 +737,7 @@ const streamSummary = computed(() => {
 
 .episode-table {
   width: 100%;
+  table-layout: fixed;
   border-collapse: collapse;
   font-size: 12px;
 }
@@ -878,6 +781,7 @@ const streamSummary = computed(() => {
 }
 
 .ep-title-main {
+  overflow-wrap: anywhere;
   font-weight: 600;
   color: var(--on-surface, #dce1fb);
 }
@@ -901,16 +805,6 @@ const streamSummary = computed(() => {
 }
 
 @media (max-width: 768px) {
-  .overview-view {
-    padding-bottom: calc(72px + env(safe-area-inset-bottom, 0px));
-  }
-
-  .hero-banner {
-    display: flex;
-    flex-direction: row;
-    align-items: flex-start;
-    gap: 14px;
-  }
 
   .hero-main-group {
     flex: 1;
@@ -918,23 +812,7 @@ const streamSummary = computed(() => {
   }
 
   .main-title {
-    font-size: 19px;
-  }
-
-  .poster-container.mobile-hero-poster {
-    display: block;
-    width: 105px;
-    flex-shrink: 0;
-  }
-
-  .poster-container.mobile-hero-poster .compact-poster-card {
-    width: 105px;
-    height: 157px;
-    box-shadow: 0 4px 14px rgba(0, 0, 0, 0.4);
-  }
-
-  .poster-container.desktop-body-poster {
-    display: none;
+    font-size: 32px;
   }
 
   .overview-body-layout {
@@ -942,8 +820,16 @@ const streamSummary = computed(() => {
     gap: 14px;
   }
 
-  .episode-table-container {
-    overflow-x: auto;
-  }
+  .col-code { width: 62px; }
+  .col-res { width: 56px; }
+  .col-status { width: 40px; }
+  .episode-table :is(th, td) { padding-inline: 6px; }
 }
+
+.hero-main-group { max-width: 46rem; }
+.title-cluster { gap: 4px; }
+
+.main-title { overflow-wrap: anywhere; }
+.sub-title { letter-spacing: .08em; }
+
 </style>

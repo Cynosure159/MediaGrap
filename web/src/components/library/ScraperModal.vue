@@ -66,7 +66,7 @@ onMounted(() => {
 <template>
   <Teleport to="body">
     <div class="modal-backdrop" @click.self="emit('close')" @keydown.esc="emit('close')">
-      <div class="scraper-modal" role="dialog" aria-modal="true">
+      <div class="scraper-modal" role="dialog" aria-modal="true" aria-labelledby="scraper-modal-heading">
         <div class="drawer-handle" aria-hidden="true"></div>
         <!-- ── Modal Header ─────────────────────────────────────────── -->
       <header class="modal-header">
@@ -77,7 +77,7 @@ onMounted(() => {
             </svg>
           </div>
           <div>
-            <h2 class="modal-title">{{ labels.scraperMatchTitle || '刮削匹配 (TMDb)' }}</h2>
+            <h2 id="scraper-modal-heading" class="modal-title">{{ labels.scraperMatchTitle || '刮削匹配 (TMDb)' }}</h2>
             <p class="modal-subtitle" :title="itemTitle">{{ itemTitle }}</p>
           </div>
         </div>
@@ -97,7 +97,7 @@ onMounted(() => {
         v-model="searchQuery"
         :is-searching="isSearching"
         :placeholder="labels.searchKeyword || '输入电影/剧集名称或关键词搜索...'"
-        :search-label="labels.search || '搜索'"
+        :search-label="labels.searchAction || '搜索'"
         :searching-label="labels.searching || '搜索中...'"
         @search="performSearch"
       />
@@ -199,7 +199,7 @@ onMounted(() => {
             <circle cx="11" cy="11" r="8" />
             <line x1="21" y1="21" x2="16.65" y2="16.65" />
           </svg>
-          <p class="empty-title">{{ labels.noMatchesFound || '未找到匹配的电影' }}</p>
+          <p class="empty-title">{{ labels.noCandidates || '未找到匹配的电影' }}</p>
           <p class="empty-desc">{{ labels.tryRefineKeywords || '请尝试调整上方搜索框中的片名关键词或重新搜索。' }}</p>
         </div>
       </div>
@@ -233,7 +233,7 @@ onMounted(() => {
   border-radius: var(--radius-xl, 0.75rem);
   width: 100%;
   max-width: 860px;
-  max-height: 85vh;
+  max-height: 85dvh;
   display: flex;
   flex-direction: column;
   box-shadow: 0 25px 50px -12px rgba(0, 0, 0, 0.7);
@@ -619,7 +619,7 @@ onMounted(() => {
   .scraper-modal {
     width: 100%;
     max-width: 100%;
-    max-height: 92vh;
+    max-height: 92dvh;
     border-radius: var(--radius-xl, 0.75rem) var(--radius-xl, 0.75rem) 0 0;
     border-bottom: none;
     animation: slideUp 0.25s cubic-bezier(0.16, 1, 0.3, 1);

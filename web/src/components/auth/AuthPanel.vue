@@ -203,4 +203,14 @@ function submit() {
   font-weight: 600;
   cursor: pointer;
 }
+
+.auth-panel {
+  height: 100dvh;
+  min-height: 0;
+  overflow-y: auto;
+  place-items: safe center;
+  background: radial-gradient(ellipse at 50% 20%, var(--surface-container-high), var(--surface-base) 72%);
+}
+.auth-card { background: var(--surface-container); border-top: 2px solid var(--primary); }
+
 </style>

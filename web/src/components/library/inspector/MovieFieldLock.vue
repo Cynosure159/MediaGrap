@@ -46,4 +46,8 @@ const emit = defineEmits<{ toggle: [field: string] }>()
 @media (max-width: 768px) {
   .field-lock { min-height: 44px; }
 }
+
+.field-lock:disabled { padding: 2px; min-height: 0; height: auto; background: transparent; border-color: transparent; }
+.field-lock:disabled span { display: none; }
+
 </style>

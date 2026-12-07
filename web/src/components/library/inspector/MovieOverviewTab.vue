@@ -2,6 +2,7 @@
 import { computed } from 'vue'
 import * as api from '@/api/library'
 import type { CastMember, MediaInspection, MediaItem } from '@/api/types'
+import InspectorHero from './InspectorHero.vue'
 import TechSpecGrid from './TechSpecGrid.vue'
 import MetadataForm from './MetadataForm.vue'
 import MovieFieldLock from './MovieFieldLock.vue'
@@ -28,6 +29,7 @@ export interface MovieDraft {
 const props = withDefaults(defineProps<{
   draft: MovieDraft
   item: MediaItem
+  backdropUrl?: string
   isEditing: boolean
   locksDisabled?: boolean
   labels: Record<string, string>
@@ -94,9 +96,9 @@ const streamSummary = computed(() => {
 
 <template>
   <section class="overview-view">
-    <p class="lock-help" role="note">{{ labels.movieLocksHelp || 'Field locks protect against provider replacement only after saving. Manual edits remain allowed. Save & write NFO also writes the file. Cancel discards unsaved lock changes.' }}</p>
+
     <!-- ── 1. Hero Title & Metadata Banner ──────────────────────────── -->
-    <div class="hero-banner">
+    <InspectorHero :poster="resolvedPoster" :backdrop="backdropUrl || ''">
       <div class="hero-main-group">
         <div class="title-cluster">
           <div class="title-field">
@@ -104,7 +106,7 @@ const streamSummary = computed(() => {
             <input v-else v-model="draft.title" type="text" class="edit-title-input" :aria-label="labels.movieTitle" :placeholder="labels.titlePlaceholder" />
             <MovieFieldLock field="title" :field-label="labels.movieTitle || 'Title'" :locked-fields="draft.lockedFields" :disabled="!isEditing || locksDisabled" :labels="labels" @toggle="emit('toggleLock', $event)" />
           </div>
-          <div class="title-field">
+          <div v-if="isEditing || draft.originalTitle || draft.lockedFields.includes('originalTitle')" class="title-field">
             <h2 v-if="!isEditing" class="sub-title">{{ draft.originalTitle || '—' }}</h2>
             <input v-else v-model="draft.originalTitle" type="text" class="edit-subtitle-input" :aria-label="labels.movieOriginalTitle" :placeholder="labels.origTitlePlaceholder" />
             <MovieFieldLock field="originalTitle" :field-label="labels.movieOriginalTitle || 'Original title'" :locked-fields="draft.lockedFields" :disabled="!isEditing || locksDisabled" :labels="labels" @toggle="emit('toggleLock', $event)" />
@@ -140,46 +142,10 @@ const streamSummary = computed(() => {
         </p>
       </div>
 
-      <!-- Mobile Poster on the right -->
-      <div class="poster-container mobile-hero-poster">
-        <div class="compact-poster-card group">
-          <img
-            v-if="resolvedPoster"
-            :src="resolvedPoster"
-            :alt="labels.posterAlt || 'Poster'"
-            class="poster-img"
-          />
-          <div v-else class="poster-empty">
-            <svg viewBox="0 0 24 24" fill="currentColor" width="24" height="24" opacity="0.3">
-              <path d="M18 4l2 4h-3l-2-4h-2l2 4h-3l-2-4H8l2 4H7L5 4H4c-1.1 0-1.99.9-1.99 2L2 18c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V4h-4z"/>
-            </svg>
-            <span>{{ labels.noPosterLoaded || '未加载海报' }}</span>
-          </div>
-        </div>
-      </div>
-    </div>
+    </InspectorHero>
+    <p v-if="isEditing" class="lock-help" role="note">{{ labels.movieLocksHelp || 'Field locks protect against provider replacement only after saving. Manual edits remain allowed. Save & write NFO also writes the file. Cancel discards unsaved lock changes.' }}</p>
 
-    <!-- ── 2. Content Layout (Compact Poster + High Priority Info) ──── -->
     <div class="overview-body-layout">
-      <!-- ── Left: Compact Poster on Desktop (Hidden on Mobile) ──────────────── -->
-      <div class="poster-container desktop-body-poster">
-        <div class="compact-poster-card group">
-          <img
-            v-if="resolvedPoster"
-            :src="resolvedPoster"
-            :alt="labels.posterAlt || 'Poster'"
-            class="poster-img"
-          />
-          <div v-else class="poster-empty">
-            <svg viewBox="0 0 24 24" fill="currentColor" width="32" height="32" opacity="0.3">
-              <path d="M18 4l2 4h-3l-2-4h-2l2 4h-3l-2-4H8l2 4H7L5 4H4c-1.1 0-1.99.9-1.99 2L2 18c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V4h-4z"/>
-            </svg>
-            <span>{{ labels.noPosterLoaded || '未加载海报' }}</span>
-          </div>
-        </div>
-      </div>
-
-      <!-- ── Right: High-Priority Info + Plot + File Info ── -->
       <div class="details-container">
         <!-- ── Top Priority: Core Metadata Grid ── -->
         <MetadataForm :draft="draft" :is-editing="isEditing" :locks-disabled="locksDisabled" :labels="labels" @toggle-lock="emit('toggleLock', $event)" />
@@ -269,10 +235,10 @@ const streamSummary = computed(() => {
   max-width: 100%;
   min-width: 0;
   box-sizing: border-box;
-  overflow-x: hidden;
+  overflow-x: clip;
+  flex-shrink: 0;
 }
 
-.hero-banner,
 .overview-body-layout {
   position: relative;
   z-index: 1;
@@ -289,13 +255,6 @@ const streamSummary = computed(() => {
 }
 
 /* ── 1. Hero Title Banner ─────────────────────────────────────────── */
-.hero-banner {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  min-width: 0;
-  max-width: 100%;
-}
 
 .hero-main-group {
   display: flex;
@@ -305,23 +264,18 @@ const streamSummary = computed(() => {
   flex: 1;
 }
 
-.poster-container.mobile-hero-poster {
-  display: none;
-}
-
-.poster-container.desktop-body-poster {
-  display: block;
-}
-
 .title-cluster {
   display: flex;
-  align-items: baseline;
+  align-items: flex-start;
+  flex-direction: column;
   gap: 12px;
   flex-wrap: wrap;
 }
 
 .main-title {
-  font-size: 22px;
+  overflow-wrap: anywhere;
+  font-family: Georgia, "Songti SC", serif;
+  font-size: clamp(30px, 3.6vw, 58px);
   font-weight: 700;
   color: var(--on-surface, #dce1fb);
   margin: 0;
@@ -360,7 +314,7 @@ const streamSummary = computed(() => {
 .meta-strip {
   display: flex;
   align-items: center;
-  justify-content: space-between;
+  justify-content: flex-start;
   gap: 8px;
   font-size: 12px;
   color: var(--on-surface-variant, #c7c4d7);
@@ -438,54 +392,6 @@ const streamSummary = computed(() => {
 }
 
 /* Poster Container */
-.poster-container {
-  width: 180px;
-  flex-shrink: 0;
-}
-
-.compact-poster-card {
-  width: 180px;
-  height: 270px;
-  aspect-ratio: 2 / 3;
-  background: var(--surface-container, #191f31);
-  border: 1px solid var(--outline-variant, #2e3447);
-  border-radius: var(--radius-md, 0.375rem);
-  overflow: hidden;
-  position: relative;
-  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.3);
-}
-
-.poster-img {
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
-  display: block;
-}
-
-.poster-empty {
-  width: 100%;
-  height: 100%;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: 6px;
-  color: var(--outline, #908fa0);
-  font-size: 11px;
-}
-
-.poster-res-badge {
-  position: absolute;
-  top: 6px;
-  right: 6px;
-  background: rgba(12, 19, 36, 0.85);
-  backdrop-filter: blur(4px);
-  border: 1px solid var(--outline-variant, #2e3447);
-  border-radius: var(--radius-sm, 0.25rem);
-  padding: 1px 5px;
-  font-size: 9px;
-  color: var(--on-surface, #dce1fb);
-}
 
 /* Details Column */
 .details-container {
@@ -660,16 +566,6 @@ const streamSummary = computed(() => {
 }
 
 @media (max-width: 768px) {
-  .overview-view {
-    padding-bottom: calc(72px + env(safe-area-inset-bottom, 0px));
-  }
-
-  .hero-banner {
-    display: flex;
-    flex-direction: row;
-    align-items: flex-start;
-    gap: 14px;
-  }
 
   .hero-main-group {
     flex: 1;
@@ -677,23 +573,7 @@ const streamSummary = computed(() => {
   }
 
   .main-title {
-    font-size: 19px;
-  }
-
-  .poster-container.mobile-hero-poster {
-    display: block;
-    width: 105px;
-    flex-shrink: 0;
-  }
-
-  .poster-container.mobile-hero-poster .compact-poster-card {
-    width: 105px;
-    height: 157px;
-    box-shadow: 0 4px 14px rgba(0, 0, 0, 0.4);
-  }
-
-  .poster-container.desktop-body-poster {
-    display: none;
+    font-size: 32px;
   }
 
   .overview-body-layout {
@@ -707,4 +587,11 @@ const streamSummary = computed(() => {
     width: 100%;
   }
 }
+
+.hero-main-group { max-width: 46rem; }
+.title-cluster { gap: 4px; }
+.title-field { flex-direction: row; align-items: center; }
+.main-title { overflow-wrap: anywhere; }
+.sub-title { letter-spacing: .08em; }
+
 </style>

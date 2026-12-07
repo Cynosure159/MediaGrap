@@ -76,6 +76,7 @@ Tabs: `overview` (default, omitted), `artwork`, `cast`, `nfo`, `files`.
 The maintained UI spec is this section plus [web/src/assets/main.css](../web/src/assets/main.css) and runtime components:
 
 - **Desktop**: 64px fixed icon nav rail + 320px catalog list + flex-1 inspector. Inspector toolbar is 40px tall with 5 workshop tabs (`Overview`, `Artwork`, `Cast`, `NFO Raw`, `File Audit`) and quick actions (`Save & Write NFO`, `Scrape`).
-- **Mobile**: Bottom 4-tab nav (`768px` breakpoint in `AppSidebar`), catalog-to-inspector drill-down (`760px` breakpoint in `LibraryWorkspace`), sticky tabs, and safe-area-aware action bars (`60px + env(safe-area-inset-bottom)`).
+- **Mobile**: Bottom 4-tab nav (`768px` breakpoint in `AppSidebar`), catalog-to-inspector drill-down (`760px` breakpoint in `LibraryWorkspace`), sticky tabs, and safe-area-aware action bars (`--mobile-nav-height + env(safe-area-inset-bottom)`).
+- Movie, show, season, and episode overviews share an artwork header. Wide panes use landscape artwork and phones prefer the portrait image. Missing artwork leaves a compact text header. Editing, file inspection, and operations retain their tool layout.
 - **Theme & typography**: In-app icon `web/public/assets/logo-icon.png`; deep dark slate `#0c1324` base / `#191f31` cards / `#23293c` elevated (with light/system theme support); `Inter` for UI and `JetBrains Mono` for specs, paths, and XML.
 - **Reusable utilities**: `.btn-*`, `.spec-pill`, `.spec-badge`, `.dot-*`, `.card`, `.tab-*`. Always render metadata as plain text (never `v-html`) and maintain English/Chinese locale keys in `useLocale.ts`.

@@ -275,4 +275,12 @@ onUnmounted(operations.disconnect)
     padding: 14px 14px calc(80px + env(safe-area-inset-bottom, 0px));
   }
 }
+
+.console-top-toolbar { background: var(--surface-container-low); }
+.operations-grid { gap: clamp(12px, 1.5vw, 22px); }
+@media (max-width: 600px) {
+  .console-top-toolbar { height: auto; flex-wrap: wrap; padding: 8px 12px; gap: 6px; }
+  .operations-body-scroll { padding: 12px; }
+}
+
 </style>
