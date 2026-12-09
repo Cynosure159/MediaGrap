@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { formatFileSize } from "./formatFileSize"
 import { computed, shallowRef, watch } from 'vue'
 import { useRenamePattern } from '@/composables/useRenamePattern'
 import type { MediaInspection, MediaItem, RenamePlan } from '@/api/types'
@@ -62,13 +63,6 @@ function appendToken(token: string) {
   selectedPreset.value = 'custom'
 }
 
-function formatFileSize(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`
-  if (bytes < 1024 ** 2) return `${(bytes / 1024).toFixed(1)} KB`
-  if (bytes < 1024 ** 3) return `${(bytes / 1024 ** 2).toFixed(1)} MB`
-  return `${(bytes / 1024 ** 3).toFixed(2)} GB`
-}
-
 function warningLabel(warning: string): string {
   return props.labels[`audit_${warning}`] || warning.replaceAll('_', ' ')
 }
@@ -115,7 +109,7 @@ function supplementalStatusLabel(status?: string): string {
         <label class="field-label font-code" for="movie-naming-pattern">{{ labels.patternTemplate || '文件名模板' }}</label>
         <div class="pattern-action-row">
           <input id="movie-naming-pattern" v-model="patternInput" type="text" class="pattern-input font-code" />
-          <button class="btn btn-primary" :disabled="previewLoading" type="button" @click="triggerPreview">
+          <button :class="['btn', renamePlan && !hasConflicts && !isDismissed ? 'btn-outline' : 'btn-primary']" :disabled="previewLoading" type="button" @click="triggerPreview">
             <span v-if="previewLoading" class="btn-spinner"></span>
             <span>{{ previewLoading ? (labels.previewing || '正在计算…') : (labels.dryRunSimulation || '模拟预览') }}</span>
           </button>
@@ -261,7 +255,7 @@ function supplementalStatusLabel(status?: string): string {
         <button class="btn btn-outline" :disabled="previewLoading || isApplying" type="button" @click="triggerPreview">
           {{ labels.dryRunSimulation || '重新模拟' }}
         </button>
-        <button class="btn btn-success" :disabled="isApplying" type="button" @click="emit('applyRename')">
+        <button class="btn btn-primary" :disabled="isApplying" type="button" @click="emit('applyRename')">
           <span v-if="isApplying" class="btn-spinner"></span>
           <span>{{ isApplying ? (labels.loading || '正在执行…') : (labels.executeRename || '执行安全重命名与移动') }}</span>
         </button>
@@ -272,8 +266,6 @@ function supplementalStatusLabel(status?: string): string {
 
 <style scoped>
 .files-workshop-view { display: flex; flex-direction: column; gap: 12px; width: 100%; }
-.workshop-header { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
-.header-left h2 { margin: 0 0 2px; color: var(--on-surface); font-size: 16px; font-weight: 700; }
 .sub-label, .empty-row, .stream-empty { color: var(--on-surface-variant); font-size: 11px; }
 .readonly-badge, .cache-tag { color: var(--secondary); border: 1px solid color-mix(in srgb, var(--secondary) 35%, transparent); border-radius: 4px; padding: 2px 6px; font-size: 9px; font-weight: 600; }
 .structure-card, .supplemental-card, .streams-card, .rename-engine-card, .rename-plan-card { overflow: hidden; border: 1px solid var(--outline-variant); border-radius: var(--radius-md, 0.375rem); background: var(--surface-container); }
@@ -305,7 +297,7 @@ function supplementalStatusLabel(status?: string): string {
 .token-pill:hover { background: var(--surface-container-high); border-color: var(--secondary); }
 
 /* ── Rename Plan Card & Diff List ─────────────────────────────────── */
-.rename-plan-card { border-color: color-mix(in srgb, var(--primary) 40%, var(--outline-variant)); box-shadow: 0 4px 16px rgba(0, 0, 0, 0.25); }
+.rename-plan-card { border-color: color-mix(in srgb, var(--primary) 40%, var(--outline-variant)); }
 .plan-header { background: var(--surface-container-high); }
 .plan-header--conflict { background: color-mix(in srgb, var(--error) 12%, var(--surface-container-high)); }
 .plan-header-left { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
@@ -360,7 +352,7 @@ function supplementalStatusLabel(status?: string): string {
 @media (max-width: 700px) {
   .action-bar-right { flex-wrap: wrap; }
   .action-bar-right .btn { flex: 1; min-height: 44px; }
-  .action-bar-right .btn-success { flex-basis: 100%; }
+  .action-bar-right .btn-primary { flex-basis: 100%; }
   .workshop-header, .pattern-action-row, .sticky-action-bar, .card-header-bar { align-items: stretch; flex-direction: column; gap: 8px; }
   .rename-paths { grid-template-columns: 1fr; }
   .path-arrow { transform: rotate(90deg); margin: 0 auto; }

@@ -66,7 +66,7 @@ const emit = defineEmits<{ apply: []; close: [] }>()
         </button>
         <button
           type="button"
-          class="btn btn-success"
+          class="btn btn-primary"
           :disabled="plan.conflict || applying"
           @click="emit('apply')"
         >
@@ -97,10 +97,10 @@ const emit = defineEmits<{ apply: []; close: [] }>()
 
 .dialog {
   width: min(100%, 52rem);
-  max-height: 90vh;
+  max-height: 90dvh;
   display: flex;
   flex-direction: column;
-  background: var(--surface-card);
+  background: var(--surface-container);
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-xl);
   box-shadow: 0 1.5rem 4rem rgba(0, 0, 0, 0.6);
@@ -114,7 +114,7 @@ const emit = defineEmits<{ apply: []; close: [] }>()
   gap: 1rem;
   padding: 1rem 1.25rem;
   border-bottom: 1px solid var(--border-subtle);
-  background: var(--surface-card);
+  background: var(--surface-container);
   flex-shrink: 0;
 }
 
@@ -288,7 +288,13 @@ const emit = defineEmits<{ apply: []; close: [] }>()
   gap: 0.75rem;
   padding: 0.85rem 1.25rem;
   border-top: 1px solid var(--border-subtle);
-  background: var(--surface-card);
+  background: var(--surface-container);
   flex-shrink: 0;
 }
+
+@media (max-width: 699px) {
+  .backdrop { padding: 0; }
+  .dialog { max-height: 94dvh; border-radius: var(--radius-xl) var(--radius-xl) 0 0; padding-bottom: env(safe-area-inset-bottom); }
+}
+
 </style>

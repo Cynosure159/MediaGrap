@@ -332,7 +332,14 @@ func (s *Service) ListMedia(ctx context.Context, query string, page, pageSize in
 		case "unscraped", "nfo_missing":
 			filter = " AND NOT EXISTS(SELECT 1 FROM sidecar_assets a WHERE a.media_item_id=m.id AND a.kind='nfo')"
 		case "poster_missing":
-			filter = " AND NOT EXISTS(SELECT 1 FROM sidecar_assets a WHERE a.media_item_id=m.id AND a.kind='image')"
+			filter = ` AND COALESCE(mm.poster_url, '') = '' AND NOT EXISTS(
+				SELECT 1 FROM sidecar_assets a
+				JOIN (SELECT 'poster' AS stem UNION ALL SELECT 'folder' UNION ALL SELECT 'cover') names
+				WHERE a.media_item_id=m.id AND a.kind='image' AND (
+					'/' || a.relative_path LIKE '%/' || names.stem || '.___' OR
+					'/' || a.relative_path LIKE '%/' || names.stem || '.____'
+				)
+			)`
 		case "4k":
 			filter = " AND (lower(m.relative_path) LIKE '%2160p%' OR lower(m.relative_path) LIKE '%4k%' OR lower(m.relative_path) LIKE '%uhd%')"
 		case "1080p":

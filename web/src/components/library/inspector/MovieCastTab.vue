@@ -17,14 +17,7 @@ defineProps<{
     <div class="workshop-header">
       <div class="header-left">
         <h2>{{ labels.castAndCrew || 'Cast & Crew Workshop' }}</h2>
-        <span class="sub-label">Directors, writers, production and starring actors</span>
       </div>
-      <button class="btn btn-outline" type="button">
-        <svg viewBox="0 0 24 24" fill="currentColor" width="14" height="14">
-          <path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm0 3c1.66 0 3 1.34 3 3s-1.34 3-3 3-3-1.34-3-3 1.34-3 3-3zm0 14.2c-2.5 0-4.71-1.28-6-3.22.03-1.99 4-3.08 6-3.08 1.99 0 5.97 1.09 6 3.08-1.29 1.94-3.5 3.22-6 3.22z"/>
-        </svg>
-        {{ labels.scrapeHeadshots || 'Scrape Headshots' }}
-      </button>
     </div>
 
     <div v-if="cast.length === 0" class="cast-empty">
@@ -55,26 +48,6 @@ defineProps<{
   flex-direction: column;
   gap: 16px;
   width: 100%;
-}
-
-.workshop-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding-bottom: 4px;
-}
-
-.header-left h2 {
-  font-size: 18px;
-  font-weight: 700;
-  color: var(--on-surface, #dce1fb);
-  margin: 0 0 2px 0;
-  letter-spacing: -0.01em;
-}
-
-.sub-label {
-  font-size: 12px;
-  color: var(--on-surface-variant, #c7c4d7);
 }
 
 .cast-grid {

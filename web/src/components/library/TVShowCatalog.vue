@@ -365,7 +365,7 @@ function handleContextAction(actionId: string) {
 .catalog-panel {
   width: var(--catalog-width, 320px);
   min-width: var(--catalog-width, 320px);
-  height: 100vh;
+  height: 100%;
   background: var(--surface-container, #191f31);
   border-right: 1px solid var(--outline-variant, #2e3447);
   display: flex;

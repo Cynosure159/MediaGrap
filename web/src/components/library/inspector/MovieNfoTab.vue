@@ -38,7 +38,6 @@ async function copyXml() {
     <div class="workshop-header">
       <div class="header-left">
         <h2>{{ headerLabel || labels.nfoXmlEditor || 'Kodi NFO Raw XML' }}</h2>
-        <span class="sub-label">Deterministic UTF-8 Kodi sidecar metadata specification</span>
       </div>
       <div class="workshop-actions">
         <button class="btn btn-outline" type="button" @click="copyXml">
@@ -47,7 +46,7 @@ async function copyXml() {
           </svg>
           {{ copied ? (labels.copied || 'Copied!') : (labels.copy || 'Copy XML') }}
         </button>
-        <button v-if="!readOnly" class="btn btn-success" type="button" @click="emit('saveToNfo')">
+        <button v-if="!readOnly" class="btn btn-primary" type="button" @click="emit('saveToNfo')">
           <svg viewBox="0 0 24 24" fill="currentColor" width="14" height="14">
             <path d="M17 3H5c-1.11 0-2 .9-2 2v14c0 1.1.89 2 2 2h14c1.1 0 2-.9 2-2V7l-4-4zm-5 16c-1.66 0-3-1.34-3-3s1.34-3 3-3 3 1.34 3 3-1.34 3-3 3zm3-10H5V5h10v4z"/>
           </svg>
@@ -60,7 +59,7 @@ async function copyXml() {
     <div class="xml-editor-canvas">
       <div class="xml-canvas-header">
         <div class="file-tag font-code">{{ filename }}</div>
-        <div class="encoding-tag font-code">UTF-8 • XML v1.0 • Kodi v20/v21</div>
+        <div class="encoding-tag font-code">UTF-8 · XML</div>
       </div>
       <pre class="xml-code font-code"><code>{{ content }}</code></pre>
     </div>
@@ -75,40 +74,20 @@ async function copyXml() {
   width: 100%;
 }
 
-.workshop-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding-bottom: 4px;
-}
-
-.header-left h2 {
-  font-size: 18px;
-  font-weight: 700;
-  color: var(--on-surface, #dce1fb);
-  margin: 0 0 2px 0;
-  letter-spacing: -0.01em;
-}
-
-.sub-label {
-  font-size: 12px;
-  color: var(--on-surface-variant, #c7c4d7);
-}
-
 .workshop-actions {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 8px;
 }
 
 .xml-editor-canvas {
-  background: var(--surface-container-lowest, #070d1f);
+  background: var(--surface-container);
   border: 1px solid var(--outline-variant, #2e3447);
   border-radius: var(--radius-lg, 0.5rem);
   overflow: hidden;
   display: flex;
   flex-direction: column;
-  box-shadow: inset 0 2px 8px rgba(0, 0, 0, 0.4);
 }
 
 .xml-canvas-header {
@@ -116,7 +95,7 @@ async function copyXml() {
   align-items: center;
   justify-content: space-between;
   padding: 8px 14px;
-  background: var(--surface-container-low, #151b2d);
+  background: var(--surface-container-high);
   border-bottom: 1px solid var(--outline-variant, #2e3447);
 }
 

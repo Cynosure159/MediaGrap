@@ -80,6 +80,18 @@ func TestCatalogBatchesHaveStableOrderAndGlobalFilters(t *testing.T) {
 	if result.Items[0].ID == id {
 		t.Fatal("sorted by filename year instead of metadata year")
 	}
+	for index, path := range []string{"Movie/POSTER.WEBP", "folder.jpg", "Other/cover.JPEG", "Only/fanart.jpg"} {
+		if _, err := db.Exec(`INSERT INTO sidecar_assets(media_item_id, relative_path, kind) VALUES(?, ?, 'image')`, index+1, path); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := db.Exec(`UPDATE media_metadata SET poster_url='https://example.invalid/poster' WHERE media_item_id=?`, id); err != nil {
+		t.Fatal(err)
+	}
+	missing, err := s.ListMedia(t.Context(), "", 1, 50, CatalogOptions{Filter: "poster_missing"})
+	if err != nil || missing.Total != 133 || len(missing.Items) == 0 || missing.Items[0].ID != 4 {
+		t.Fatalf("missing posters: total=%d items=%v err=%v", missing.Total, missing.Items, err)
+	}
 	found := false
 	for _, item := range result.Items {
 		if item.ID == id {

@@ -70,7 +70,7 @@ async function apply() {
         <p><code>{{ preview.oldRoot }} → {{ preview.newRoot }}</code></p>
         <p>{{ labels.foundPaths }} {{ preview.found }} · {{ labels.missingPaths }} {{ preview.absent }}</p>
         <ul v-if="preview.missingExamples.length"><li v-for="path in preview.missingExamples" :key="path"><code>{{ path }}</code></li></ul>
-        <button class="btn btn-primary btn-sm" @click="run(apply)">{{ labels.applyRoot }}</button>
+        <button class="btn btn-outline btn-sm" @click="run(apply)">{{ labels.applyRoot }}</button>
       </template>
       <p v-if="message" role="status">{{ message }}</p>
     </fieldset>

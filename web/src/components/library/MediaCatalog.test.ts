@@ -16,6 +16,20 @@ const movies = Array.from({ length: 500 }, (_, i) => ({
 }));
 
 describe("MediaCatalog", () => {
+  it("applies missing asset shortcuts to the catalog query", async () => {
+    const wrapper = mount(MediaCatalog, { props: {
+      items: [{ ...movies[0]!, posterUrl: "" }], selectedId: null, activeJob: undefined,
+      labels: { posterMissing: "Missing poster", nfoMissing: "Missing NFO", filterAll: "All" },
+    } });
+    expect(wrapper.get(".missing-poster").text()).toBe("Missing poster");
+    const filters = wrapper.findAll(".catalog-quick-filters button");
+    await filters[1]!.trigger("click");
+    expect(wrapper.emitted("search")?.at(-1)).toEqual(["", { filter: "poster_missing", sort: "title" }]);
+    await filters[2]!.trigger("click");
+    expect(wrapper.emitted("search")?.at(-1)).toEqual(["", { filter: "nfo_missing", sort: "title" }]);
+    wrapper.unmount();
+  });
+
   it("prefers metadata year and falls back to filename hints", async () => {
     const item = {
       ...movies[0]!,

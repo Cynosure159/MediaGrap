@@ -79,7 +79,7 @@ const policy = reactive({ scanMode: props.source.scanMode, scheduleEnabled: prop
 
       <!-- Action Buttons (Scan + Remove) -->
       <div class="source-actions">
-		<button type="button" class="btn btn-primary btn-sm action-btn" @click="emit('savePolicy', source.id, { ...policy })">{{ labels.savePolicy }}</button>
+		<button type="button" class="btn btn-outline btn-sm action-btn" @click="emit('savePolicy', source.id, { ...policy })">{{ labels.savePolicy }}</button>
         <button
           type="button"
           class="btn btn-outline btn-sm action-btn"
@@ -110,6 +110,7 @@ const policy = reactive({ scanMode: props.source.scanMode, scheduleEnabled: prop
 
 <style scoped>
 .source-card {
+  container-type: inline-size;
   position: relative;
   display: flex;
   background: var(--surface-container-low, #151b2d);
@@ -290,14 +291,17 @@ const policy = reactive({ scanMode: props.source.scanMode, scheduleEnabled: prop
   background: rgba(255, 77, 79, 0.1);
 }
 
-@media (max-width: 768px) {
+@container (max-width: 680px) {
   .source-card__content {
     flex-direction: column;
-    align-items: flex-start;
+    align-items: stretch;
   }
+  .source-path-code { white-space: normal; overflow-wrap: anywhere; }
+  .source-info__meta { flex-wrap: wrap; }
   .source-actions {
     width: 100%;
-    justify-content: flex-end;
+    flex-wrap: wrap;
+    justify-content: flex-start;
   }
 }
 </style>
