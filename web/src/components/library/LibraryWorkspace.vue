@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, shallowRef } from 'vue'
+import { computed, onBeforeUnmount, onMounted, shallowRef, watch } from 'vue'
 import { useLibrary } from '@/composables/useLibrary'
 import MediaCatalog from './MediaCatalog.vue'
 import MovieInspector from './MovieInspector.vue'
@@ -29,6 +29,7 @@ const emit = defineEmits<{
   closeSelection: []
 }>()
 
+const catalogExpanded = shallowRef(false)
 const query = shallowRef('')
 const submittingScans = shallowRef(false)
 const statusNotice = shallowRef<string | null>(null)
@@ -49,6 +50,8 @@ const selectedMovieId = computed(() => props.selectedMovieId ?? null)
 const selectedTvSelection = computed(() => props.selectedTvSelection ?? null)
 const activeTab = computed(() => props.activeTab ?? 'overview')
 const hasSelection = computed(() => props.mediaKind === 'shows' ? selectedTvSelection.value !== null : selectedMovieId.value !== null)
+
+watch([selectedMovieId, selectedTvSelection], () => { catalogExpanded.value = false })
 
 const { scanning, scanRevision, sourceItems, mediaItems, mediaTotal, mediaLoading, mediaError, mediaHasMore, loadMoreMedia, refreshMedia, refreshTVShows, tvShowItems, jobItems, error, hasSources, refresh, scan: queueScan } = useLibrary(() => props.csrfToken)
 const activeJobs = computed(() => jobItems.value.filter(job => job.state === 'queued' || job.state === 'running'))
@@ -222,10 +225,12 @@ onMounted(async () => {
     </div>
 
     <!-- Main Workspace Split Pane -->
-    <div v-else class="split-pane-layout" :class="{ 'mobile-show-detail': (props.mediaKind === 'shows' ? selectedTvSelection : selectedMovieId) !== null }">
+    <div v-else class="split-pane-layout" :class="{ 'mobile-show-detail': hasSelection, 'catalog-expanded': catalogExpanded }">
+      <button v-if="hasSelection" type="button" class="catalog-toggle btn btn-ghost" :aria-expanded="catalogExpanded"
+        aria-controls="library-catalog" @click="catalogExpanded = !catalogExpanded">{{ labels.catalogLabel }}</button>
       <!-- Movies Mode -->
       <template v-if="props.mediaKind !== 'shows'">
-        <MediaCatalog
+        <MediaCatalog id="library-catalog"
           :items="mediaItems"
           :total="mediaTotal"
           :loading="mediaLoading"
@@ -260,7 +265,7 @@ onMounted(async () => {
 
       <!-- TV Shows Mode -->
       <template v-else>
-        <TVShowCatalog
+        <TVShowCatalog id="library-catalog"
           :items="tvShowItems"
           :selected="selectedTvSelection"
           :active-job="activeJobs[0]"
@@ -277,6 +282,7 @@ onMounted(async () => {
         />
         <TVShowInspector
           ref="tvInspector"
+          @select-episode="emit('selectTvSelection', $event)"
           :key="selectedTvSelection?.showId ?? 'no-selection'"
           :scan-revision="scanRevision + catalogRevision"
           :selection="selectedTvSelection"
@@ -309,7 +315,7 @@ onMounted(async () => {
 <style scoped>
 .workspace-shell {
   width: 100%;
-  height: 100vh;
+  height: 100%;
   overflow: hidden;
   background: var(--surface-base, #0c1324);
   display: flex;
@@ -395,28 +401,7 @@ onMounted(async () => {
   .split-pane-layout :deep(.catalog-panel) {
     width: 100%;
     min-width: 100%;
-    height: calc(100dvh - 60px);
     border-right: none;
-  }
-
-  .workspace-shell {
-    height: auto;
-    min-height: 100vh;
-    overflow-x: hidden;
-    width: 100%;
-    max-width: 100vw;
-    box-sizing: border-box;
-  }
-
-  .split-pane-layout {
-    display: block;
-    height: auto;
-    min-height: 100vh;
-    padding-bottom: 60px;
-    width: 100%;
-    max-width: 100vw;
-    overflow-x: hidden;
-    box-sizing: border-box;
   }
 
   .split-pane-layout.mobile-show-detail :deep(.catalog-panel) {
@@ -426,5 +411,22 @@ onMounted(async () => {
   .split-pane-layout:not(.mobile-show-detail) :deep(.inspector-workspace) {
     display: none;
   }
+}
+.catalog-toggle { display: none; }
+@media (760px < width <= 1100px) {
+  .mobile-show-detail {
+    display: grid;
+    grid-template-rows: auto minmax(0, 1fr);
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .mobile-show-detail.catalog-expanded { grid-template-columns: 320px minmax(0, 1fr); }
+  .catalog-toggle {
+    display: block;
+    grid-column: 1 / -1;
+    text-align: start;
+    height: 36px;
+    padding-inline: 14px;
+  }
+  .mobile-show-detail:not(.catalog-expanded) > :deep(.catalog-panel) { display: none; }
 }
 </style>

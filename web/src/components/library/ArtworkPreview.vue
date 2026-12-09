@@ -62,7 +62,7 @@ function kindLabel(kind: string, labels: Record<string, string>) {
 
 <style scoped>
 .backdrop { position: fixed; inset: 0; z-index: 210; display: flex; align-items: center; justify-content: center; padding: 20px; background: rgba(7, 13, 31, .86); backdrop-filter: blur(10px); }
-.dialog { display: flex; flex-direction: column; width: min(100%, 720px); max-height: min(760px, calc(100vh - 40px)); overflow: hidden; border: 1px solid var(--outline-variant, #2e3447); border-radius: var(--radius-xl, .75rem); background: var(--surface-container, #191f31); box-shadow: 0 28px 80px rgba(0, 0, 0, .65); }
+.dialog { display: flex; flex-direction: column; width: min(100%, 720px); max-height: min(760px, calc(100dvh - 40px)); overflow: hidden; border: 1px solid var(--outline-variant, #2e3447); border-radius: var(--radius-xl, .75rem); background: var(--surface-container, #191f31); box-shadow: 0 28px 80px rgba(0, 0, 0, .65); }
 .dialog-header, .dialog-footer { display: flex; align-items: center; justify-content: space-between; gap: 1rem; flex-shrink: 0; }
 .dialog-header { padding: 16px 20px; border-bottom: 1px solid var(--outline-variant, #2e3447); background: var(--surface-dim, #0c1324); }
 .eyebrow { margin: 0 0 3px; color: var(--primary, #c0c1ff); font: 700 10px var(--font-data, monospace); letter-spacing: .08em; text-transform: uppercase; }
@@ -87,7 +87,7 @@ h2 { margin: 0; color: var(--on-surface, #dce1fb); font-size: 17px; }
 
 @media (max-width: 700px) {
   .backdrop { align-items: flex-end; padding: 0; }
-  .dialog { width: 100%; max-height: 94vh; border-radius: var(--radius-xl, .75rem) var(--radius-xl, .75rem) 0 0; }
+  .dialog { width: 100%; max-height: 94dvh; border-radius: var(--radius-xl, .75rem) var(--radius-xl, .75rem) 0 0; }
   .dialog-header, .dialog-footer { padding-left: 16px; padding-right: 16px; }
   .dialog-body { padding: 14px 12px 16px; }
   .asset-list li { align-items: flex-start; flex-direction: column; gap: 8px; }

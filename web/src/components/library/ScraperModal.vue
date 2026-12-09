@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, onMounted } from 'vue'
+import { computed, ref, onMounted, onBeforeUnmount } from 'vue'
 import type { Candidate } from '@/api/types'
 import * as api from '@/api/library'
 import ScraperSearchForm from './ScraperSearchForm.vue'
@@ -28,6 +28,8 @@ const selectedCandidateId = ref<string | null>(null)
 const candidatesList = ref<Candidate[]>([])
 const searchError = ref<string | null>(null)
 
+const needsProviderSetup = computed(() => searchError.value?.includes('TMDb API key is not configured'))
+
 async function performSearch() {
   if (!props.itemId || props.disabled) return
   isSearching.value = true
@@ -41,6 +43,7 @@ async function performSearch() {
       candidatesList.value = res.items || []
     }
   } catch (err) {
+    candidatesList.value = []
     searchError.value = err instanceof Error ? err.message : (props.labels.errorSearchCandidates || 'Failed to search candidates')
   } finally {
     isSearching.value = false
@@ -54,19 +57,28 @@ function handleChoose(candidate: Candidate) {
   emit('select', candidate)
 }
 
+function handleWindowKeydown(event: KeyboardEvent) {
+  if (event.key === 'Escape') emit('close')
+}
+
 onMounted(() => {
+  window.addEventListener('keydown', handleWindowKeydown)
   if (props.initialCandidates !== undefined) {
     candidatesList.value = props.initialCandidates
     return
   }
   performSearch()
 })
+
+onBeforeUnmount(() => {
+  window.removeEventListener('keydown', handleWindowKeydown)
+})
 </script>
 
 <template>
   <Teleport to="body">
     <div class="modal-backdrop" @click.self="emit('close')" @keydown.esc="emit('close')">
-      <div class="scraper-modal" role="dialog" aria-modal="true">
+      <div class="scraper-modal" role="dialog" aria-modal="true" aria-labelledby="scraper-modal-heading">
         <div class="drawer-handle" aria-hidden="true"></div>
         <!-- ── Modal Header ─────────────────────────────────────────── -->
       <header class="modal-header">
@@ -77,7 +89,7 @@ onMounted(() => {
             </svg>
           </div>
           <div>
-            <h2 class="modal-title">{{ labels.scraperMatchTitle || '刮削匹配 (TMDb)' }}</h2>
+            <h2 id="scraper-modal-heading" class="modal-title">{{ labels.scraperMatchTitle || '刮削匹配 (TMDb)' }}</h2>
             <p class="modal-subtitle" :title="itemTitle">{{ itemTitle }}</p>
           </div>
         </div>
@@ -93,17 +105,17 @@ onMounted(() => {
       </header>
 
       <!-- ── Search Box ───────────────────────────────────────────── -->
-      <ScraperSearchForm
+      <ScraperSearchForm v-if="!needsProviderSetup"
         v-model="searchQuery"
         :is-searching="isSearching"
         :placeholder="labels.searchKeyword || '输入电影/剧集名称或关键词搜索...'"
-        :search-label="labels.search || '搜索'"
+        :search-label="labels.searchAction || '搜索'"
         :searching-label="labels.searching || '搜索中...'"
         @search="performSearch"
       />
 
       <!-- ── Error Alert ──────────────────────────────────────────── -->
-      <div v-if="searchError" class="modal-error-alert">
+      <div v-if="searchError && !needsProviderSetup" class="modal-error-alert" role="alert">
         {{ searchError }}
       </div>
 
@@ -118,7 +130,12 @@ onMounted(() => {
         </div>
 
         <!-- Searching Skeleton / Spinner -->
-        <div v-if="isSearching" class="results-loading">
+        <div v-if="needsProviderSetup" class="results-empty" role="status">
+          <p>{{ labels.providerSetupHint }}</p>
+          <a class="btn btn-primary" href="/settings?section=providers" target="_blank" rel="noopener">{{ labels.openProviderSettings }}</a>
+          <button class="btn btn-outline" type="button" @click="performSearch">{{ labels.retryJob }}</button>
+        </div>
+        <div v-else-if="isSearching" class="results-loading">
           <div class="loading-spinner"></div>
           <p class="loading-hint">{{ labels.searchingCandidates || '正在从 TMDb 查询匹配的影视作品...' }}</p>
         </div>
@@ -179,7 +196,7 @@ onMounted(() => {
               <div class="cand-action-col">
                 <button
                   type="button"
-                  class="btn btn-select"
+                  class="btn btn-outline"
                   :disabled="isApplying || disabled"
                   @click.stop="handleChoose(candidate)"
                 >
@@ -194,12 +211,12 @@ onMounted(() => {
         </div>
 
         <!-- Empty Results -->
-        <div v-else class="results-empty">
+        <div v-else-if="!searchError" class="results-empty">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" width="48" height="48" class="empty-icon">
             <circle cx="11" cy="11" r="8" />
             <line x1="21" y1="21" x2="16.65" y2="16.65" />
           </svg>
-          <p class="empty-title">{{ labels.noMatchesFound || '未找到匹配的电影' }}</p>
+          <p class="empty-title">{{ labels.noCandidates || '未找到匹配的电影' }}</p>
           <p class="empty-desc">{{ labels.tryRefineKeywords || '请尝试调整上方搜索框中的片名关键词或重新搜索。' }}</p>
         </div>
       </div>
@@ -233,7 +250,7 @@ onMounted(() => {
   border-radius: var(--radius-xl, 0.75rem);
   width: 100%;
   max-width: 860px;
-  max-height: 85vh;
+  max-height: 85dvh;
   display: flex;
   flex-direction: column;
   box-shadow: 0 25px 50px -12px rgba(0, 0, 0, 0.7);
@@ -501,20 +518,6 @@ onMounted(() => {
   flex-shrink: 0;
 }
 
-.btn-select {
-  background: var(--secondary-container, #00a572);
-  color: #ffffff;
-  border: none;
-  font-size: 12px;
-  font-weight: 600;
-  padding: 0 12px;
-  height: 32px;
-}
-
-.btn-select:hover {
-  background: var(--secondary, #4edea3);
-  color: var(--on-secondary-container, #00311f);
-}
 
 /* ── Applying Overlay ─────────────────────────────────────────────── */
 .applying-overlay {
@@ -619,7 +622,7 @@ onMounted(() => {
   .scraper-modal {
     width: 100%;
     max-width: 100%;
-    max-height: 92vh;
+    max-height: 92dvh;
     border-radius: var(--radius-xl, 0.75rem) var(--radius-xl, 0.75rem) 0 0;
     border-bottom: none;
     animation: slideUp 0.25s cubic-bezier(0.16, 1, 0.3, 1);

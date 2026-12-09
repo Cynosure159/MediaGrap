@@ -6,6 +6,8 @@ import SystemStatusPanel from './SystemStatusPanel.vue'
 import { useOperations } from '@/composables/useOperations'
 
 const props = defineProps<{ csrfToken: string; labels: Record<string, string> }>()
+const sections = ['jobCenter', 'auditCenter', 'systemStatus'] as const
+const activeSection = shallowRef<typeof sections[number]>('jobCenter')
 const actionError = shallowRef<string | null>(null)
 const operations = useOperations(() => props.csrfToken)
 
@@ -32,7 +34,7 @@ onUnmounted(operations.disconnect)
       <div class="toolbar-breadcrumb">
         <span class="crumb-root">{{ labels.operations || 'Operations' }}</span>
         <span class="crumb-sep">/</span>
-        <span class="crumb-current">{{ labels.jobCenter || 'Job Center' }} & {{ labels.auditCenter || 'Audits' }}</span>
+        <span class="crumb-current">{{ labels[activeSection] }}</span>
       </div>
 
       <div class="toolbar-actions">
@@ -57,7 +59,11 @@ onUnmounted(operations.disconnect)
       </div>
     </header>
 
-    <!-- Scrollable Canvas Area -->
+    <nav class="operations-sections" :aria-label="labels.operations">
+      <button v-for="section in sections" :key="section" type="button" class="btn btn-ghost"
+        :aria-pressed="activeSection === section" @click="activeSection = section">{{ labels[section] }}</button>
+    </nav>
+
     <div class="operations-body-scroll">
       <div class="operations-container">
         <div v-if="operations.error.value || actionError" class="error-banner" role="alert">
@@ -70,9 +76,9 @@ onUnmounted(operations.disconnect)
           <span>{{ labels.loading }}</span>
         </div>
 
-        <div v-else class="operations-grid">
+        <div v-else :class="{ 'operations-grid': activeSection === 'jobCenter' }">
           <!-- Left: Job Center Pro with State Filter Tabs & Rich Cards -->
-          <div class="grid-main-col">
+          <div v-show="activeSection === 'jobCenter'" class="grid-main-col">
             <JobCenter
               :jobs="operations.jobs.value"
               :labels="labels"
@@ -84,13 +90,13 @@ onUnmounted(operations.disconnect)
 
           <!-- Right: Audit Center & System Health Monitor -->
           <div class="grid-side-col">
-            <SystemStatusPanel
+            <SystemStatusPanel v-if="activeSection !== 'auditCenter'" :summary="activeSection === 'jobCenter'"
               :status="operations.status.value"
               :labels="labels"
               :testing-target="operations.testingTarget.value"
               @test="runAction(() => operations.testConnection($event))"
             />
-            <AuditCenter :entries="operations.audits.value" :labels="labels" />
+            <AuditCenter v-show="activeSection === 'auditCenter'" :entries="operations.audits.value" :labels="labels" />
           </div>
         </div>
       </div>
@@ -270,9 +276,20 @@ onUnmounted(operations.disconnect)
   }
 }
 
+.console-top-toolbar { background: var(--surface-container-low); }
+.operations-grid { gap: clamp(12px, 1.5vw, 22px); }
+
 @media (max-width: 768px) {
   .operations-body-scroll {
-    padding: 14px 14px calc(80px + env(safe-area-inset-bottom, 0px));
+    padding: 14px;
   }
 }
+
+@media (max-width: 600px) {
+  .console-top-toolbar { height: auto; flex-wrap: wrap; padding: 8px 12px; gap: 6px; }
+  .operations-body-scroll { padding: 12px; }
+}
+
+ .operations-sections { display: flex; flex-wrap: wrap; gap: 4px; padding: 8px 14px; border-bottom: 1px solid var(--outline-variant); }
+.operations-sections button[aria-pressed="true"] { color: var(--primary); background: color-mix(in srgb, var(--primary) 14%, transparent); }
 </style>

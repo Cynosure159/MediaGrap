@@ -75,7 +75,7 @@ describe("MovieFileAuditTab", () => {
       ".action-bar-right .btn { flex: 1; min-height: 44px; }",
     );
     expect(touchStyles).toContain(
-      ".action-bar-right .btn-success { flex-basis: 100%; }",
+      ".action-bar-right .btn-primary { flex-basis: 100%; }",
     );
   });
 
@@ -226,12 +226,12 @@ describe("MovieFileAuditTab", () => {
     expect(wrapper.text()).toContain("noConflictsDetected");
     expect(wrapper.find(".sticky-action-bar").exists()).toBe(true);
 
-    await wrapper.find(".btn-success").trigger("click");
+    await wrapper.find(".btn-primary").trigger("click");
     expect(wrapper.emitted("applyRename")).toBeTruthy();
 
     await wrapper.setProps({ isApplying: true });
-    expect(wrapper.get(".btn-success").attributes("disabled")).toBeDefined();
-    await wrapper.get(".btn-success").trigger("click");
+    expect(wrapper.get(".btn-primary").attributes("disabled")).toBeDefined();
+    await wrapper.get(".btn-primary").trigger("click");
     expect(wrapper.emitted("applyRename")).toHaveLength(1);
 
     await wrapper.setProps({

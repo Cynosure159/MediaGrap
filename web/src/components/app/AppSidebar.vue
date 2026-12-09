@@ -136,31 +136,30 @@ const emit = defineEmits<{
 
 .rail-btn {
   position: relative;
-  width: 48px;
-  height: 48px;
+  width: 42px;
+  height: 42px;
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
   gap: 2px;
-  border-radius: var(--radius-lg, 0.5rem);
+  border-radius: var(--radius-md, 0.5rem);
   background: transparent;
   border: 1px solid transparent;
-  color: var(--on-surface-variant, #c7c4d7);
+  color: var(--on-surface-variant);
   cursor: pointer;
-  transition: all 0.15s ease;
+  transition: background-color 0.15s ease, color 0.15s ease;
   padding: 0;
 }
 
 .rail-btn:hover:not(:disabled) {
-  background: var(--surface-container-high, #23293c);
-  color: var(--on-surface, #dce1fb);
+  background: var(--surface-container-high);
+  color: var(--on-surface);
 }
 
 .rail-btn--active {
-  background: var(--surface-container-low, #151b2d);
-  color: var(--primary, #c0c1ff);
-  border-left: 2px solid var(--primary, #c0c1ff);
+  background: color-mix(in srgb, var(--primary) 14%, transparent);
+  color: var(--primary);
 }
 
 .rail-svg {
@@ -249,10 +248,10 @@ const emit = defineEmits<{
     right: 0;
     width: 100%;
     height: auto;
-    min-height: 0;
+    min-height: calc(var(--mobile-nav-height) + env(safe-area-inset-bottom));
     flex-direction: row;
     justify-content: space-around;
-    padding: 0.35rem 0.5rem calc(0.35rem + env(safe-area-inset-bottom));
+    padding: 0.35rem 0.5rem calc(16px + env(safe-area-inset-bottom));
     border-right: none;
     border-top: 1px solid var(--outline-variant, #2e3447);
     z-index: 50;

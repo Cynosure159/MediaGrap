@@ -69,11 +69,10 @@ const activeFilter = defineModel<JobFilter>({ required: true })
 <style scoped>
 .filter-tabs-bar {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 6px;
-  overflow-x: auto;
   padding-bottom: 2px;
-  scrollbar-width: none;
 }
 
 .filter-tabs-bar::-webkit-scrollbar {

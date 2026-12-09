@@ -119,7 +119,7 @@ onBeforeUnmount(() => {
   display: flex;
   flex-direction: column;
   width: min(100%, 1080px);
-  max-height: min(900px, calc(100vh - 40px));
+  max-height: min(900px, calc(100dvh - 40px));
   overflow: hidden;
   border: 1px solid var(--outline-variant, #2e3447);
   border-radius: var(--radius-xl, .75rem);
@@ -294,7 +294,7 @@ h2 {
 
 @media (max-width: 700px) {
   .artwork-modal-backdrop { align-items: flex-end; padding: 0; }
-  .artwork-modal { width: 100%; max-height: 94vh; border-radius: var(--radius-xl, .75rem) var(--radius-xl, .75rem) 0 0; }
+  .artwork-modal { width: 100%; max-height: 94dvh; border-radius: var(--radius-xl, .75rem) var(--radius-xl, .75rem) 0 0; }
   .artwork-modal-header { padding: 15px 16px 13px; }
   .artwork-modal-toolbar { padding: 9px 16px; }
   .artwork-modal-body { padding: 12px 12px 16px; }

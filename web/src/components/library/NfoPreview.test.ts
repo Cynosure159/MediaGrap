@@ -60,7 +60,7 @@ describe('NfoPreview', () => {
     })
 
     expect(wrapper.find('.banner-conflict').exists()).toBe(true)
-    const applyBtn = wrapper.find('.btn-success')
+    const applyBtn = wrapper.find('.btn-primary')
     expect(applyBtn.attributes('disabled')).toBeDefined()
   })
 
@@ -82,7 +82,7 @@ describe('NfoPreview', () => {
       },
     })
 
-    await wrapper.find('.btn-success').trigger('click')
+    await wrapper.find('.btn-primary').trigger('click')
     expect(wrapper.emitted('apply')).toHaveLength(1)
   })
 

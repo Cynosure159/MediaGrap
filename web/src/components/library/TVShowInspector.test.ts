@@ -18,10 +18,9 @@ describe('TVShowInspector', () => {
 
 import * as api from '@/api/library'
 import { RequestError } from '@/api/client'
-import InspectorToolbar from './inspector/InspectorToolbar.vue'
+import { heroButton, labels } from './test/inspectorControls'
 import TVOverviewTab from './inspector/TVOverviewTab.vue'
 import TVSeasonJobPanel from './inspector/TVSeasonJobPanel.vue'
-import { useLocale } from '@/composables/useLocale'
 
 const detail: api.TVShowDetail = {
   show: { id: 1, sourceId: 1, relativePath: 'Synthetic', titleHint: 'Saved show', yearHint: null, episodeCount: 1, seasonCount: 1 },
@@ -47,9 +46,63 @@ describe('TVShowInspector background season jobs', () => {
   })
   afterEach(() => { wrapper?.unmount(); vi.useRealTimers(); vi.restoreAllMocks() })
   async function open() {
-    wrapper = mount(TVShowInspector, { props: { selection: { kind: 'season', showId: 1, seasonNumber: 0 }, csrfToken: 'csrf', scanRevision: 0, labels: useLocale().t.value } })
+    wrapper = mount(TVShowInspector, { attachTo: document.body, props: { selection: { kind: 'season', showId: 1, seasonNumber: 0 }, csrfToken: 'csrf', scanRevision: 0, labels } })
     await flushPromises()
   }
+  it('opens the season job controls without enqueuing and drills into the chosen episode', async () => {
+    await open()
+    const toggle = wrapper.get('[aria-controls="season-jobs"]')
+    expect(toggle.attributes('aria-expanded')).toBe('false')
+    expect(wrapper.get('#season-jobs').isVisible()).toBe(false)
+    await toggle.trigger('click')
+    expect(wrapper.get('#season-jobs').isVisible()).toBe(true)
+    expect(api.enqueueTVSeasonJob).not.toHaveBeenCalled()
+    await wrapper.get('.ep-title-main').trigger('click')
+    expect(wrapper.emitted('selectEpisode')).toEqual([[{ kind: 'episode', showId: 1, seasonNumber: 0, episodeId: 3 }]])
+  })
+
+  it('keeps the hero, sticky tabs and season controls when the route changes tabs', async () => {
+    await open()
+    const hero = wrapper.get('.inspector-hero').element
+    const tabs = wrapper.get('.workshop-tabs').element
+    await wrapper.get('[aria-controls="season-jobs"]').trigger('click')
+    for (const activeTab of ['artwork', 'cast', 'nfo', 'files', 'overview'] as const) {
+      await wrapper.setProps({ activeTab, selection: { kind: 'season', seasonNumber: 0, showId: 1 } })
+      expect(wrapper.get('.inspector-hero').element).toBe(hero)
+      expect(wrapper.get('.workshop-tabs').element).toBe(tabs)
+      expect(wrapper.get('.workshop-tabs').findAll('button')).toHaveLength(5)
+      expect(wrapper.get('[aria-controls="season-jobs"]').attributes('aria-expanded')).toBe('true')
+    }
+  })
+
+  it('toggles the temporary marker and returns to the catalog from the Hero', async () => {
+    await open()
+    const marker = heroButton(wrapper, labels.temporaryMetadataMarker)
+    expect(marker.attributes('title')).toBe(labels.temporaryMetadataMarkerHelp)
+    expect(marker.attributes('aria-pressed')).toBe('false')
+    await marker.trigger('click')
+    expect(marker.attributes('aria-pressed')).toBe('true')
+    await wrapper.get('.tv-back').trigger('click')
+    expect(wrapper.emitted('close')).toHaveLength(1)
+  })
+
+  it('keeps the draft and offers retry and cancel in the Hero after a save failure', async () => {
+    const save = vi.spyOn(api, 'previewTVNfoPlans').mockRejectedValue(new Error('Save failed'))
+    await open()
+    await heroButton(wrapper, labels.edit).trigger('click')
+    await wrapper.get('.edit-title-input').setValue('Unsaved title')
+    await heroButton(wrapper, labels.save).trigger('click')
+    await flushPromises()
+    expect(save).toHaveBeenCalledExactlyOnceWith('csrf', 1)
+    expect(wrapper.text()).toContain('Save failed')
+    expect(wrapper.get<HTMLInputElement>('.edit-title-input').element.value).toBe('Unsaved title')
+    expect(heroButton(wrapper, labels.save).element.disabled).toBe(false)
+    expect(wrapper.get('.mobile-save-bar .btn-primary').text()).toBe(labels.save)
+    await heroButton(wrapper, labels.cancel).trigger('click')
+    expect(wrapper.find('.mobile-save-bar').exists()).toBe(false)
+    expect(wrapper.getComponent(TVOverviewTab).props('draft').title).toBe('Saved show')
+  })
+
   it('blocks background writes for a bookmarked season absent from initial details', async () => {
     vi.mocked(api.tvShowDetail).mockResolvedValue({ ...detail, episodes: [] })
     await open()
@@ -59,7 +112,7 @@ describe('TVShowInspector background season jobs', () => {
   })
   it('retains the synchronous season action separately from explicit background writes', async () => {
     await open()
-    wrapper.findComponent(InspectorToolbar).vm.$emit('scrape'); await flushPromises()
+    await heroButton(wrapper, labels.scrape).trigger('click'); await flushPromises()
     expect(api.scrapeTVSeason).toHaveBeenCalledExactlyOnceWith('csrf', 1, 0)
     expect(api.enqueueTVSeasonJob).not.toHaveBeenCalled()
     wrapper.findComponent(TVSeasonJobPanel).vm.$emit('start'); await flushPromises()
@@ -67,7 +120,7 @@ describe('TVShowInspector background season jobs', () => {
   })
   it.each(['missing', 'uncertain'] as const)('preserves dirty drafts on terminal refresh and gates %s targets', async state => {
     await open()
-    wrapper.findComponent(InspectorToolbar).vm.$emit('toggleEdit'); await flushPromises()
+    await heroButton(wrapper, labels.edit).trigger('click'); await flushPromises()
     const draft = wrapper.findComponent(TVOverviewTab).props('draft')
     draft.title = 'Unsaved title'
     wrapper.findComponent(TVSeasonJobPanel).vm.$emit('start'); await flushPromises()
@@ -76,7 +129,7 @@ describe('TVShowInspector background season jobs', () => {
     vi.mocked(api.tvShowDetail).mockRejectedValue(new RequestError('unavailable', state === 'missing' ? 404 : 503))
     await vi.advanceTimersByTimeAsync(2000); await flushPromises()
     expect(wrapper.findComponent(TVOverviewTab).props('draft').title).toBe('Unsaved title')
-    expect(wrapper.findComponent(InspectorToolbar).props('mutationsBlocked')).toBe(true)
+    expect(heroButton(wrapper, labels.scrape).element.disabled).toBe(true)
     expect(wrapper.findComponent(TVSeasonJobPanel).props('canRetry')).toBe(false)
     expect(wrapper.emitted('metadataSaved')).toBeTruthy()
     vi.mocked(api.tvShowDetail).mockResolvedValue(structuredClone(detail))

@@ -40,15 +40,6 @@ const emit = defineEmits<{
     </div>
 
     <div class="card-body">
-      <!-- Add Source Form -->
-      <AddSourceForm
-        v-model:source-name="sourceName"
-        v-model:source-path="sourcePath"
-        :media-roots="mediaRoots"
-        :labels="labels"
-        @add="emit('add')"
-      />
-
       <!-- Feedback Alert -->
       <div
         v-if="feedback"
@@ -87,6 +78,16 @@ const emit = defineEmits<{
         <SourceMaintenance :source="source" :labels="labels" :csrf-token="csrfToken" @relocated="emit('relocated')" />
         </div>
       </div>
+      <details class="source-create" :open="!sources.length">
+        <summary>{{ labels.addSource }}</summary>
+        <AddSourceForm
+          v-model:source-name="sourceName"
+          v-model:source-path="sourcePath"
+          :media-roots="mediaRoots"
+          :labels="labels"
+          @add="emit('add')"
+        />
+      </details>
     </div>
   </section>
 </template>
@@ -221,4 +222,5 @@ const emit = defineEmits<{
   flex-direction: column;
   gap: 12px;
 }
+.source-create summary { padding: 12px 0; color: var(--primary); cursor: pointer; }
 </style>
