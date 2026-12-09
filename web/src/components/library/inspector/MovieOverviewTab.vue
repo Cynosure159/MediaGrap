@@ -1,9 +1,8 @@
 <script setup lang="ts">
+import { formatFileSize } from "./formatFileSize"
 import { computed } from 'vue'
-import * as api from '@/api/library'
 import type { CastMember, MediaInspection, MediaItem } from '@/api/types'
-import InspectorHero from './InspectorHero.vue'
-import TechSpecGrid from './TechSpecGrid.vue'
+import type { CastMember as DisplayCastMember } from './MovieCastTab.vue'
 import MetadataForm from './MetadataForm.vue'
 import MovieFieldLock from './MovieFieldLock.vue'
 
@@ -28,61 +27,17 @@ export interface MovieDraft {
 
 const props = withDefaults(defineProps<{
   draft: MovieDraft
+  cast?: DisplayCastMember[]
   item: MediaItem
-  backdropUrl?: string
   isEditing: boolean
   locksDisabled?: boolean
   labels: Record<string, string>
   inspection?: MediaInspection | null
-  inspectionLoading?: boolean
 }>(), {
   inspection: null,
-  inspectionLoading: false,
 })
 
 const emit = defineEmits<{ toggleLock: [field: string] }>()
-
-const resolvedPoster = computed(() => {
-  if (props.item.posterUrl) return props.item.posterUrl
-  if (props.draft.posterUrl) return props.draft.posterUrl
-  const localPoster = props.item.sidecars.find(s => {
-    const filename = s.relativePath.split('/').pop()?.toLowerCase() || ''
-    return ['poster', 'folder', 'cover'].some(k => filename === k || filename.startsWith(k + '.'))
-  })
-  if (localPoster) {
-    return api.mediaArtworkUrl(props.item.id, localPoster.relativePath)
-  }
-  return ''
-})
-
-function formatRuntime(minutes: number | null): string {
-  if (!minutes || minutes <= 0) return '—'
-  const h = Math.floor(minutes / 60)
-  const m = minutes % 60
-  if (h > 0) return `${h}h ${m}m`
-  return `${m}m`
-}
-
-function formatFileSize(bytes: number): string {
-  if (!bytes) return '—'
-  const gb = bytes / (1024 * 1024 * 1024)
-  if (gb >= 1) return `${gb.toFixed(1)} GB`
-  return `${(bytes / (1024 * 1024)).toFixed(0)} MB`
-}
-
-const techSpecs = computed(() => {
-  const specs: string[] = []
-  const video = props.inspection?.video[0]
-  const audio = props.inspection?.audio[0]
-  if (video?.width && video.height) specs.push(`${video.width}×${video.height}`)
-  if (video?.codec) specs.push(`${video.codec.toUpperCase()}${video.bitDepth ? ` ${video.bitDepth}-bit` : ''}`)
-  if (video?.hdr) specs.push(video.hdr)
-  if (audio?.codec) specs.push(`${audio.codec.toUpperCase()} ${audio.channelLayout || `${audio.channels} ch`}`)
-  if (props.inspection?.subtitles.length) specs.push(`${props.inspection.subtitles.length} ${props.labels.subtitleTracks || 'subtitle tracks'}`)
-  return specs
-})
-
-const fileHealthy = computed(() => props.inspection?.files.every(file => file.valid && !file.symlink) ?? false)
 
 const streamSummary = computed(() => {
   const video = props.inspection?.video[0]
@@ -97,67 +52,19 @@ const streamSummary = computed(() => {
 <template>
   <section class="overview-view">
 
-    <!-- ── 1. Hero Title & Metadata Banner ──────────────────────────── -->
-    <InspectorHero :poster="resolvedPoster" :backdrop="backdropUrl || ''">
-      <div class="hero-main-group">
-        <div class="title-cluster">
-          <div class="title-field">
-            <h1 v-if="!isEditing" class="main-title">{{ draft.title || item.titleHint }}</h1>
-            <input v-else v-model="draft.title" type="text" class="edit-title-input" :aria-label="labels.movieTitle" :placeholder="labels.titlePlaceholder" />
-            <MovieFieldLock field="title" :field-label="labels.movieTitle || 'Title'" :locked-fields="draft.lockedFields" :disabled="!isEditing || locksDisabled" :labels="labels" @toggle="emit('toggleLock', $event)" />
-          </div>
-          <div v-if="isEditing || draft.originalTitle || draft.lockedFields.includes('originalTitle')" class="title-field">
-            <h2 v-if="!isEditing" class="sub-title">{{ draft.originalTitle || '—' }}</h2>
-            <input v-else v-model="draft.originalTitle" type="text" class="edit-subtitle-input" :aria-label="labels.movieOriginalTitle" :placeholder="labels.origTitlePlaceholder" />
-            <MovieFieldLock field="originalTitle" :field-label="labels.movieOriginalTitle || 'Original title'" :locked-fields="draft.lockedFields" :disabled="!isEditing || locksDisabled" :labels="labels" @toggle="emit('toggleLock', $event)" />
-          </div>
-        </div>
-
-        <!-- Metadata Strip -->
-        <div class="meta-strip">
-          <div class="meta-left-group">
-            <span class="meta-item font-code">{{ draft.year ?? '—' }}</span>
-            <span class="meta-dot"></span>
-            <span class="meta-item">{{ formatRuntime(draft.runtimeMinutes) }}</span>
-            
-            <template v-if="draft.contentRating">
-              <span class="meta-dot"></span>
-              <span class="spec-pill font-code">{{ draft.contentRating }}</span>
-            </template>
-          </div>
-
-          <!-- Rating Box on the right -->
-          <div v-if="draft.rating !== null" class="rating-badge">
-            <span class="star-score">★ {{ typeof draft.rating === 'number' ? draft.rating.toFixed(1) : draft.rating }}</span>
-            <span class="score-denom">/10</span>
-            <span v-if="draft.votes !== null" class="vote-count">({{ draft.votes }})</span>
-            <span class="provider-tag">TMDb</span>
-          </div>
-        </div>
-
-        <!-- Spec Pills Row (High-Density Tech Tags) -->
-        <TechSpecGrid v-if="techSpecs.length" :specs="techSpecs" />
-        <p v-else class="tech-unavailable font-code">
-          {{ inspectionLoading ? labels.inspectingMedia : (inspection?.probeError || labels.mediaInfoUnavailable) }}
-        </p>
-      </div>
-
-    </InspectorHero>
     <p v-if="isEditing" class="lock-help" role="note">{{ labels.movieLocksHelp || 'Field locks protect against provider replacement only after saving. Manual edits remain allowed. Save & write NFO also writes the file. Cancel discards unsaved lock changes.' }}</p>
 
-    <div class="overview-body-layout">
-      <div class="details-container">
-        <!-- ── Top Priority: Core Metadata Grid ── -->
-        <MetadataForm :draft="draft" :is-editing="isEditing" :locks-disabled="locksDisabled" :labels="labels" @toggle-lock="emit('toggleLock', $event)" />
+    <div class="overview-body-layout" :class="{ 'overview-body-layout--editing': isEditing }">
 
-        <!-- ── Plot Summary Card ── -->
-        <div class="plot-card">
+      <div class="editorial-main-col">
+        <!-- ── Plot Summary ── -->
+        <div class="plot-section" :class="{ 'plot-section--editing': isEditing }">
           <div class="plot-box">
             <div class="plot-header">
               <span class="card-label-caps">{{ labels.plotSummary || '剧情简介' }}</span>
               <MovieFieldLock field="overview" :field-label="labels.plotSummary || 'Plot summary'" :locked-fields="draft.lockedFields" :disabled="!isEditing || locksDisabled" :labels="labels" @toggle="emit('toggleLock', $event)" />
             </div>
-            
+
             <!-- View Mode: Clean readable text -->
             <p v-if="!isEditing" class="plot-paragraph">
               {{ draft.overview || labels.noOverview || '暂无剧情简介。' }}
@@ -174,6 +81,15 @@ const streamSummary = computed(() => {
             ></textarea>
           </div>
         </div>
+
+        <section v-if="!isEditing && cast?.length" class="cast-summary">
+          <h2 class="card-label-caps">{{ labels.castTab }}</h2>
+          <ul>
+            <li v-for="person in cast.slice(0, 5)" :key="person.id">
+              {{ person.name }} <small>{{ person.role }}</small>
+            </li>
+          </ul>
+        </section>
 
         <!-- ── File Info Audit Card ── -->
         <div class="file-info-card">
@@ -202,6 +118,9 @@ const streamSummary = computed(() => {
           </div>
         </div>
       </div>
+      <aside class="editorial-facts-col">
+        <MetadataForm :draft="draft" :is-editing="isEditing" :locks-disabled="locksDisabled" :labels="labels" @toggle-lock="emit('toggleLock', $event)" />
+      </aside>
     </div>
   </section>
 </template>
@@ -213,18 +132,6 @@ const streamSummary = computed(() => {
   font-size: 12px;
   line-height: 1.5;
 }
-.title-field {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  min-width: 0;
-  max-width: 100%;
-}
-.title-field input {
-  max-width: 100%;
-  box-sizing: border-box;
-}
-
 .overview-view {
   position: relative;
   z-index: 1;
@@ -242,181 +149,68 @@ const streamSummary = computed(() => {
 .overview-body-layout {
   position: relative;
   z-index: 1;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 260px;
+  gap: 28px;
+  align-items: start;
+  padding: 20px 24px 28px;
 }
 
-.tech-unavailable {
-  margin: 0;
-  color: var(--outline, #908fa0);
-  font-size: 11px;
+.overview-body-layout--editing {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.editorial-main-col {
+  grid-column: 1;
+  grid-row: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+  min-width: 0;
+}
+
+.editorial-facts-col {
+  grid-column: 2;
+  grid-row: 1;
+  min-width: 0;
+}
+
+.overview-body-layout--editing .editorial-facts-col,
+.overview-body-layout--editing .editorial-main-col {
+  grid-column: 1;
+  grid-row: auto;
+}
+
+.plot-section {
+  background: transparent;
+  padding: 0;
+}
+
+.plot-section--editing {
+  background: var(--surface-container);
+  border: 1px solid var(--outline-variant);
+  border-radius: var(--radius-lg);
+  padding: 14px;
+}
+
+@container inspector (max-width: 720px) {
+  .overview-body-layout {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 20px;
+    padding: 16px;
+  }
+  .editorial-main-col, .editorial-facts-col {
+    grid-column: 1;
+    grid-row: auto;
+    width: 100%;
+  }
 }
 
 .dot-warning {
   background: var(--tertiary, #ffb95f);
 }
 
-/* ── 1. Hero Title Banner ─────────────────────────────────────────── */
-
-.hero-main-group {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  min-width: 0;
-  flex: 1;
-}
-
-.title-cluster {
-  display: flex;
-  align-items: flex-start;
-  flex-direction: column;
-  gap: 12px;
-  flex-wrap: wrap;
-}
-
-.main-title {
-  overflow-wrap: anywhere;
-  font-family: Georgia, "Songti SC", serif;
-  font-size: clamp(30px, 3.6vw, 58px);
-  font-weight: 700;
-  color: var(--on-surface, #dce1fb);
-  margin: 0;
-  line-height: 1.2;
-  letter-spacing: -0.02em;
-}
-
-.sub-title {
-  font-size: 15px;
-  font-weight: 400;
-  color: var(--on-surface-variant, #c7c4d7);
-  margin: 0;
-}
-
-.edit-title-input {
-  font-size: 18px;
-  font-weight: 700;
-  background: var(--surface-container-lowest, #070d1f);
-  border: 1px solid var(--outline-variant, #2e3447);
-  border-radius: var(--radius-sm, 0.25rem);
-  color: var(--on-surface, #dce1fb);
-  padding: 4px 10px;
-  width: 280px;
-}
-
-.edit-subtitle-input {
-  font-size: 13px;
-  background: var(--surface-container-lowest, #070d1f);
-  border: 1px solid var(--outline-variant, #2e3447);
-  border-radius: var(--radius-sm, 0.25rem);
-  color: var(--on-surface-variant, #c7c4d7);
-  padding: 4px 10px;
-  width: 220px;
-}
-
-.meta-strip {
-  display: flex;
-  align-items: center;
-  justify-content: flex-start;
-  gap: 8px;
-  font-size: 12px;
-  color: var(--on-surface-variant, #c7c4d7);
-  flex-wrap: wrap;
-}
-
-.meta-left-group {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
-}
-
-.meta-dot {
-  width: 3px;
-  height: 3px;
-  border-radius: 50%;
-  background: var(--outline-variant, #464554);
-}
-
-.rating-badge {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  padding: 2px 8px;
-  background: var(--surface-container-low, #151b2d);
-  border: 1px solid var(--outline-variant, #2e3447);
-  border-radius: var(--radius-sm, 0.25rem);
-  font-size: 11px;
-}
-
-.star-score {
-  color: #f59e0b;
-  font-weight: 700;
-}
-
-.score-denom {
-  color: var(--outline, #908fa0);
-  font-size: 10px;
-}
-
-.vote-count {
-  color: var(--outline, #908fa0);
-  font-size: 10px;
-}
-
-.provider-tag {
-  background: #01b4e4;
-  color: #ffffff;
-  font-size: 9px;
-  font-weight: 700;
-  padding: 1px 4px;
-  border-radius: 2px;
-  margin-left: 2px;
-  font-family: var(--font-data);
-}
-
-.spec-pills-row {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  flex-wrap: wrap;
-  margin-top: 2px;
-}
-
-/* ── 2. Body Grid (Balanced 2-Column Desktop, Stacked Mobile) ─────── */
-.overview-body-layout {
-  display: flex;
-  gap: 20px;
-  align-items: flex-start;
-  width: 100%;
-  max-width: 100%;
-  min-width: 0;
-  box-sizing: border-box;
-}
-
-/* Poster Container */
-
-/* Details Column */
-.details-container {
-  flex: 1;
-  min-width: 0;
-  max-width: 100%;
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-  box-sizing: border-box;
-  overflow: hidden;
-}
-
 /* ── Plot Summary Card ── */
-.plot-card {
-  background: var(--surface-container, #191f31);
-  border: 1px solid var(--outline-variant, #2e3447);
-  border-radius: var(--radius-md, 0.375rem);
-  padding: 10px 12px;
-  width: 100%;
-  max-width: 100%;
-  min-width: 0;
-  box-sizing: border-box;
-}
-
 .plot-box {
   display: flex;
   flex-direction: column;
@@ -565,33 +359,7 @@ const streamSummary = computed(() => {
   letter-spacing: 0.05em;
 }
 
-@media (max-width: 768px) {
-
-  .hero-main-group {
-    flex: 1;
-    min-width: 0;
-  }
-
-  .main-title {
-    font-size: 32px;
-  }
-
-  .overview-body-layout {
-    display: flex;
-    flex-direction: column;
-    gap: 14px;
-    width: 100%;
-  }
-
-  .details-container {
-    width: 100%;
-  }
-}
-
-.hero-main-group { max-width: 46rem; }
-.title-cluster { gap: 4px; }
-.title-field { flex-direction: row; align-items: center; }
-.main-title { overflow-wrap: anywhere; }
-.sub-title { letter-spacing: .08em; }
-
+.cast-summary h2 { margin: 0 0 8px; }
+.cast-summary ul { list-style: none; margin: 0; padding: 0; display: flex; gap: 16px; flex-wrap: wrap; }
+.cast-summary small { color: var(--on-surface-variant); }
 </style>

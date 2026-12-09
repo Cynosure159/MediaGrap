@@ -79,7 +79,7 @@ const policy = reactive({ scanMode: props.source.scanMode, scheduleEnabled: prop
 
       <!-- Action Buttons (Scan + Remove) -->
       <div class="source-actions">
-		<button type="button" class="btn btn-primary btn-sm action-btn" @click="emit('savePolicy', source.id, { ...policy })">{{ labels.savePolicy }}</button>
+		<button type="button" class="btn btn-outline btn-sm action-btn" @click="emit('savePolicy', source.id, { ...policy })">{{ labels.savePolicy }}</button>
         <button
           type="button"
           class="btn btn-outline btn-sm action-btn"

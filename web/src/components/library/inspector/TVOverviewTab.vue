@@ -1,8 +1,7 @@
 <script setup lang="ts">
+import { formatFileSize } from "./formatFileSize"
 import { computed } from 'vue'
 import type { MediaInspection, TVShowDetail, TVEpisode, TVSelection } from '@/api/types'
-import InspectorHero from './InspectorHero.vue'
-import TechSpecGrid from './TechSpecGrid.vue'
 
 export interface TVDraft {
   title: string
@@ -32,10 +31,7 @@ const props = withDefaults(defineProps<{
   selection: TVSelection | null
   detail: TVShowDetail
   draft: TVDraft
-  backdropUrl?: string
   isEditing: boolean
-  resolvedPosterUrl: string
-  selectedUnitTitle: string
   selectedUnitEpisode: TVEpisode | null
   selectedUnitSeasonEpisodes: TVEpisode[]
   selectedUnitOverview: string
@@ -78,35 +74,13 @@ function episodeTitle(ep: TVEpisode): string {
   return remote?.title || ep.titleHint || ep.relativePath.split('/').pop() || ''
 }
 
-function remoteEpisode(ep: TVEpisode) {
-  return props.draft.episodes.find(
-    item => item.seasonNumber === ep.seasonNumber && item.episodeNumber === ep.episodeStart
-  )
-}
-
-function formatFileSize(bytes: number): string {
-  if (!bytes || bytes === 0) return '0 B'
-  const k = 1024
-  const sizes = ['B', 'KB', 'MB', 'GB', 'TB']
-  const i = Math.floor(Math.log(bytes) / Math.log(k))
-  return parseFloat((bytes / Math.pow(k, i)).toFixed(1)) + ' ' + sizes[i]
+function seasonName(number: number) {
+  return (props.labels.seasonFormat || 'Season {n}').replace('{n}', String(number))
 }
 
 function nfoState(ep: TVEpisode): string {
   return ep.sidecars.some(sidecar => sidecar.kind === 'nfo') ? (props.labels.nfoFound || 'NFO Present') : (props.labels.nfoMissing || 'NFO Missing')
 }
-
-const techSpecs = computed(() => {
-  const specs: string[] = []
-  const video = props.inspection?.video[0]
-  const audio = props.inspection?.audio[0]
-  if (video?.width && video.height) specs.push(`${video.width}×${video.height}`)
-  if (video?.codec) specs.push(`${video.codec.toUpperCase()}${video.bitDepth ? ` ${video.bitDepth}-bit` : ''}`)
-  if (video?.hdr) specs.push(video.hdr)
-  if (audio?.codec) specs.push(`${audio.codec.toUpperCase()} ${audio.channelLayout || `${audio.channels} ch`}`)
-  if (props.inspection?.subtitles.length) specs.push(`${props.inspection.subtitles.length} ${props.labels.subtitleTracks || 'subtitle tracks'}`)
-  return specs
-})
 
 const streamSummary = computed(() => {
   const values: string[] = []
@@ -120,54 +94,65 @@ const streamSummary = computed(() => {
 
 <template>
   <section class="overview-view">
-    <!-- Hero Title & Identity -->
-    <InspectorHero :poster="resolvedPosterUrl" :backdrop="backdropUrl || ''">
-      <div class="hero-main-group">
-        <div class="title-cluster">
-          <template v-if="!isEditing">
-            <h1 class="main-title">{{ selectedUnitTitle }}</h1>
-            <h2 v-if="draft.originalTitle && draft.originalTitle !== draft.title" class="sub-title">
-              {{ draft.originalTitle }}
-            </h2>
-          </template>
-          <template v-else>
-            <input v-model="draft.title" type="text" class="edit-title-input" :placeholder="labels.titlePlaceholder || '电视剧名称'" />
-            <input v-model="draft.originalTitle" type="text" class="edit-subtitle-input" :placeholder="labels.origTitlePlaceholder || '原始片名 / 英文名'" />
-          </template>
-        </div>
-
-        <div class="meta-strip">
-          <div class="meta-left-group">
-            <span class="meta-item font-code">{{ selectedUnitEpisode ? formatEpisodeCode(selectedUnitEpisode) : (draft.year ?? detail.show.yearHint ?? labels.tvSeries) }}</span>
-            <span class="meta-dot"></span>
-            <span class="spec-pill font-code">{{ detail.show.seasonCount }} {{ labels.seasons }}</span>
-            <span class="spec-pill font-code">{{ detail.show.episodeCount }} {{ labels.episodes }}</span>
-            
-            <template v-if="draft.status">
-              <span class="meta-dot"></span>
-              <span class="spec-pill font-code">{{ draft.status }}</span>
-            </template>
-          </div>
-
-          <div v-if="draft.rating !== null" class="rating-badge">
-            <span class="star-score">★ {{ typeof draft.rating === 'number' ? draft.rating.toFixed(1) : draft.rating }}</span>
-            <span class="score-denom">/10</span>
-            <span v-if="draft.votes !== null" class="vote-count">({{ draft.votes }})</span>
-            <span class="provider-tag">TMDb</span>
-          </div>
-        </div>
-
-        <TechSpecGrid v-if="techSpecs.length" :specs="techSpecs" />
-        <p v-else-if="selection?.kind === 'episode'" class="tech-unavailable font-code">
-          {{ inspectionLoading ? labels.inspectingMedia : (inspectionError || inspection?.probeError || labels.mediaInfoUnavailable) }}
-        </p>
+    <!-- Seasons & Episodes Section -->
+    <div v-if="selection?.kind !== 'episode'" class="seasons-container">
+      <div class="seasons-header-title">
+        <svg viewBox="0 0 24 24" fill="currentColor" width="16" height="16" class="title-icon">
+          <path d="M4 6H2v14c0 1.1.9 2 2 2h14v-2H4V6zm16-4H8c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2V4c0-1.1-.9-2-2-2zm0 14H8V4h12v12z"/>
+        </svg>
+        <h2>{{ labels.episodesAndSeasons || 'Seasons & Episodes' }}</h2>
       </div>
 
-    </InspectorHero>
+      <section
+        v-for="[seasonNum, episodes] in (selection?.kind === 'season' ? [[selection.seasonNumber, selectedUnitSeasonEpisodes]] : seasonsMap)"
+        :key="seasonNum"
+        class="season-card"
+      >
+        <header class="season-header">
+          <div class="season-title-box">
+            <span class="season-badge">{{ seasonName(Number(seasonNum)) }}</span>
+            <span class="season-count">{{ episodes.length }} {{ labels.episodesCount }}</span>
+          </div>
+          <span class="spec-pill font-code">{{ draft.title ? labels.metadataReady : labels.metadataEmpty }}</span>
+        </header>
+
+        <table class="episode-table">
+          <thead>
+            <tr>
+              <th class="col-code">{{ labels.code }}</th>
+              <th class="col-title">{{ labels.titleAndPath }}</th>
+              <th class="col-res">{{ labels.resolutionLabel }}</th>
+              <th class="col-status">{{ labels.nfo }}</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr
+              v-for="ep in episodes"
+              :key="ep.id"
+              class="ep-row"
+              :class="{ 'ep-row--active': selectedEpisodeId === ep.id }"
+              @click="emit('update:selectedEpisodeId', ep.id)"
+            >
+              <td class="col-code font-code">{{ formatEpisodeCode(ep) }}</td>
+              <td class="col-title">
+                <button type="button" class="ep-title-main" @click.stop="emit('selectEpisode', ep)">{{ episodeTitle(ep) }}</button>
+                <div class="ep-path font-code" :title="ep.relativePath"><span class="ep-directory">{{ ep.relativePath.slice(0, ep.relativePath.lastIndexOf('/') + 1) }}</span>{{ ep.relativePath.split('/').pop() }}</div>
+              </td>
+              <td class="col-res">
+                <span class="spec-badge font-code">{{ labels.unknownValue }}</span>
+              </td>
+              <td class="col-status">
+                <span class="dot" :class="ep.sidecars.some(sidecar => sidecar.kind === 'nfo') ? 'dot-ok' : 'dot-off'" :title="nfoState(ep)"></span>
+              </td>
+            </tr>
+          </tbody>
+        </table>
+      </section>
+    </div>
 
     <div class="overview-body-layout">
       <div class="details-container">
-        <div class="meta-blocks-grid">
+        <div v-if="!selectedUnitEpisode || isEditing" class="meta-blocks-grid">
           <div class="meta-card">
             <span class="card-label-caps">{{ labels.releaseDate || '首播年份' }}</span>
             <div v-if="!isEditing" class="meta-val font-code">
@@ -263,61 +248,6 @@ const streamSummary = computed(() => {
       </div>
     </div>
 
-    <!-- Seasons & Episodes Section -->
-    <div v-if="selection?.kind !== 'episode'" class="seasons-container">
-      <div class="seasons-header-title">
-        <svg viewBox="0 0 24 24" fill="currentColor" width="16" height="16" class="title-icon">
-          <path d="M4 6H2v14c0 1.1.9 2 2 2h14v-2H4V6zm16-4H8c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2V4c0-1.1-.9-2-2-2zm0 14H8V4h12v12z"/>
-        </svg>
-        <h2>{{ labels.episodesAndSeasons || 'Seasons & Episodes' }}</h2>
-      </div>
-
-      <section
-        v-for="[seasonNum, episodes] in (selection?.kind === 'season' ? [[selection.seasonNumber, selectedUnitSeasonEpisodes]] : seasonsMap)"
-        :key="seasonNum"
-        class="season-card"
-      >
-        <header class="season-header">
-          <div class="season-title-box">
-            <span class="season-badge">{{ labels.season }} {{ seasonNum }}</span>
-            <span class="season-count">{{ episodes.length }} {{ labels.episodesCount }}</span>
-          </div>
-          <span class="spec-pill font-code">{{ draft.title ? labels.metadataReady : labels.metadataEmpty }}</span>
-        </header>
-
-        <table class="episode-table">
-          <thead>
-            <tr>
-              <th class="col-code">{{ labels.code }}</th>
-              <th class="col-title">{{ labels.titleAndPath }}</th>
-              <th class="col-res">{{ labels.quality }}</th>
-              <th class="col-status">{{ labels.nfo }}</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr
-              v-for="ep in episodes"
-              :key="ep.id"
-              class="ep-row"
-              :class="{ 'ep-row--active': selectedEpisodeId === ep.id }"
-              @click="emit('update:selectedEpisodeId', ep.id); emit('selectEpisode', ep)"
-            >
-              <td class="col-code font-code">{{ formatEpisodeCode(ep) }}</td>
-              <td class="col-title">
-                <div class="ep-title-main">{{ episodeTitle(ep) }}</div>
-                <div class="ep-path font-code">{{ ep.relativePath }}</div>
-              </td>
-              <td class="col-res">
-                <span class="spec-badge font-code">{{ remoteEpisode(ep)?.runtimeMinutes ? `${remoteEpisode(ep)?.runtimeMinutes} ${labels.runtimeMinutes || 'min'}` : (labels.qualityUnavailable || '—') }}</span>
-              </td>
-              <td class="col-status">
-                <span class="dot" :class="ep.sidecars.some(sidecar => sidecar.kind === 'nfo') ? 'dot-ok' : 'dot-off'" :title="nfoState(ep)"></span>
-              </td>
-            </tr>
-          </tbody>
-        </table>
-      </section>
-    </div>
   </section>
 </template>
 
@@ -342,133 +272,15 @@ const streamSummary = computed(() => {
   z-index: 1;
 }
 
-.hero-main-group {
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-  width: 100%;
-  max-width: 100%;
-  min-width: 0;
-  flex: 1;
-}
-
-.title-cluster {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
-
-.main-title {
-  font-size: clamp(30px, 3.6vw, 58px);
-  font-family: Georgia, "Songti SC", serif;
-  font-weight: 800;
-  color: var(--on-surface, #dce1fb);
-  line-height: 1.2;
-  letter-spacing: -0.02em;
-  margin: 0;
-}
-
-.sub-title {
-  font-size: 15px;
-  font-weight: 500;
-  color: var(--on-surface-variant, #c7c4d7);
-  margin: 0;
-}
-
-.edit-title-input {
-  font-size: 20px;
-  font-weight: 700;
-  background: var(--surface-container-lowest, #070d1f);
-  border: 1px solid var(--outline-variant, #2e3447);
-  border-radius: var(--radius-sm, 0.25rem);
-  color: var(--on-surface, #dce1fb);
-  padding: 6px 10px;
-  width: 100%;
-}
-
-.edit-subtitle-input {
-  font-size: 14px;
-  background: var(--surface-container-lowest, #070d1f);
-  border: 1px solid var(--outline-variant, #2e3447);
-  border-radius: var(--radius-sm, 0.25rem);
-  color: var(--on-surface-variant, #c7c4d7);
-  padding: 4px 10px;
-  width: 100%;
-}
-
-.meta-strip {
-  display: flex;
-  align-items: center;
-  justify-content: flex-start;
-  gap: 8px;
-  flex-wrap: wrap;
-}
-
-.meta-left-group {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
-}
-
-.meta-item {
-  font-size: 13px;
-  font-weight: 600;
-  color: var(--primary, #c0c1ff);
-}
-
-.meta-dot {
-  width: 3px;
-  height: 3px;
-  border-radius: 50%;
-  background: var(--outline-variant, #2e3447);
-}
-
-.rating-badge {
-  display: inline-flex;
-  align-items: center;
-  gap: 3px;
-  background: var(--surface-container-high, #23293c);
-  padding: 2px 8px;
-  border-radius: var(--radius-sm, 0.25rem);
-  font-size: 12px;
-}
-
-.star-score {
-  color: #ffc107;
-  font-weight: 700;
-}
-
-.score-denom {
-  color: var(--outline, #908fa0);
-  font-size: 10px;
-}
-
-.vote-count {
-  color: var(--outline, #908fa0);
-  font-size: 10px;
-}
-
-.provider-tag {
-  background: var(--primary-container, #8083ff);
-  color: #ffffff;
-  font-size: 9px;
-  font-weight: 700;
-  padding: 1px 4px;
-  border-radius: 2px;
-  margin-left: 4px;
-}
-
-.spec-pills-row {
-  display: flex;
-  gap: 6px;
-  flex-wrap: wrap;
-}
-
 .overview-body-layout {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   gap: 20px;
+  padding: 20px 24px 0;
+}
+
+.seasons-container {
+  padding: 0 24px 28px;
 }
 
 .details-container {
@@ -505,7 +317,7 @@ const streamSummary = computed(() => {
 }
 
 .meta-card-full {
-  grid-column: span 2;
+  grid-column: 1 / -1;
   min-width: 0;
   max-width: 100%;
 }
@@ -521,8 +333,6 @@ const streamSummary = computed(() => {
   font-size: 13px;
   color: var(--on-surface, #dce1fb);
   overflow-wrap: anywhere;
-  overflow: hidden;
-  text-overflow: ellipsis;
   max-width: 100%;
 }
 
@@ -767,7 +577,7 @@ const streamSummary = computed(() => {
 }
 
 .ep-row--active {
-  background: var(--surface-container-highest, #2d344b) !important;
+  background: color-mix(in srgb, var(--primary) 14%, transparent) !important;
 }
 
 .col-code {
@@ -806,30 +616,24 @@ const streamSummary = computed(() => {
 
 @media (max-width: 768px) {
 
-  .hero-main-group {
-    flex: 1;
-    min-width: 0;
-  }
-
-  .main-title {
-    font-size: 32px;
-  }
-
   .overview-body-layout {
     grid-template-columns: 1fr;
     gap: 14px;
   }
 
-  .col-code { width: 62px; }
-  .col-res { width: 56px; }
+  .col-code { width: 64px; }
+  .col-res { width: 76px; }
   .col-status { width: 40px; }
   .episode-table :is(th, td) { padding-inline: 6px; }
 }
 
-.hero-main-group { max-width: 46rem; }
-.title-cluster { gap: 4px; }
+@container inspector (max-width: 600px) {
+  .meta-blocks-grid {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 8px;
+  }
+}
 
-.main-title { overflow-wrap: anywhere; }
-.sub-title { letter-spacing: .08em; }
-
+.ep-title-main { background: transparent; padding: 0; border: 0; font: inherit; text-align: start; color: var(--on-surface); cursor: pointer; }
+@media (max-width: 760px) { .ep-directory { display: none; } }
 </style>

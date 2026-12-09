@@ -3,13 +3,14 @@ import { mount } from '@vue/test-utils'
 import TVFileAuditTab from './TVFileAuditTab.vue'
 import type { MediaInspection, TVEpisode } from '@/api/types'
 import * as api from '@/api/library'
+import { useLocale } from '@/composables/useLocale'
 
 vi.mock('@/api/library', () => ({
   previewTVRename: vi.fn(),
   applyRenamePlan: vi.fn(),
 }))
 
-const labels = new Proxy<Record<string, string>>({}, { get: (_, key) => String(key) })
+const labels = useLocale().t.value
 
 const episodes: TVEpisode[] = [
   {
@@ -70,7 +71,7 @@ describe('TVFileAuditTab', () => {
 
     expect(wrapper.text()).toContain('S01E01')
     expect(wrapper.text()).toContain('S01E02')
-    expect(wrapper.find('.scope-pill').text()).toContain('1 (2 episodes)')
+    expect(wrapper.find('.scope-pill').text()).toContain('Season 1 (2 episodes)')
   })
 
   it('automatically derives season scope when simulating dry run', async () => {
@@ -126,7 +127,7 @@ describe('TVFileAuditTab', () => {
 
     // Execute rename
     vi.mocked(api.applyRenamePlan).mockResolvedValueOnce({ status: 'queued' })
-    await wrapper.find('.btn-success').trigger('click')
+    await wrapper.find('.btn-primary').trigger('click')
     expect(api.applyRenamePlan).toHaveBeenCalledWith('csrf-123', 'plan-tv-1')
   })
 

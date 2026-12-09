@@ -72,7 +72,7 @@ function isEpisodeActive(seasonNumber: number, episodeId: number): boolean {
       <button
         class="tree-chevron-btn"
         :class="{ 'tree-chevron-btn--expanded': expanded }"
-        :title="expanded ? '收起季集' : '展开季集'"
+        :aria-expanded="expanded" :title="expanded ? labels.collapseSeasons : labels.expandSeasons"
         type="button"
         @click.stop="emit('toggle', show.id)"
       >
@@ -81,7 +81,6 @@ function isEpisodeActive(seasonNumber: number, episodeId: number): boolean {
         </svg>
       </button>
 
-      <!-- Poster Thumbnail with TV Spec Overlay -->
       <div class="thumb-box">
         <img
           v-if="show.posterUrl || detail?.metadata?.posterUrl"
@@ -95,16 +94,14 @@ function isEpisodeActive(seasonNumber: number, episodeId: number): boolean {
             <path d="M21 3H3c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h5v2h8v-2h5c1.1 0 1.99-.9 1.99-2L23 5c0-1.1-.9-2-2-2zm0 14H3V5h18v12z"/>
           </svg>
         </div>
-        <!-- TV Spec Overlay Badge -->
-        <span class="res-badge font-code">TV</span>
       </div>
 
       <!-- TV Show Info -->
       <div class="row-info">
-        <div class="title-primary" :title="show.title || show.titleHint">
+        <button type="button" class="title-primary" :title="show.title || show.titleHint">
           {{ show.title || show.titleHint }}
-        </div>
-        <div class="title-sub" :title="show.relativePath">
+        </button>
+        <div v-if="show.relativePath !== (show.title || show.titleHint)" class="title-sub" :title="show.relativePath">
           {{ show.relativePath }}
         </div>
         <div class="row-meta">
@@ -133,13 +130,13 @@ function isEpisodeActive(seasonNumber: number, episodeId: number): boolean {
           class="season-group"
         >
           <!-- Season Row -->
-          <div
+          <button type="button"
             class="season-row"
             :class="{ 'season-row--active': isSeasonActive(seasonNumber) }"
             @click="emit('select', { kind: 'season', showId: show.id, seasonNumber })"
           >
             <span class="season-name font-code">
-              {{ labels.season || '第' }} {{ seasonNumber }} {{ labels.seasons || '季' }}
+              {{ (labels.seasonFormat || 'Season {n}').replace('{n}', String(seasonNumber)) }}
             </span>
             <span class="season-counts">
               <span
@@ -151,11 +148,11 @@ function isEpisodeActive(seasonNumber: number, episodeId: number): boolean {
               </span>
               <span class="season-ep-count font-code">{{ episodes.length }} {{ labels.episodes || '集' }}</span>
             </span>
-          </div>
+          </button>
 
           <!-- Episode Rows -->
           <div class="episodes-list">
-            <div
+            <button type="button"
               v-for="episode in episodes"
               :key="episode.id"
               class="episode-row"
@@ -177,7 +174,7 @@ function isEpisodeActive(seasonNumber: number, episodeId: number): boolean {
                 :class="episode.sidecars.some(s => s.kind === 'nfo') ? 'dot-ok' : 'dot-off'"
                 :title="episode.sidecars.some(s => s.kind === 'nfo') ? (labels.nfoReady || 'NFO Complete') : (labels.nfoMissing || 'NFO Missing')"
               ></span>
-            </div>
+            </button>
 
             <!-- Read-only Missing Aired Episodes -->
             <div
@@ -198,6 +195,10 @@ function isEpisodeActive(seasonNumber: number, episodeId: number): boolean {
 </template>
 
 <style scoped>
+:where(button.title-primary, button.season-row, button.episode-row) { font-family: inherit; text-align: start; background-color: transparent; border: 0; cursor: pointer; }
+.season-row, .episode-row { width: 100%; }
+button.title-primary { padding: 0; max-width: 100%; }
+
 .tv-tree-node {
   display: flex;
   flex-direction: column;
@@ -210,21 +211,19 @@ function isEpisodeActive(seasonNumber: number, episodeId: number): boolean {
   align-items: center;
   gap: 8px;
   padding: 8px;
-  border-radius: var(--radius-sm, 0.25rem);
-  border-left: 2px solid transparent;
+  border-radius: var(--radius-md, 0.5rem);
   background: transparent;
   cursor: pointer;
-  transition: all 0.12s ease;
+  transition: background-color 0.12s ease;
   user-select: none;
 }
 
 .media-row:hover {
-  background: var(--surface-container-high, #23293c);
+  background: var(--surface-container-high);
 }
 
 .media-row--active {
-  background: color-mix(in srgb, var(--primary-container) 24%, var(--surface-container)) !important;
-  border-left-color: var(--primary, #c0c1ff) !important;
+  background: color-mix(in srgb, var(--primary) 14%, transparent) !important;
 }
 
 .tree-chevron-btn {
@@ -281,21 +280,6 @@ function isEpisodeActive(seasonNumber: number, episodeId: number): boolean {
   justify-content: center;
   width: 100%;
   height: 100%;
-}
-
-.res-badge {
-  position: absolute;
-  bottom: 0;
-  right: 0;
-  background: var(--surface-bright, #33394c);
-  color: var(--on-surface, #dce1fb);
-  font-size: 8px;
-  font-weight: 700;
-  padding: 1px 3px;
-  line-height: 1;
-  border-top-left-radius: 2px;
-  border-left: 1px solid var(--outline-variant, #2e3447);
-  border-top: 1px solid var(--outline-variant, #2e3447);
 }
 
 .row-info {
@@ -403,7 +387,7 @@ function isEpisodeActive(seasonNumber: number, episodeId: number): boolean {
 }
 
 .season-row--active {
-  background: var(--surface-container-highest, #2e3447);
+  background: color-mix(in srgb, var(--primary) 14%, transparent);
 }
 
 .season-name {
@@ -468,21 +452,19 @@ function isEpisodeActive(seasonNumber: number, episodeId: number): boolean {
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 4px 8px;
-  border-radius: var(--radius-sm, 0.25rem);
-  border-left: 2px solid transparent;
+  padding: 5px 8px;
+  border-radius: var(--radius-md, 0.5rem);
   cursor: pointer;
-  transition: all 0.12s ease;
+  transition: background-color 0.12s ease;
   user-select: none;
 }
 
 .episode-row:hover {
-  background: var(--surface-container-high, #23293c);
+  background: var(--surface-container-high);
 }
 
 .episode-row--active {
-  background: color-mix(in srgb, var(--primary-container) 24%, var(--surface-container)) !important;
-  border-left-color: var(--primary, #c0c1ff) !important;
+  background: color-mix(in srgb, var(--primary) 14%, transparent) !important;
 }
 
 .episode-code {
@@ -527,4 +509,5 @@ function isEpisodeActive(seasonNumber: number, episodeId: number): boolean {
 .dot-off {
   background: var(--outline-variant, #464554);
 }
+
 </style>

@@ -2,9 +2,13 @@
 import { computed, onBeforeUnmount, reactive, shallowRef, watch } from 'vue'
 import * as api from '@/api/library'
 import { RequestError } from '@/api/client'
-import InspectorToolbar, { type InspectorTab } from './inspector/InspectorToolbar.vue'
+import MobileEditActions from './inspector/MobileEditActions.vue'
+import InspectorToolbar from './inspector/InspectorToolbar.vue'
+import type { InspectorTab } from '@/router'
 import TVSeasonJobPanel from './inspector/TVSeasonJobPanel.vue'
 import { useTVSeasonJob } from '@/composables/useTVSeasonJob'
+import HeroAssetStatus from './inspector/HeroAssetStatus.vue'
+import TVInspectorHero from './inspector/TVInspectorHero.vue'
 import TVOverviewTab from './inspector/TVOverviewTab.vue'
 import TVArtworkTab from './inspector/TVArtworkTab.vue'
 import TVFileAuditTab from './inspector/TVFileAuditTab.vue'
@@ -25,12 +29,14 @@ const props = defineProps<{
 const emit = defineEmits<{
   close: []
   selectTab: [tab: InspectorTab]
+  selectEpisode: [selection: api.TVSelection]
   metadataSaved: []
 }>()
 
 const detail = shallowRef<api.TVShowDetail | null>(null)
 const localActiveTab = shallowRef<InspectorTab>('overview')
 const activeTab = computed(() => props.activeTab ?? localActiveTab.value)
+const seasonPanelOpen = shallowRef(false)
 const showScraperModal = shallowRef(false)
 const selectedEpisodeId = shallowRef<number | null>(null)
 const isEditing = shallowRef(false)
@@ -70,7 +76,7 @@ const selectedUnitSeasonEpisodes = computed(() =>
 )
 
 const selectedUnitTitle = computed(() => {
-  if (props.selection?.kind === 'season') return `${props.labels.season} ${props.selection.seasonNumber}`
+  if (props.selection?.kind === 'season') return (props.labels.seasonFormat || 'Season {n}').replace('{n}', String(props.selection.seasonNumber))
   if (selectedUnitEpisode.value) return `${formatEpisodeCode(selectedUnitEpisode.value)} · ${episodeTitle(selectedUnitEpisode.value)}`
   return draft.title || detail.value?.show.titleHint || ''
 })
@@ -440,17 +446,24 @@ const seasonJob = useTVSeasonJob(
   () => { retryScanRefresh(); emit('metadataSaved') },
 )
 
-watch(() => props.selection, (selection, previous) => {
+watch([
+  showId,
+  () => props.selection?.kind,
+  () => props.selection && props.selection.kind !== 'show' ? props.selection.seasonNumber : null,
+  inspectionEpisodeId,
+], (_, previous) => {
+  const selection = props.selection
+  seasonPanelOpen.value = false
   selectionGeneration++
   if (selection?.kind === 'episode') selectedEpisodeId.value = selection.episodeId
   void loadNfoRaw()
-  if (previous !== undefined) {
+  if (previous.length) {
     // The inspector stays mounted across same-show navigation. Invalidate both
     // successful and failed old checks and queue one check for the new target.
     availability.value = 'checking'
     retryScanRefresh()
   }
-}, { immediate: true, deep: true, flush: 'sync' })
+}, { immediate: true, flush: 'sync' })
 
 watch(showId, id => {
   selectionGeneration++
@@ -560,28 +573,47 @@ async function handleSaveAndWrite() {
     if (!disposed && operation === mutationSequence) isSaving.value = false
   }
 }
+const seasonPanelProps = computed(() => {
+  const selection = props.selection
+  if (selection?.kind !== 'season') return null
+  return {
+    scopeKey: `${selection.showId}:${selection.seasonNumber}`,
+    history: seasonJob.history.value,
+    result: seasonJob.result.value,
+    verified: seasonJob.verified.value,
+    busy: seasonJob.busy.value,
+    loading: seasonJob.loading.value,
+    canStart: seasonJob.canStart.value,
+    canRetry: seasonJob.canRetry.value,
+    error: seasonJob.error.value,
+    mutationUncertain: seasonJob.mutationUncertain.value,
+    labels: props.labels,
+  }
+})
+const seasonPanelEvents = {
+  start: seasonJob.start,
+  retry: seasonJob.retry,
+  cancel: seasonJob.cancel,
+  refresh: seasonJob.refresh,
+  select: seasonJob.select,
+}
+
+const primaryHeroAction = computed(() => activeTab.value === 'overview' || activeTab.value === 'cast')
+const heroAssets = computed(() => [
+  { label: 'NFO', ok: nfoRaw.value.exists },
+  { label: props.labels.poster, ok: Boolean(currentContextPosterUrl.value) },
+  { label: props.labels.backdrop, ok: Boolean(currentContextBackdropUrl.value || resolvedBackdropUrl.value || currentContextBannerUrl.value) },
+])
+const headerVisible = computed(() => Boolean(detail.value && !isLoading.value && detail.value.show.id === showId.value))
+const canWrite = computed(() => Boolean(detail.value?.writable && !mutationsBlocked.value))
 </script>
 
 <template>
   <main class="inspector-workspace" :aria-label="labels.tvShowDetails">
-    <InspectorToolbar
-      :active-tab="activeTab"
-      :has-detail="detail !== null"
-      :is-writable="(detail?.writable ?? false) && !mutationsBlocked"
-      :mutations-blocked="mutationsBlocked"
-      :is-editing="isEditing"
-      :is-saving="isSaving"
-      :is-scraping="false"
-      :is-locked="isLocked"
-      :labels="labels"
-      @select-tab="selectTab"
-      @toggle-edit="isEditing = !isEditing"
-      @cancel-edit="cancelEditing"
-      @save-edit="handleSaveAndWrite"
-      @scrape="handleScrape"
-      @toggle-lock="isLocked = !isLocked"
-      @close="emit('close')"
-    />
+    <template v-if="!headerVisible">
+      <button v-if="showId" class="inspector-back btn btn-outline" type="button" @click="emit('close')">‹ {{ labels.backToList }}</button>
+      <InspectorToolbar :active-tab="activeTab" :has-detail="false" :labels="labels" @select-tab="selectTab" />
+    </template>
 
     <div v-if="availability !== 'ready'" class="read-only-banner" role="alert">
       {{ availability === 'missing' ? (labels.scanTargetMissing || 'This selection is no longer in the library. Your unsaved input is retained; writes are disabled.') : (labels.scanTargetUncertain || 'Checking selection availability. Unsaved input is retained; writes are disabled until verified.') }}
@@ -609,7 +641,7 @@ async function handleSaveAndWrite() {
       <p>{{ labels.loading }}</p>
     </div>
 
-    <div v-else-if="error && showId && selection?.kind !== 'season'" class="error-state">
+    <div v-else-if="error && !headerVisible && showId && selection?.kind !== 'season'" class="error-state">
       <svg class="error-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5">
         <circle cx="12" cy="12" r="9" />
         <path d="M12 8v4M12 16h.01" />
@@ -618,91 +650,125 @@ async function handleSaveAndWrite() {
     </div>
 
     <div v-else-if="detail || selection?.kind === 'season'" class="inspector-content">
-      <TVSeasonJobPanel
-        v-if="selection?.kind === 'season'"
-        :scope-key="`${selection.showId}:${selection.seasonNumber}`"
-        :history="seasonJob.history.value" :result="seasonJob.result.value"
-        :verified="seasonJob.verified.value" :busy="seasonJob.busy.value"
-        :loading="seasonJob.loading.value" :can-start="seasonJob.canStart.value"
-        :can-retry="seasonJob.canRetry.value" :error="seasonJob.error.value"
-        :mutation-uncertain="seasonJob.mutationUncertain.value" :labels="labels"
-        @start="seasonJob.start" @retry="seasonJob.retry" @cancel="seasonJob.cancel"
-        @refresh="seasonJob.refresh" @select="seasonJob.select"
-      />
-      <template v-if="detail">
-      <TVOverviewTab
-        v-if="activeTab === 'overview'"
-        :selection="selection"
-        :detail="detail"
-        :draft="draft"
-        :is-editing="isEditing"
-        :resolved-poster-url="currentContextPosterUrl"
-        :backdrop-url="currentContextBackdropUrl || resolvedBackdropUrl || currentContextBannerUrl"
-        :selected-unit-title="selectedUnitTitle"
-        :selected-unit-episode="selectedUnitEpisode"
-        :selected-unit-season-episodes="selectedUnitSeasonEpisodes"
-        :selected-unit-overview="selectedUnitOverview"
-        :selected-unit-path="selectedUnitPath"
-        :selected-unit-size="selectedUnitSize"
-        :seasons-map="seasonsMap"
-        :selected-episode-id="selectedEpisodeId"
-        :inspection="inspection"
-        :inspection-loading="isInspectionLoading"
-        :inspection-error="inspectionError"
-        :labels="labels"
-        @update:selected-episode-id="selectedEpisodeId = $event"
-      />
 
-      <TVArtworkTab
-        :inert="mutationsBlocked"
-        v-else-if="activeTab === 'artwork'"
-        :show-id="detail.show.id"
-        :selection="selection"
-        :poster-url="currentContextPosterUrl"
-        :backdrop-url="currentContextBackdropUrl"
-        :logo-url="resolvedLogoUrl"
-        :banner-url="currentContextBannerUrl"
-        :season-poster-url="seasonPosterUrl"
-        :scoped-artwork="scopedArtwork"
-        :csrf-token="csrfToken"
-        :writable="detail.writable && !mutationsBlocked"
-        :labels="labels"
-        :episode-title-text="selectedUnitEpisode ? `${formatEpisodeCode(selectedUnitEpisode)} - ${episodeTitle(selectedUnitEpisode)}` : ''"
-        @applied="loadDetail(detail.show.id)"
-      />
+      <TVSeasonJobPanel v-if="seasonPanelProps && !headerVisible"
+        v-bind="seasonPanelProps" v-on="seasonPanelEvents" />
+      <template v-if="detail && headerVisible">
+        <TVInspectorHero
+          :selection="selection"
+          :detail="detail"
+          :draft="draft"
+          :is-editing="isEditing"
+          :resolved-poster-url="currentContextPosterUrl"
+          :backdrop-url="currentContextBackdropUrl || resolvedBackdropUrl || currentContextBannerUrl"
+          :logo-url="selection?.kind === 'show' ? resolvedLogoUrl : ''"
+          :selected-unit-title="selectedUnitTitle"
+          :selected-unit-episode="selectedUnitEpisode"
+          :selected-unit-season-episodes="selectedUnitSeasonEpisodes"
+          :inspection="inspection"
+          :inspection-loading="isInspectionLoading"
+          :inspection-error="inspectionError"
+          :labels="labels"
+        >
+          <template #actions>
+            <div class="tv-hero-actions">
+              <button v-if="isEditing" :class="['tv-edit-action btn', primaryHeroAction ? 'btn-primary' : 'btn-outline']" :disabled="isSaving || !canWrite" @click="handleSaveAndWrite">{{ labels.save }}</button>
+              <button v-if="isEditing" class="tv-edit-action btn btn-outline" :disabled="isSaving" @click="cancelEditing">{{ labels.cancel }}</button>
+              <button :class="['btn', isEditing || seasonPanelOpen || !primaryHeroAction ? 'btn-outline' : 'btn-primary']" :disabled="isSaving || mutationsBlocked" @click="handleScrape">{{ labels.scrape }}</button>
+              <button v-if="!isEditing && canWrite" class="btn btn-outline" @click="isEditing = true">{{ labels.edit }}</button>
+              <button class="btn btn-outline" :aria-pressed="isLocked" :title="labels.temporaryMetadataMarkerHelp" @click="isLocked = !isLocked">{{ labels.temporaryMetadataMarker }}</button>
+              <button v-if="selection?.kind === 'season'" class="btn btn-outline" aria-controls="season-jobs" :aria-expanded="seasonPanelOpen" @click="seasonPanelOpen = !seasonPanelOpen">{{ labels.tvJobTitle }}</button>
+            </div>
+          </template>
+          <template #back>
+            <button type="button" class="tv-back btn btn-outline" @click="emit('close')">‹ {{ labels.backToList }}</button>
+          </template>
+          <template #status>
+            <HeroAssetStatus :items="heroAssets" :label="labels.assetStatus" />
+          </template>
+        </TVInspectorHero>
+        <InspectorToolbar :active-tab="activeTab" has-detail :labels="labels" @select-tab="selectTab" />
+        <TVSeasonJobPanel v-if="seasonPanelProps" v-show="seasonPanelOpen" id="season-jobs"
+          v-bind="seasonPanelProps" v-on="seasonPanelEvents" />
+        <div class="inspector-tab-body" :class="{ 'inspector-tab-body--tool': activeTab !== 'overview' }">
+          <TVOverviewTab
+            v-if="activeTab === 'overview'"
+            :selection="selection"
+            :detail="detail"
+            :draft="draft"
+            :is-editing="isEditing"
+            :selected-unit-episode="selectedUnitEpisode"
+            :selected-unit-season-episodes="selectedUnitSeasonEpisodes"
+            :selected-unit-overview="selectedUnitOverview"
+            :selected-unit-path="selectedUnitPath"
+            :selected-unit-size="selectedUnitSize"
+            :seasons-map="seasonsMap"
+            :selected-episode-id="selectedEpisodeId"
+            :inspection="inspection"
+            :inspection-loading="isInspectionLoading"
+            :inspection-error="inspectionError"
+            :labels="labels"
+            @select-episode="emit('selectEpisode', { kind: 'episode', showId: detail.show.id, seasonNumber: $event.seasonNumber, episodeId: $event.id })"
+            @update:selected-episode-id="selectedEpisodeId = $event"
+          />
 
-      <MovieCastTab
-        v-else-if="activeTab === 'cast'"
-        :cast="castList"
-        :labels="labels"
-      />
+          <TVArtworkTab
+            :inert="mutationsBlocked"
+            v-else-if="activeTab === 'artwork'"
+            :show-id="detail.show.id"
+            :selection="selection"
+            :poster-url="currentContextPosterUrl"
+            :backdrop-url="currentContextBackdropUrl"
+            :logo-url="resolvedLogoUrl"
+            :banner-url="currentContextBannerUrl"
+            :season-poster-url="seasonPosterUrl"
+            :scoped-artwork="scopedArtwork"
+            :csrf-token="csrfToken"
+            :writable="detail.writable && !mutationsBlocked"
+            :labels="labels"
+            :episode-title-text="selectedUnitEpisode ? `${formatEpisodeCode(selectedUnitEpisode)} - ${episodeTitle(selectedUnitEpisode)}` : ''"
+            @applied="loadDetail(detail.show.id)"
+          />
 
-      <MovieNfoTab
-        :inert="mutationsBlocked"
-        v-else-if="activeTab === 'nfo'"
-        :content="nfoRaw.content || nfoXmlContent"
-        :labels="labels"
-        :filename="selection?.kind === 'episode' ? 'episode.nfo' : selection?.kind === 'season' ? 'season.nfo' : 'tvshow.nfo'"
-        :header-label="labels.nfoXmlEditor || 'Kodi TV NFO Raw XML'"
-        :action-label="labels.saveToNfo || 'Save to tvshow.nfo'"
-        :read-only="!detail.writable"
-        @save-to-nfo="handleSaveAndWrite"
-      />
+          <MovieCastTab
+            v-else-if="activeTab === 'cast'"
+            :cast="castList"
+            :labels="labels"
+          />
 
-      <TVFileAuditTab
-        :inert="mutationsBlocked"
-        v-else-if="activeTab === 'files'"
-        :show-id="showId"
-        :episodes="scopedEpisodes"
-        :selection="selection"
-        :inspection="inspection"
-        :inspection-loading="isInspectionLoading"
-        :inspection-error="inspectionError"
-        :labels="labels"
-        :csrf-token="csrfToken"
-      />
+          <MovieNfoTab
+            :inert="mutationsBlocked"
+            v-else-if="activeTab === 'nfo'"
+            :content="nfoRaw.content || nfoXmlContent"
+            :labels="labels"
+            :filename="selection?.kind === 'episode' ? 'episode.nfo' : selection?.kind === 'season' ? 'season.nfo' : 'tvshow.nfo'"
+            :header-label="labels.nfoXmlEditor || 'Kodi TV NFO Raw XML'"
+            :action-label="labels.saveToNfo || 'Save to tvshow.nfo'"
+            :read-only="!detail.writable"
+            @save-to-nfo="handleSaveAndWrite"
+          />
+
+          <TVFileAuditTab
+            :inert="mutationsBlocked"
+            v-else-if="activeTab === 'files'"
+            :show-id="showId"
+            :episodes="scopedEpisodes"
+            :selection="selection"
+            :inspection="inspection"
+            :inspection-loading="isInspectionLoading"
+            :inspection-error="inspectionError"
+            :labels="labels"
+            :csrf-token="csrfToken"
+          />
+        </div>
       </template>
     </div>
+
+    <MobileEditActions v-if="headerVisible && isEditing"
+      :save-label="isSaving ? labels.saving : labels.save"
+      :cancel-label="labels.cancel" :writable="canWrite" :saving="isSaving"
+      @save="handleSaveAndWrite" @cancel="cancelEditing"
+    />
 
     <ScraperModal
       v-if="showScraperModal && showId && detail"
@@ -736,11 +802,12 @@ async function handleSaveAndWrite() {
   flex: 1;
   overflow-y: auto;
   overflow-x: hidden;
-  padding: 16px 20px;
+  padding: 0;
   position: relative;
   min-width: 0;
   max-width: 100%;
   box-sizing: border-box;
+  container: inspector / inline-size;
 }
 
 .inspector-error {
@@ -801,5 +868,9 @@ async function handleSaveAndWrite() {
 @keyframes spin {
   to { transform: rotate(360deg); }
 }
+
+ .tv-hero-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.tv-back { display: none; }
+@media (max-width: 760px) { .tv-edit-action { display: none; } .tv-back { display: inline-flex; align-self: flex-start; } }
 
 </style>

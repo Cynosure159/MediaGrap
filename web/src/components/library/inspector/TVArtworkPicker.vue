@@ -64,7 +64,7 @@ async function apply() {
 <template>
   <div class="tv-artwork-picker">
     <template v-if="context">
-      <button class="btn btn-primary" type="button" :disabled="artwork.isLoading.value || !writable" @click="openCandidateDialog">
+      <button :class="['btn', artwork.plan.value ? 'btn-outline' : 'btn-primary']" type="button" :disabled="artwork.isLoading.value || !writable" @click="openCandidateDialog">
         {{ labels.scrapeFanart || 'Scrape Fanart.tv artwork' }}
       </button>
       <p v-if="artwork.error.value && !isCandidateDialogOpen && !artwork.plan.value" class="picker-error" role="alert">{{ artwork.error.value }}</p>

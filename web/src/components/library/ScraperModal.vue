@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, onMounted } from 'vue'
+import { computed, ref, onMounted, onBeforeUnmount } from 'vue'
 import type { Candidate } from '@/api/types'
 import * as api from '@/api/library'
 import ScraperSearchForm from './ScraperSearchForm.vue'
@@ -28,6 +28,8 @@ const selectedCandidateId = ref<string | null>(null)
 const candidatesList = ref<Candidate[]>([])
 const searchError = ref<string | null>(null)
 
+const needsProviderSetup = computed(() => searchError.value?.includes('TMDb API key is not configured'))
+
 async function performSearch() {
   if (!props.itemId || props.disabled) return
   isSearching.value = true
@@ -41,6 +43,7 @@ async function performSearch() {
       candidatesList.value = res.items || []
     }
   } catch (err) {
+    candidatesList.value = []
     searchError.value = err instanceof Error ? err.message : (props.labels.errorSearchCandidates || 'Failed to search candidates')
   } finally {
     isSearching.value = false
@@ -54,12 +57,21 @@ function handleChoose(candidate: Candidate) {
   emit('select', candidate)
 }
 
+function handleWindowKeydown(event: KeyboardEvent) {
+  if (event.key === 'Escape') emit('close')
+}
+
 onMounted(() => {
+  window.addEventListener('keydown', handleWindowKeydown)
   if (props.initialCandidates !== undefined) {
     candidatesList.value = props.initialCandidates
     return
   }
   performSearch()
+})
+
+onBeforeUnmount(() => {
+  window.removeEventListener('keydown', handleWindowKeydown)
 })
 </script>
 
@@ -93,7 +105,7 @@ onMounted(() => {
       </header>
 
       <!-- ── Search Box ───────────────────────────────────────────── -->
-      <ScraperSearchForm
+      <ScraperSearchForm v-if="!needsProviderSetup"
         v-model="searchQuery"
         :is-searching="isSearching"
         :placeholder="labels.searchKeyword || '输入电影/剧集名称或关键词搜索...'"
@@ -103,7 +115,7 @@ onMounted(() => {
       />
 
       <!-- ── Error Alert ──────────────────────────────────────────── -->
-      <div v-if="searchError" class="modal-error-alert">
+      <div v-if="searchError && !needsProviderSetup" class="modal-error-alert" role="alert">
         {{ searchError }}
       </div>
 
@@ -118,7 +130,12 @@ onMounted(() => {
         </div>
 
         <!-- Searching Skeleton / Spinner -->
-        <div v-if="isSearching" class="results-loading">
+        <div v-if="needsProviderSetup" class="results-empty" role="status">
+          <p>{{ labels.providerSetupHint }}</p>
+          <a class="btn btn-primary" href="/settings?section=providers" target="_blank" rel="noopener">{{ labels.openProviderSettings }}</a>
+          <button class="btn btn-outline" type="button" @click="performSearch">{{ labels.retryJob }}</button>
+        </div>
+        <div v-else-if="isSearching" class="results-loading">
           <div class="loading-spinner"></div>
           <p class="loading-hint">{{ labels.searchingCandidates || '正在从 TMDb 查询匹配的影视作品...' }}</p>
         </div>
@@ -179,7 +196,7 @@ onMounted(() => {
               <div class="cand-action-col">
                 <button
                   type="button"
-                  class="btn btn-select"
+                  class="btn btn-outline"
                   :disabled="isApplying || disabled"
                   @click.stop="handleChoose(candidate)"
                 >
@@ -194,7 +211,7 @@ onMounted(() => {
         </div>
 
         <!-- Empty Results -->
-        <div v-else class="results-empty">
+        <div v-else-if="!searchError" class="results-empty">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" width="48" height="48" class="empty-icon">
             <circle cx="11" cy="11" r="8" />
             <line x1="21" y1="21" x2="16.65" y2="16.65" />
@@ -501,20 +518,6 @@ onMounted(() => {
   flex-shrink: 0;
 }
 
-.btn-select {
-  background: var(--secondary-container, #00a572);
-  color: #ffffff;
-  border: none;
-  font-size: 12px;
-  font-weight: 600;
-  padding: 0 12px;
-  height: 32px;
-}
-
-.btn-select:hover {
-  background: var(--secondary, #4edea3);
-  color: var(--on-secondary-container, #00311f);
-}
 
 /* ── Applying Overlay ─────────────────────────────────────────────── */
 .applying-overlay {

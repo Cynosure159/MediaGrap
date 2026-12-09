@@ -31,6 +31,11 @@ const emit = defineEmits<{
 
 const query = shallowRef('')
 type FilterType = 'all' | 'unscraped' | 'nfo_missing' | 'poster_missing' | '4k' | '1080p'
+const quickFilters = [
+  { value: 'all', label: 'filterAll' },
+  { value: 'poster_missing', label: 'posterMissing' },
+  { value: 'nfo_missing', label: 'nfoMissing' },
+] as const
 const filterMode = shallowRef<FilterType>('all')
 const sortLabels = { title: 'sortTitle', year: 'sortYear', size: 'sortSize', addedNewest: 'sortAddedNewest', addedOldest: 'sortAddedOldest' }
 const sortMode = useCatalogSort('movies', movieSorts)
@@ -49,14 +54,6 @@ function hasSidecar(item: MediaItem, kind: string): boolean {
 function getDirectoryPath(relativePath: string): string {
   const slashIndex = relativePath.lastIndexOf('/')
   return slashIndex > 0 ? relativePath.slice(0, slashIndex) : relativePath
-}
-
-function getResolution(item: MediaItem): string {
-  const path = item.relativePath.toLowerCase()
-  if (path.includes('2160p') || path.includes('4k') || path.includes('uhd')) return '4K'
-  if (path.includes('1080p') || path.includes('fhd')) return '1080p'
-  if (path.includes('720p')) return '720p'
-  return 'HD'
 }
 
 // Keep DOM/image work bounded even after thousands of items have been fetched.
@@ -220,6 +217,13 @@ function handleContextAction(actionId: string) {
         @search="submitSearch"
       />
 
+      <div class="catalog-quick-filters">
+        <button v-for="filter in quickFilters" :key="filter.value" type="button"
+          :aria-pressed="filterMode === filter.value" @click="setFilter(filter.value)">
+          {{ labels[filter.label] }}
+        </button>
+      </div>
+
       <!-- Count & Actions Bar -->
       <div class="catalog-toolbar">
         <div class="catalog-stats">
@@ -338,7 +342,6 @@ function handleContextAction(actionId: string) {
         @click="emit('select', item.id)"
         @contextmenu.prevent="openContextMenu($event, item)"
       >
-        <!-- Poster Thumbnail with 4K badge -->
         <div class="thumb-box">
           <img
             v-if="item.posterUrl"
@@ -353,10 +356,6 @@ function handleContextAction(actionId: string) {
               <path d="M18 4l2 4h-3l-2-4h-2l2 4h-3l-2-4H8l2 4H7L5 4H4c-1.1 0-1.99.9-1.99 2L2 18c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V4h-4z"/>
             </svg>
           </div>
-          <!-- 4K / HD Spec Overlay -->
-          <span class="res-badge font-code" :class="{ 'res-4k': getResolution(item) === '4K' }">
-            {{ getResolution(item) }}
-          </span>
         </div>
 
         <!-- Movie Info -->
@@ -369,6 +368,7 @@ function handleContextAction(actionId: string) {
           </div>
           <div class="row-meta">
             <span class="year-txt font-code">{{ item.year ?? item.yearHint ?? '—' }}</span>
+            <span v-if="!item.posterUrl" class="missing-poster">{{ labels.posterMissing }}</span>
             <div class="status-dots">
               <!-- NFO Status Dot -->
               <span
@@ -379,8 +379,8 @@ function handleContextAction(actionId: string) {
               <!-- Poster Status Dot -->
               <span
                 class="dot"
-                :class="hasSidecar(item, 'poster') || hasSidecar(item, 'jpg') || hasSidecar(item, 'png') ? 'dot-ok' : 'dot-warn'"
-                :title="hasSidecar(item, 'poster') ? (labels.posterReady || 'Poster Complete') : (labels.posterMissing || 'Poster Missing')"
+                :class="item.posterUrl ? 'dot-ok' : 'dot-warn'"
+                :title="item.posterUrl ? (labels.posterReady || 'Poster Complete') : (labels.posterMissing || 'Poster Missing')"
               ></span>
               <!-- Fanart Status Dot -->
               <span
@@ -621,35 +621,32 @@ function handleContextAction(actionId: string) {
   display: flex;
   align-items: center;
   gap: 10px;
-  padding: 4px 6px;
+  padding: 4px 8px;
   box-sizing: border-box;
   height: 56px;
   margin-bottom: 4px;
-  border-radius: var(--radius-sm, 0.25rem);
-  border-left: 2px solid transparent;
+  border-radius: var(--radius-md, 0.5rem);
   background: transparent;
   cursor: pointer;
-  transition: all 0.12s ease;
+  transition: background-color 0.12s ease;
   user-select: none;
 }
 
 .media-row:hover {
-  background: var(--surface-container-high, #23293c);
+  background: var(--surface-container-high);
 }
 
 .media-row--active {
-  background: color-mix(in srgb, var(--primary-container) 24%, var(--surface-container)) !important;
-  border-left-color: var(--primary, #c0c1ff) !important;
+  background: color-mix(in srgb, var(--primary) 14%, transparent) !important;
 }
 
 .thumb-box {
   position: relative;
-  width: 40px;
-  height: 44px;
+  width: 32px;
+  height: 48px;
   border-radius: var(--radius-sm, 0.25rem);
   overflow: hidden;
-  background: var(--surface-container-lowest, #070d1f);
-  border: 1px solid var(--outline-variant, #2e3447);
+  background: var(--surface-container-high);
   flex-shrink: 0;
   display: flex;
   align-items: center;
@@ -669,27 +666,6 @@ function handleContextAction(actionId: string) {
   justify-content: center;
   width: 100%;
   height: 100%;
-}
-
-.res-badge {
-  position: absolute;
-  bottom: 0;
-  right: 0;
-  background: var(--surface-bright, #33394c);
-  color: var(--on-surface, #dce1fb);
-  font-size: 8px;
-  font-weight: 700;
-  padding: 1px 3px;
-  line-height: 1;
-  border-top-left-radius: 2px;
-  border-left: 1px solid var(--outline-variant, #2e3447);
-  border-top: 1px solid var(--outline-variant, #2e3447);
-}
-
-.res-4k {
-  background: var(--secondary-container, #00a572);
-  color: #ffffff;
-  border: none;
 }
 
 .row-info {
@@ -758,4 +734,8 @@ function handleContextAction(actionId: string) {
   opacity: 0.4;
 }
 
+ .catalog-quick-filters { display: flex; flex-wrap: wrap; gap: 4px; }
+.catalog-quick-filters button { background: transparent; border: 0; padding: 5px 8px; border-radius: var(--radius-sm); color: var(--on-surface-variant); cursor: pointer; }
+.catalog-quick-filters button[aria-pressed="true"] { color: var(--primary); background: color-mix(in srgb, var(--primary) 14%, transparent); }
+.missing-poster { font-size: 11px; color: var(--tertiary); }
 </style>

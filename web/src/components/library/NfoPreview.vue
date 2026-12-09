@@ -66,7 +66,7 @@ const emit = defineEmits<{ apply: []; close: [] }>()
         </button>
         <button
           type="button"
-          class="btn btn-success"
+          class="btn btn-primary"
           :disabled="plan.conflict || applying"
           @click="emit('apply')"
         >

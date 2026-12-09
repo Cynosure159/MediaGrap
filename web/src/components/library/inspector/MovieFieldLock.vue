@@ -31,9 +31,13 @@ const emit = defineEmits<{ toggle: [field: string] }>()
 <style scoped>
 .field-lock {
   align-self: flex-start;
+  flex-shrink: 0;
   font-size: 11px;
   gap: 4px;
-  white-space: normal;
+  white-space: nowrap;
+}
+.field-lock:not(:disabled) {
+  border-color: var(--outline-variant, #2e3447);
 }
 .field-lock[aria-pressed="true"] {
   color: var(--tertiary, #ffb95f);
@@ -47,7 +51,14 @@ const emit = defineEmits<{ toggle: [field: string] }>()
   .field-lock { min-height: 44px; }
 }
 
-.field-lock:disabled { padding: 2px; min-height: 0; height: auto; background: transparent; border-color: transparent; }
+.field-lock:disabled {
+  padding: 2px;
+  min-height: 0;
+  height: auto;
+  background: transparent;
+  border-color: transparent;
+}
 .field-lock:disabled span { display: none; }
+.field-lock:disabled[aria-pressed="false"] { display: none; }
 
 </style>

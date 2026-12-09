@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, shallowRef, watch } from 'vue'
+import { computed, onMounted, shallowRef } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useLibrary } from '@/composables/useLibrary'
 import { useSettings } from '@/composables/useSettings'
@@ -42,27 +42,15 @@ const validCategories: SettingsCategory[] = [
   'system',
 ]
 
-const initialCategory = computed<SettingsCategory>(() => {
+const activeCategory = computed<SettingsCategory>(() => {
   const queryCat = route.query.section as SettingsCategory
   if (queryCat && validCategories.includes(queryCat)) return queryCat
   if (route.query.approval) return 'automation'
   return 'sources'
 })
 
-const activeCategory = shallowRef<SettingsCategory>(initialCategory.value)
-
-watch(
-  () => route.query.section,
-  (newSec) => {
-    if (newSec && validCategories.includes(newSec as SettingsCategory)) {
-      activeCategory.value = newSec as SettingsCategory
-    }
-  },
-)
-
 function setCategory(cat: SettingsCategory) {
-  activeCategory.value = cat
-  void router.replace({ query: { ...route.query, section: cat } })
+  void router.push({ query: { ...route.query, section: cat } })
 }
 
 const sourceName = shallowRef('')
@@ -139,7 +127,7 @@ onMounted(initialize)
 </script>
 
 <template>
-  <div class="settings-console-layout">
+  <div class="settings-console-layout" :class="{ 'section-open': route.query.section || route.query.approval }">
     <!-- 1. Secondary 260px Navigation Sidebar -->
     <SettingsConsoleSidebar
       :active-category="activeCategory"
@@ -154,6 +142,7 @@ onMounted(initialize)
       <!-- Top Toolbar Bar -->
       <header class="console-top-toolbar">
         <div class="toolbar-breadcrumb">
+          <button type="button" class="settings-back btn btn-ghost" @click="router.push({ name: 'settings' })">‹ {{ labels.settings }}</button>
           <span class="crumb-root">{{ zh ? '控制台' : 'Settings Console' }}</span>
           <span class="crumb-sep">/</span>
           <span class="crumb-current">{{ currentCategoryTitle }}</span>
@@ -403,11 +392,15 @@ onMounted(initialize)
   flex-shrink: 0;
 }
 
+.console-top-toolbar { background: var(--surface-container-low); }
+.console-body-scroll { padding: clamp(12px, 2vw, 26px); }
+
 @media (max-width: 1100px) {
   .console-workspace-grid {
     flex-direction: column;
   }
 
+  .workspace-main-column,
   .workspace-side-column {
     width: 100%;
   }
@@ -417,16 +410,13 @@ onMounted(initialize)
   .settings-console-layout {
     flex-direction: column;
   }
-
-  .console-body-scroll {
-    padding: 16px;
-  }
 }
 
-@media (max-width: 1100px) {
-  .workspace-main-column { width: 100%; }
+ .settings-back { display: none; }
+@media (max-width: 760px) {
+  .settings-console-layout:not(.section-open) .settings-main-canvas,
+  .settings-console-layout.section-open :deep(.settings-console-sidebar),
+  .toolbar-breadcrumb .crumb-root { display: none; }
+  .settings-back { display: inline-flex; }
 }
-.console-top-toolbar { background: var(--surface-container-low); }
-.console-body-scroll { padding: clamp(12px, 2vw, 26px); }
-
 </style>

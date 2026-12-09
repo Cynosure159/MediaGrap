@@ -26,7 +26,7 @@ const genresInput = computed({
 </script>
 
 <template>
-  <div class="meta-blocks-grid">
+  <div class="meta-blocks-grid" :class="{ 'meta-blocks-grid--facts': !isEditing }">
     <!-- Row 1, Col 1: Release Date -->
     <div class="meta-card">
       <div class="meta-card-header">
@@ -156,8 +156,6 @@ const genresInput = computed({
   font-size: 13px;
   font-weight: 500;
   color: var(--on-surface, #dce1fb);
-  overflow: hidden;
-  text-overflow: ellipsis;
   overflow-wrap: anywhere;
 }
 
@@ -215,6 +213,37 @@ const genresInput = computed({
 .genre-empty-hint {
   font-size: 12px;
   color: var(--outline, #908fa0);
+}
+
+.meta-blocks-grid--facts {
+  grid-template-columns: minmax(0, 1fr);
+  gap: 0;
+}
+
+.meta-blocks-grid--facts .meta-card {
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 38px;
+  padding: 9px 0;
+}
+
+.meta-blocks-grid--facts .meta-card-header {
+  flex-shrink: 0;
+}
+
+.meta-blocks-grid--facts .meta-val,
+.meta-blocks-grid--facts .genres-pills-list {
+  text-align: right;
+  justify-content: flex-end;
+}
+
+.meta-blocks-grid--facts .card-label-caps {
+  color: var(--outline);
+  font-size: 12px;
+  font-weight: 500;
+  letter-spacing: 0;
 }
 
 @media (max-width: 480px) {

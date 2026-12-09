@@ -4,7 +4,10 @@ import * as api from '@/api/library'
 import { RequestError } from '@/api/client'
 import ScraperModal from './ScraperModal.vue'
 import NfoPreview from './NfoPreview.vue'
-import InspectorToolbar, { type InspectorTab } from './inspector/InspectorToolbar.vue'
+import MobileEditActions from './inspector/MobileEditActions.vue'
+import InspectorToolbar from './inspector/InspectorToolbar.vue'
+import type { InspectorTab } from '@/router'
+import MovieInspectorHero from './inspector/MovieInspectorHero.vue'
 import MovieOverviewTab, { type MovieDraft } from './inspector/MovieOverviewTab.vue'
 import MovieArtworkTab from './inspector/MovieArtworkTab.vue'
 import MovieCastTab, { type CastMember } from './inspector/MovieCastTab.vue'
@@ -122,6 +125,18 @@ const resolvedBackdrop = computed(() => {
   return ''
 })
 
+const resolvedLogo = computed(() => {
+  if (!detail.value) return ''
+  const localLogo = detail.value.item.sidecars.find(s => {
+    const filename = s.relativePath.split('/').pop()?.toLowerCase() || ''
+    return ['clearlogo', 'logo', 'clearart'].some(k => filename === k || filename.startsWith(k + '.'))
+  })
+  if (localLogo) {
+    return api.mediaArtworkUrl(detail.value.item.id, localLogo.relativePath)
+  }
+  return ''
+})
+
 const nfoXmlContent = computed(() => {
   const genresXml = draft.genres.map(g => `    <genre>${g}</genre>`).join('\n')
   return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
@@ -230,7 +245,6 @@ watch(() => props.itemId, id => {
     isLoading.value = false
   }
 }, { immediate: true })
-
 
 const { retry: retryScanRefresh, waitForCheck } = useInspectorScanRefresh(
   () => props.scanRevision,
@@ -383,30 +397,20 @@ async function handleApplyNfo() {
     isSaving.value = false
   }
 }
+const headerVisible = computed(() => Boolean(detail.value && !isLoading.value))
+const canWrite = computed(() => Boolean(detail.value?.writable && !mutationsBlocked.value))
+
+function openScraper() {
+  if (!mutationsBlocked.value && !isSaving.value) showScraperModal.value = true
+}
 </script>
 
 <template>
   <main class="inspector-workspace" :aria-label="labels.details">
-    <!-- Toolbar with Tabs, Edit/Save Toggle & Quick Actions -->
-    <InspectorToolbar
-      :active-tab="activeTab"
-      :has-detail="detail !== null"
-      :is-writable="(detail?.writable ?? false) && !mutationsBlocked"
-      :mutations-blocked="mutationsBlocked"
-      :is-editing="isEditing"
-      :is-saving="isSaving"
-      :is-scraping="isSaving"
-      :is-locked="false"
-      :hide-lock="true"
-      :save-label="labels.saveAndWriteNfo || 'Save & write NFO'"
-      :labels="labels"
-      @select-tab="selectTab"
-      @toggle-edit="isEditing = !isEditing"
-      @cancel-edit="cancelEditing"
-      @save-edit="handleSaveAndWrite"
-      @scrape="!mutationsBlocked && !isSaving && (showScraperModal = true)"
-      @close="emit('close')"
-    />
+    <template v-if="!headerVisible">
+      <button v-if="itemId" class="inspector-back btn btn-outline" type="button" @click="emit('close')">‹ {{ labels.backToList }}</button>
+      <InspectorToolbar :active-tab="activeTab" :has-detail="false" :labels="labels" @select-tab="selectTab" />
+    </template>
 
     <!-- Error Alert -->
     <div v-if="mutationsBlocked" class="read-only-banner" role="alert">
@@ -444,62 +448,92 @@ async function handleApplyNfo() {
 
     <!-- Tab Panels Container -->
     <div v-else-if="detail" class="inspector-content">
-      <MovieOverviewTab
-        v-if="activeTab === 'overview'"
+      <MovieInspectorHero
         :draft="draft"
         :item="detail.item"
         :backdrop-url="resolvedBackdrop || draft.backdropUrl"
+        :logo-url="resolvedLogo"
         :is-editing="isEditing"
+        :is-writable="detail.writable"
+        :is-saving="isSaving"
+        :mutations-blocked="mutationsBlocked"
         :locks-disabled="!isEditing || isSaving"
         :labels="labels"
         @toggle-lock="toggleFieldLock"
+        @toggle-edit="isEditing = true"
+        @cancel-edit="cancelEditing"
+        @save-edit="handleSaveAndWrite"
+        @scrape="openScraper"
+        @close="emit('close')"
         :inspection="inspection"
         :inspection-loading="isInspectionLoading"
+        :primary-action="activeTab === 'overview' || activeTab === 'cast'"
       />
+      <InspectorToolbar :active-tab="activeTab" has-detail :labels="labels" @select-tab="selectTab" />
+      <div class="inspector-tab-body" :class="{ 'inspector-tab-body--tool': activeTab !== 'overview' }">
+        <MovieOverviewTab
+          v-if="activeTab === 'overview'"
+          :draft="draft"
+          :cast="castList"
+          :item="detail.item"
+          :is-editing="isEditing"
+          :locks-disabled="!isEditing || isSaving"
+          :labels="labels"
+          @toggle-lock="toggleFieldLock"
+          :inspection="inspection"
+        />
 
-      <MovieArtworkTab
-        :inert="mutationsBlocked"
-        v-else-if="activeTab === 'artwork'"
-        :item-id="detail.item.id"
-        :sidecars="detail.item.sidecars"
-        :poster-url="draft.posterUrl"
-        :backdrop-url="draft.backdropUrl"
-        :csrf-token="props.csrfToken"
-        :writable="detail.writable && !mutationsBlocked"
-        :labels="labels"
-        @applied="loadDetail(detail.item.id)"
-      />
+        <MovieArtworkTab
+          :inert="mutationsBlocked"
+          v-else-if="activeTab === 'artwork'"
+          :item-id="detail.item.id"
+          :sidecars="detail.item.sidecars"
+          :poster-url="draft.posterUrl"
+          :backdrop-url="draft.backdropUrl"
+          :csrf-token="props.csrfToken"
+          :writable="detail.writable && !mutationsBlocked"
+          :labels="labels"
+          @applied="loadDetail(detail.item.id)"
+        />
 
-      <MovieCastTab
-        v-else-if="activeTab === 'cast'"
-        :cast="castList"
-        :labels="labels"
-      />
+        <MovieCastTab
+          v-else-if="activeTab === 'cast'"
+          :cast="castList"
+          :labels="labels"
+        />
 
-      <MovieNfoTab
-        :inert="mutationsBlocked"
-        v-else-if="activeTab === 'nfo'"
-        :content="nfoXmlContent"
-        :labels="labels"
-        @save-to-nfo="triggerNfoPreview"
-      />
+        <MovieNfoTab
+          :inert="mutationsBlocked"
+          v-else-if="activeTab === 'nfo'"
+          :content="nfoXmlContent"
+          :read-only="!detail.writable"
+          :labels="labels"
+          @save-to-nfo="triggerNfoPreview"
+        />
 
-      <MovieFileAuditTab
-        :inert="mutationsBlocked"
-        v-else-if="activeTab === 'files'"
-        :item="detail.item"
-        :labels="labels"
-        :inspection="inspection"
-        :inspection-loading="isInspectionLoading"
-        :inspection-error="inspectionError"
-        :rename-plan="renamePlan"
-        :preview-loading="isNamingPreviewLoading"
-        :is-applying="isApplying"
-        @preview-rename="!mutationsBlocked && previewRename($event)"
-        @apply-rename="!mutationsBlocked && applyRename()"
-        @clear-rename="clearRenamePlan"
-      />
+        <MovieFileAuditTab
+          :inert="mutationsBlocked"
+          v-else-if="activeTab === 'files'"
+          :item="detail.item"
+          :labels="labels"
+          :inspection="inspection"
+          :inspection-loading="isInspectionLoading"
+          :inspection-error="inspectionError"
+          :rename-plan="renamePlan"
+          :preview-loading="isNamingPreviewLoading"
+          :is-applying="isApplying"
+          @preview-rename="!mutationsBlocked && previewRename($event)"
+          @apply-rename="!mutationsBlocked && applyRename()"
+          @clear-rename="clearRenamePlan"
+        />
+      </div>
     </div>
+
+    <MobileEditActions v-if="headerVisible && isEditing"
+      :save-label="isSaving ? labels.saving : labels.saveAndWriteNfo"
+      :cancel-label="labels.cancel" :writable="canWrite" :saving="isSaving"
+      @save="handleSaveAndWrite" @cancel="cancelEditing"
+    />
 
     <!-- ── Scraper Modal (Modal Search & Direct Apply like MediaElch) ── -->
     <ScraperModal
@@ -588,14 +622,12 @@ async function handleApplyNfo() {
   flex: 1;
   overflow-y: auto;
   overflow-x: hidden;
-  padding: 16px 20px;
+  padding: 0;
   position: relative;
-  display: flex;
-  flex-direction: column;
-  gap: 16px;
   min-width: 0;
   max-width: 100%;
   box-sizing: border-box;
+  container: inspector / inline-size;
 }
 
 </style>

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { mount } from '@vue/test-utils'
 import MovieOverviewTab, { type MovieDraft } from './MovieOverviewTab.vue'
+import MovieInspectorHero from './MovieInspectorHero.vue'
 import MovieFieldLock from './MovieFieldLock.vue'
 import { useLocale } from '@/composables/useLocale'
 import type { MediaItem } from '@/api/types'
@@ -24,9 +25,12 @@ describe('MovieOverviewTab field lock controls', () => {
     setLocale(locale)
     const value = draft()
     const wrapper = mount(MovieOverviewTab, { props: { draft: value, item, isEditing: true, labels: t.value } })
+    const hero = mount(MovieInspectorHero, { props: { draft: value, item, isEditing: true, primaryAction: true, labels: t.value } })
     try {
-      const controls = wrapper.findAllComponents(MovieFieldLock)
-      expect(controls.map(control => control.props('field'))).toEqual(['title', 'originalTitle', 'year', 'genres', 'directors', 'writers', 'studios', 'overview'])
+      const titleLocks = hero.findAllComponents(MovieFieldLock)
+      const bodyLocks = wrapper.findAllComponents(MovieFieldLock)
+      const controls = [...titleLocks, ...bodyLocks]
+      expect(controls.map(control => control.props('field'))).toEqual(['title', 'originalTitle', 'overview', 'year', 'genres', 'directors', 'writers', 'studios'])
       expect(wrapper.get('[role="note"]').text()).toBe(t.value.movieLocksHelp)
       for (const control of controls) {
         const button = control.get('button')
@@ -36,9 +40,10 @@ describe('MovieOverviewTab field lock controls', () => {
         expect(button.attributes('disabled')).toBeUndefined()
         await button.trigger('click')
       }
-      expect(wrapper.emitted('toggleLock')?.map(args => args[0])).toEqual(controls.map(control => control.props('field')))
+      expect(hero.emitted('toggleLock')?.flat()).toEqual(titleLocks.map(control => control.props('field')))
+      expect(wrapper.emitted('toggleLock')?.flat()).toEqual(bodyLocks.map(control => control.props('field')))
       // Manual editing remains possible while protected, including null/empty values.
-      await wrapper.get(`input[aria-label="${t.value.movieOriginalTitle}"]`).setValue('Manual original title')
+      await hero.get(`input[aria-label="${t.value.movieOriginalTitle}"]`).setValue('Manual original title')
       await wrapper.get(`textarea[aria-label="${t.value.plotSummary}"]`).setValue('Manual plot')
       const year = wrapper.get('input[type="number"]')
       await year.setValue('0')
@@ -52,9 +57,12 @@ describe('MovieOverviewTab field lock controls', () => {
       expect(value.genres).toEqual([])
       expect(value.originalTitle).toBe('Manual original title')
       expect(value.overview).toBe('Manual plot')
+      await hero.setProps({ locksDisabled: true })
+      for (const button of hero.findAll('[data-lock-field]')) expect(button.attributes('disabled')).toBeDefined()
       await wrapper.setProps({ locksDisabled: true })
       for (const button of wrapper.findAll('[data-lock-field]')) expect(button.attributes('disabled')).toBeDefined()
     } finally {
+      hero.unmount()
       wrapper.unmount()
       setLocale('en')
     }

@@ -55,13 +55,13 @@ const currentScopeInfo = computed(() => {
   if (sel?.kind === 'season' && typeof sel.seasonNumber === 'number') {
     return {
       type: 'season',
-      label: `${props.labels.season || 'Season'} ${sel.seasonNumber} (${props.episodes.length} ${props.labels.episodes || 'episodes'})`,
+      label: `${(props.labels.seasonFormat || 'Season {n}').replace('{n}', String(sel.seasonNumber))} (${props.episodes.length} ${props.labels.episodes || 'episodes'})`,
       scope: { seasonNumber: sel.seasonNumber },
     }
   }
   if (sel?.kind === 'episode' && typeof sel.episodeId === 'number') {
     const ep = props.episodes.find(e => e.id === sel.episodeId) || props.episodes[0]
-    const code = ep ? formatEpisodeCode(ep) : `Episode #${sel.episodeId}`
+    const code = ep ? formatEpisodeCode(ep) : `#${sel.episodeId}`
     return {
       type: 'episode',
       label: `${code} · ${props.labels.scopeSingleEpisode || 'Single episode'}`,
@@ -202,7 +202,7 @@ async function executeRename() {
         <label class="field-label font-code" for="tv-naming-pattern">{{ labels.patternTemplate || '文件名模板' }}</label>
         <div class="pattern-action-row">
           <input id="tv-naming-pattern" v-model="patternInput" type="text" class="pattern-input font-code" />
-          <button class="btn btn-primary" :disabled="previewLoading" type="button" @click="runDryRun">
+          <button :class="['btn', renamePlan && !hasConflicts ? 'btn-outline' : 'btn-primary']" :disabled="previewLoading" type="button" @click="runDryRun">
             <span v-if="previewLoading" class="btn-spinner"></span>
             <span>{{ previewLoading ? (labels.previewing || '正在计算…') : (labels.dryRunSimulation || '模拟预览') }}</span>
           </button>
@@ -311,7 +311,7 @@ async function executeRename() {
         <button class="btn btn-outline" :disabled="previewLoading || isApplying" type="button" @click="runDryRun">
           {{ labels.dryRunSimulation || '重新模拟' }}
         </button>
-        <button class="btn btn-success" :disabled="isApplying" type="button" @click="executeRename">
+        <button class="btn btn-primary" :disabled="isApplying" type="button" @click="executeRename">
           <span v-if="isApplying" class="btn-spinner"></span>
           <span>{{ isApplying ? (labels.loading || '正在执行…') : (labels.executeRename || '执行安全重命名与移动') }}</span>
         </button>
@@ -326,26 +326,6 @@ async function executeRename() {
   flex-direction: column;
   gap: 12px;
   width: 100%;
-}
-
-.workshop-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding-bottom: 2px;
-}
-
-.header-left h2 {
-  font-size: 16px;
-  font-weight: 700;
-  color: var(--on-surface, #dce1fb);
-  margin: 0 0 2px 0;
-  letter-spacing: -0.01em;
-}
-
-.sub-label {
-  font-size: 11px;
-  color: var(--on-surface-variant, #c7c4d7);
 }
 
 .empty-row {
@@ -496,7 +476,6 @@ async function executeRename() {
 /* ── Rename Plan Card & Diff List ─────────────────────────────────── */
 .rename-plan-card {
   border-color: color-mix(in srgb, var(--primary, #c0c1ff) 40%, var(--outline-variant, #2e3447));
-  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.25);
 }
 
 .plan-header {

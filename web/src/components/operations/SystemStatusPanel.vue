@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import type { ConnectionTest, OperationsStatus } from '@/api/types'
 
-defineProps<{ status: OperationsStatus | null; labels: Record<string, string>; testingTarget: string | null }>()
+defineProps<{ summary?: boolean; status: OperationsStatus | null; labels: Record<string, string>; testingTarget: string | null }>()
 const emit = defineEmits<{ test: [target: ConnectionTest['target']] }>()
 
 function bytes(value: number): string {
@@ -57,7 +57,7 @@ function bytes(value: number): string {
     </div>
 
     <!-- Mounts -->
-    <div v-if="status" class="status-section">
+    <div v-if="status && !summary" class="status-section">
       <div class="section-title-row">
         <h3>{{ labels.mediaMounts || 'MEDIA MOUNTS' }}</h3>
         <span class="count-tag font-code">{{ status.mounts.length }}</span>
@@ -77,7 +77,7 @@ function bytes(value: number): string {
     </div>
 
     <!-- Providers & Diagnostics -->
-    <div v-if="status" class="status-section">
+    <div v-if="status && !summary" class="status-section">
       <div class="section-title-row">
         <h3>{{ labels.providers || 'PROVIDERS' }}</h3>
       </div>
