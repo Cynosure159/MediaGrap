@@ -1,11 +1,11 @@
 <script setup lang="ts">
-defineProps<{ items: { label: string; ok: boolean }[]; label: string }>()
+defineProps<{ items: { label: string; ok: boolean }[]; labels: Record<string, string> }>()
 </script>
 
 <template>
-  <ul class="hero-health-strip" :aria-label="label">
+  <ul class="hero-health-strip" :aria-label="labels.assetStatus">
     <li v-for="item in items" :key="item.label" class="hero-health-item">
-      <i class="dot" :class="item.ok ? 'dot-ok' : 'dot-warn'" aria-hidden="true"></i>
+      <i class="dot" :class="item.ok ? 'dot-ok' : 'dot-warn'" role="img" :aria-label="item.ok ? labels.assetPresent : labels.assetMissing"></i>
       {{ item.label }}
     </li>
   </ul>

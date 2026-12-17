@@ -20,6 +20,7 @@ import * as api from '@/api/library'
 import { RequestError } from '@/api/client'
 import { heroButton, labels } from './test/inspectorControls'
 import TVOverviewTab from './inspector/TVOverviewTab.vue'
+import TVArtworkTab from './inspector/TVArtworkTab.vue'
 import TVSeasonJobPanel from './inspector/TVSeasonJobPanel.vue'
 
 const detail: api.TVShowDetail = {
@@ -144,5 +145,58 @@ describe('TVShowInspector background season jobs', () => {
     vi.mocked(api.tvShowDetail).mockResolvedValue({ ...detail, metadata: { ...detail.metadata, title: 'Refreshed show' } })
     wrapper.findComponent(TVSeasonJobPanel).vm.$emit('refresh'); await flushPromises()
     expect(wrapper.findComponent(TVOverviewTab).props('draft').title).toBe('Refreshed show')
+  })
+
+  it('shows a localized heading and a show-level Logo status, with the image in Artwork', async () => {
+    const showWithLogo: api.TVShowDetail = {
+      ...structuredClone(detail),
+      artwork: [{ id: 'art-10', relativePath: 'Synthetic/clearlogo.png', kind: 'image' }],
+      metadata: { ...detail.metadata, title: '绝命毒师', originalTitle: 'Breaking Bad' },
+    }
+    vi.mocked(api.tvShowDetail).mockResolvedValue(showWithLogo)
+    wrapper = mount(TVShowInspector, {
+      attachTo: document.body,
+      props: { selection: { kind: 'show', showId: 1 }, csrfToken: 'csrf', scanRevision: 0, labels },
+    })
+    await flushPromises()
+
+    expect(wrapper.get('.inspector-hero h1.main-title').text()).toBe('绝命毒师')
+    expect(wrapper.find('.hero-clearlogo').exists()).toBe(false)
+    expect(wrapper.get('.inspector-hero p.sub-title').text()).toBe('Breaking Bad')
+
+    const logoStatus = wrapper.findAll('.hero-health-item').find(node => node.text().includes(labels.logo))
+    expect(logoStatus).toBeDefined()
+    expect(logoStatus!.get('.dot').classes()).toContain('dot-ok')
+
+    await wrapper.setProps({ activeTab: 'artwork' })
+    expect(wrapper.getComponent(TVArtworkTab).props('logoUrl')).toBe(api.tvArtworkUrl(1, 'art-10'))
+
+    await wrapper.setProps({ selection: { kind: 'season', showId: 1, seasonNumber: 0 }, activeTab: 'overview' })
+    await flushPromises()
+    expect(wrapper.findAll('.hero-health-item').find(node => node.text().includes(labels.logo))).toBeUndefined()
+  })
+
+  it('ignores clearart and season logos for the show, and hides duplicate titles', async () => {
+    vi.mocked(api.tvShowDetail).mockResolvedValue({
+      ...structuredClone(detail),
+      artwork: [
+        { id: 'art-11', relativePath: 'Synthetic/clearart.png', kind: 'image' },
+        { id: 'art-12', relativePath: 'Synthetic/Season 1/clearlogo.png', kind: 'image' },
+      ],
+      metadata: { ...detail.metadata, title: 'Breaking Bad', originalTitle: 'Breaking Bad' },
+    })
+    wrapper = mount(TVShowInspector, {
+      attachTo: document.body,
+      props: { selection: { kind: 'show', showId: 1 }, csrfToken: 'csrf', scanRevision: 0, labels },
+    })
+    await flushPromises()
+
+    expect(wrapper.get('.inspector-hero h1.main-title').text()).toBe('Breaking Bad')
+    expect(wrapper.find('.inspector-hero .sub-title').exists()).toBe(false)
+    const logoAfterClearart = wrapper.findAll('.hero-health-item').find(node => node.text().includes(labels.logo))
+    expect(logoAfterClearart!.get('.dot').classes()).toContain('dot-warn')
+
+    await wrapper.setProps({ activeTab: 'artwork' })
+    expect(wrapper.getComponent(TVArtworkTab).props('logoUrl')).toBe('')
   })
 })

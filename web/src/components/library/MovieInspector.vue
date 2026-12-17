@@ -125,18 +125,6 @@ const resolvedBackdrop = computed(() => {
   return ''
 })
 
-const resolvedLogo = computed(() => {
-  if (!detail.value) return ''
-  const localLogo = detail.value.item.sidecars.find(s => {
-    const filename = s.relativePath.split('/').pop()?.toLowerCase() || ''
-    return ['clearlogo', 'logo', 'clearart'].some(k => filename === k || filename.startsWith(k + '.'))
-  })
-  if (localLogo) {
-    return api.mediaArtworkUrl(detail.value.item.id, localLogo.relativePath)
-  }
-  return ''
-})
-
 const nfoXmlContent = computed(() => {
   const genresXml = draft.genres.map(g => `    <genre>${g}</genre>`).join('\n')
   return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
@@ -452,7 +440,6 @@ function openScraper() {
         :draft="draft"
         :item="detail.item"
         :backdrop-url="resolvedBackdrop || draft.backdropUrl"
-        :logo-url="resolvedLogo"
         :is-editing="isEditing"
         :is-writable="detail.writable"
         :is-saving="isSaving"

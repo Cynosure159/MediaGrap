@@ -2,6 +2,7 @@
 import { computed, onMounted, ref, watch } from 'vue'
 import * as api from '@/api/library'
 import type { ArtworkCandidate, SidecarAsset } from '@/api/types'
+import { logoArtworkKind } from './logoArtwork'
 import ArtworkSelectionDialog from '../ArtworkSelectionDialog.vue'
 import ArtworkPreview from '../ArtworkPreview.vue'
 import { useArtwork } from '@/composables/useArtwork'
@@ -36,10 +37,9 @@ const localArtwork = computed<ResolvedAsset[]>(() =>
 )
 
 const artworkKinds: ArtworkCandidate['kind'][] = ['poster', 'fanart', 'clearlogo', 'clearart', 'discart', 'banner', 'landscape']
-const artworkKeywords: Record<ArtworkCandidate['kind'], string[]> = {
+const artworkKeywords: Record<Exclude<ArtworkCandidate['kind'], 'clearlogo'>, string[]> = {
   poster: ['poster', 'cover', 'folder'],
   fanart: ['fanart', 'backdrop', 'background'],
-  clearlogo: ['clearlogo', 'logo'],
   clearart: ['clearart'],
   discart: ['discart', 'disc'],
   banner: ['banner'],
@@ -51,8 +51,15 @@ function artworkNameMatches(filename: string, keywords: string[]) {
   return keywords.some(keyword => name === keyword || name.includes(keyword))
 }
 
+const resolvedLogoUrl = computed(() => localArtwork.value.find(logoArtworkKind)?.url || '')
+
+function hasExistingArtwork(kind: ArtworkCandidate['kind']) {
+  if (kind === 'clearlogo') return Boolean(resolvedLogoUrl.value)
+  return localArtwork.value.some(asset => artworkNameMatches(asset.filename, artworkKeywords[kind]))
+}
+
 const existingArtworkKinds = computed<Partial<Record<ArtworkCandidate['kind'], boolean>>>(() =>
-  Object.fromEntries(artworkKinds.map(kind => [kind, localArtwork.value.some(asset => artworkNameMatches(asset.filename, artworkKeywords[kind]))]))
+  Object.fromEntries(artworkKinds.map(kind => [kind, hasExistingArtwork(kind)]))
 )
 
 const { groups, selected, plan, error, isLoading, isApplying, load, scrape, select, preview, apply, closePlan } = useArtwork(
@@ -85,10 +92,7 @@ async function handleApply() {
 }
 
 function findArtworkUrl(keywords: string[]): string | undefined {
-  const match = localArtwork.value.find(asset => {
-    const nameWithoutExt = asset.filename.replace(/\.[^/.]+$/, '').toLowerCase()
-    return keywords.some(k => nameWithoutExt === k.toLowerCase() || nameWithoutExt.includes(k.toLowerCase()))
-  })
+  const match = localArtwork.value.find(asset => artworkNameMatches(asset.filename, keywords))
   return match?.url
 }
 
@@ -98,10 +102,6 @@ const resolvedPosterUrl = computed(() => {
 
 const resolvedBackdropUrl = computed(() => {
   return findArtworkUrl(['fanart', 'backdrop', 'background', 'keyart']) || props.backdropUrl || ''
-})
-
-const resolvedLogoUrl = computed(() => {
-  return findArtworkUrl(['clearlogo', 'logo', 'clearart']) || ''
 })
 
 const resolvedBannerUrl = computed(() => {
