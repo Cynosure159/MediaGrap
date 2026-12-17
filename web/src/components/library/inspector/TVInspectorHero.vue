@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed } from 'vue'
 import InspectorHero from './InspectorHero.vue'
 import TechSpecGrid from './TechSpecGrid.vue'
 import type { TVDraft } from './TVOverviewTab.vue'
@@ -10,7 +10,6 @@ const props = withDefaults(defineProps<{
   detail: TVShowDetail
   draft: TVDraft
   backdropUrl?: string
-  logoUrl?: string
   isEditing: boolean
   resolvedPosterUrl: string
   selectedUnitTitle: string
@@ -53,10 +52,6 @@ const episodeMetadata = computed(() => {
   return episode && props.draft.episodes.find(item =>
     item.seasonNumber === episode.seasonNumber && item.episodeNumber === episode.episodeStart)
 })
-
-const logoFailed = ref(false)
-watch(() => props.logoUrl, () => { logoFailed.value = false })
-const showClearLogo = computed(() => Boolean(!props.isEditing && props.logoUrl && !logoFailed.value))
 </script>
 
 <template>
@@ -68,21 +63,14 @@ const showClearLogo = computed(() => Boolean(!props.isEditing && props.logoUrl &
       </p>
       <div class="title-cluster">
         <template v-if="!isEditing">
-          <img
-            v-if="showClearLogo"
-            :src="logoUrl"
-            :alt="selectedUnitTitle"
-            class="hero-clearlogo"
-            @error="logoFailed = true"
-          />
-          <h1 v-else class="main-title">{{ selectedUnitTitle }}</h1>
-          <h2 v-if="!selectedUnitEpisode && draft.originalTitle && draft.originalTitle !== draft.title" class="sub-title">
+          <h1 class="main-title">{{ selectedUnitTitle }}</h1>
+          <p v-if="!selectedUnitEpisode && draft.originalTitle && draft.originalTitle !== (draft.title || detail.show.titleHint) && draft.originalTitle !== selectedUnitTitle" class="sub-title">
             {{ draft.originalTitle }}
-          </h2>
+          </p>
         </template>
         <template v-else>
-          <input v-model="draft.title" type="text" class="edit-title-input" :placeholder="labels.titlePlaceholder || '电视剧名称'" />
-          <input v-model="draft.originalTitle" type="text" class="edit-subtitle-input" :placeholder="labels.origTitlePlaceholder || '原始片名 / 英文名'" />
+          <input v-model="draft.title" type="text" class="edit-title-input" :aria-label="labels.titlePlaceholder" :placeholder="labels.titlePlaceholder || '电视剧名称'" />
+          <input v-model="draft.originalTitle" type="text" class="edit-subtitle-input" :aria-label="labels.movieOriginalTitle" :placeholder="labels.origTitlePlaceholder || '原始片名 / 英文名'" />
         </template>
       </div>
 
@@ -136,32 +124,23 @@ const showClearLogo = computed(() => Boolean(!props.isEditing && props.logoUrl &
   gap: 4px;
 }
 
-.hero-clearlogo {
-  display: block;
-  max-width: min(360px, 100%);
-  max-height: 84px;
-  width: auto;
-  height: auto;
-  object-fit: contain;
-  object-position: left bottom;
-  filter: drop-shadow(0 4px 16px rgba(0, 0, 0, 0.55));
-}
-
 .main-title {
   overflow-wrap: anywhere;
-  font-size: clamp(28px, 3.2vw, 42px);
+  font-size: clamp(24px, 2.8vw, 38px);
   font-family: var(--font-display);
   font-weight: 700;
   color: var(--on-surface);
-  line-height: 1.08;
+  line-height: 1.15;
   letter-spacing: -0.02em;
   margin: 0;
+  text-shadow: 0 1px 12px color-mix(in srgb, var(--surface-base) 65%, transparent);
 }
 
 .sub-title {
-  font-size: 15px;
-  font-weight: 500;
-  letter-spacing: 0.08em;
+  font-size: 14px;
+  font-weight: 400;
+  line-height: 1.35;
+  letter-spacing: 0.02em;
   color: var(--on-surface-variant, #c7c4d7);
   margin: 0;
 }
@@ -251,5 +230,5 @@ const showClearLogo = computed(() => Boolean(!props.isEditing && props.logoUrl &
 }
 
 .unit-path { margin: 0; color: var(--on-surface-variant); font-size: 12px; }
-@media (max-width: 768px) { .main-title { font-size: 32px; } }
+@media (max-width: 760px) { .main-title { font-size: clamp(22px, 5.8vw, 28px); } }
 </style>

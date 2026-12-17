@@ -77,3 +77,42 @@ describe('MovieOverviewTab field lock controls', () => {
     } finally { wrapper.unmount() }
   })
 })
+
+describe('MovieInspectorHero text-first title and logo status', () => {
+  it('renders localized h1 instead of ClearLogo, deduplicates originalTitle, and tracks Logo status from clearlogo/logo sidecars only', async () => {
+    const { t, setLocale } = useLocale()
+    setLocale('zh-CN')
+    const movieDraft = { ...draft(), title: '皇家赌场', originalTitle: 'Casino Royale', lockedFields: [] as string[] }
+    const withLogo: MediaItem = {
+      ...item,
+      sidecars: [{ relativePath: 'Casino Royale.clearlogo.png', kind: 'image' }],
+    }
+    const hero = mount(MovieInspectorHero, {
+      props: { draft: movieDraft, item: withLogo, isEditing: false, primaryAction: true, labels: t.value },
+    })
+    try {
+      expect(hero.get('h1.main-title').text()).toBe('皇家赌场')
+      expect(hero.find('.hero-clearlogo').exists()).toBe(false)
+      expect(hero.get('p.sub-title').text()).toBe('Casino Royale')
+
+      const logoItem = hero.findAll('.hero-health-item').find(node => node.text().includes(t.value.logo))
+      expect(logoItem).toBeDefined()
+      expect(logoItem!.get('[role="img"]').attributes('aria-label')).toBe(t.value.assetPresent)
+
+      await hero.setProps({ draft: { ...movieDraft, originalTitle: '皇家赌场' } })
+      expect(hero.find('.sub-title').exists()).toBe(false)
+      await hero.setProps({ draft: { ...movieDraft, originalTitle: '皇家赌场', lockedFields: ['originalTitle'] } })
+      expect(hero.get('.sub-title').text()).toBe(t.value.movieOriginalTitle)
+      expect(hero.get('[data-lock-field="originalTitle"]').attributes('aria-pressed')).toBe('true')
+
+      await hero.setProps({
+        item: { ...item, sidecars: [{ relativePath: 'clearart.png', kind: 'image' }, { relativePath: 'Logo Story-poster.png', kind: 'image' }] },
+      })
+      const logoAfterClearart = hero.findAll('.hero-health-item').find(node => node.text().includes(t.value.logo))
+      expect(logoAfterClearart!.get('[role="img"]').attributes('aria-label')).toBe(t.value.assetMissing)
+    } finally {
+      hero.unmount()
+      setLocale('en')
+    }
+  })
+})
