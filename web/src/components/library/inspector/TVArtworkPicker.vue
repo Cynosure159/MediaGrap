@@ -2,6 +2,7 @@
 import { computed, shallowRef, watch } from 'vue'
 import * as api from '@/api/library'
 import type { TVArtwork, TVSelection } from '@/api/types'
+import { logoArtworkKind } from './logoArtwork'
 import ArtworkSelectionDialog from '../ArtworkSelectionDialog.vue'
 import { useTVArtwork, type TVArtworkContext } from '@/composables/useTVArtwork'
 
@@ -23,6 +24,8 @@ const context = computed<TVArtworkContext | null>(() => {
 })
 
 function hasExistingArtwork(kind: api.TVArtworkCandidate['kind']) {
+  if (kind === 'logo') return props.scopedArtwork.some(logoArtworkKind)
+  if (kind === 'clearlogo') return props.scopedArtwork.some(asset => logoArtworkKind(asset) === 'clearlogo')
   const keyword = kind.replace('season_', '')
   return props.scopedArtwork.some(asset => {
     const name = asset.relativePath.split('/').pop()?.toLowerCase() || ''

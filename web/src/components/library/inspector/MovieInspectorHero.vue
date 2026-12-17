@@ -1,18 +1,18 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed } from 'vue'
 import HeroAssetStatus from './HeroAssetStatus.vue'
 import InspectorHero from './InspectorHero.vue'
 import TechSpecGrid from './TechSpecGrid.vue'
 import type { MovieDraft } from './MovieOverviewTab.vue'
 import * as api from '@/api/library'
 import type { MediaItem, MediaInspection } from '@/api/types'
+import { logoArtworkKind } from './logoArtwork'
 import MovieFieldLock from './MovieFieldLock.vue'
 
 const props = withDefaults(defineProps<{
   draft: MovieDraft
   item: MediaItem
   backdropUrl?: string
-  logoUrl?: string
   primaryAction: boolean
   isEditing: boolean
   isWritable?: boolean
@@ -72,21 +72,21 @@ const techSpecs = computed(() => {
   return specs
 })
 
-const logoFailed = ref(false)
-watch(() => props.logoUrl, () => { logoFailed.value = false })
-const showClearLogo = computed(() => Boolean(!props.isEditing && props.logoUrl && !logoFailed.value))
+const displayTitle = computed(() => props.draft.title || props.item.titleHint)
+const distinctOriginalTitle = computed(() => props.draft.originalTitle !== displayTitle.value ? props.draft.originalTitle : '')
+const originalTitleLocked = computed(() => props.draft.lockedFields.includes('originalTitle'))
 
 const assetHealth = computed(() => {
   const sidecars = props.item.sidecars || []
   const hasNfo = sidecars.some(s => s.kind === 'nfo')
   const hasPoster = Boolean(resolvedPoster.value)
   const hasBackdrop = Boolean(props.backdropUrl)
-  const hasLogo = Boolean(props.logoUrl && !logoFailed.value)
+  const hasLogo = sidecars.some(logoArtworkKind)
   return [
     { label: 'NFO', ok: hasNfo },
     { label: props.labels.poster || 'Poster', ok: hasPoster },
     { label: props.labels.backdrop || '背景', ok: hasBackdrop },
-    { label: 'Logo', ok: hasLogo },
+    { label: props.labels.logo || 'Logo', ok: hasLogo },
   ]
 })
 </script>
@@ -106,19 +106,12 @@ const assetHealth = computed(() => {
     <div class="hero-main-group">
       <div class="title-cluster">
         <div class="title-field">
-          <img
-            v-if="showClearLogo"
-            :src="logoUrl"
-            :alt="draft.title || item.titleHint"
-            class="hero-clearlogo"
-            @error="logoFailed = true"
-          />
-          <h1 v-else-if="!isEditing" class="main-title">{{ draft.title || item.titleHint }}</h1>
+          <h1 v-if="!isEditing" class="main-title">{{ displayTitle }}</h1>
           <input v-else v-model="draft.title" type="text" class="edit-title-input" :aria-label="labels.movieTitle" :placeholder="labels.titlePlaceholder" />
           <MovieFieldLock field="title" :field-label="labels.movieTitle || 'Title'" :locked-fields="draft.lockedFields" :disabled="!isEditing || locksDisabled" :labels="labels" @toggle="emit('toggleLock', $event)" />
         </div>
-        <div v-if="isEditing || draft.originalTitle || draft.lockedFields.includes('originalTitle')" class="title-field">
-          <h2 v-if="!isEditing" class="sub-title">{{ draft.originalTitle || '—' }}</h2>
+        <div v-if="isEditing || distinctOriginalTitle || originalTitleLocked" class="title-field">
+          <p v-if="!isEditing" class="sub-title">{{ distinctOriginalTitle || (draft.originalTitle ? labels.movieOriginalTitle : '—') }}</p>
           <input v-else v-model="draft.originalTitle" type="text" class="edit-subtitle-input" :aria-label="labels.movieOriginalTitle" :placeholder="labels.origTitlePlaceholder" />
           <MovieFieldLock field="originalTitle" :field-label="labels.movieOriginalTitle || 'Original title'" :locked-fields="draft.lockedFields" :disabled="!isEditing || locksDisabled" :labels="labels" @toggle="emit('toggleLock', $event)" />
         </div>
@@ -194,7 +187,7 @@ const assetHealth = computed(() => {
     </div>
 
     <template #aside>
-      <HeroAssetStatus :items="assetHealth" :label="labels.assetStatus" />
+      <HeroAssetStatus :items="assetHealth" :labels="labels" />
     </template>
   </InspectorHero>
 </template>
@@ -310,32 +303,23 @@ const assetHealth = computed(() => {
   }
 }
 
-.hero-clearlogo {
-  display: block;
-  max-width: min(360px, 100%);
-  max-height: 84px;
-  width: auto;
-  height: auto;
-  object-fit: contain;
-  object-position: left bottom;
-  filter: drop-shadow(0 4px 16px rgba(0, 0, 0, 0.55));
-}
-
 .main-title {
   overflow-wrap: anywhere;
   font-family: var(--font-display);
-  font-size: clamp(28px, 3.2vw, 42px);
+  font-size: clamp(24px, 2.8vw, 38px);
   font-weight: 700;
   color: var(--on-surface);
   margin: 0;
-  line-height: 1.08;
+  line-height: 1.15;
   letter-spacing: -0.02em;
+  text-shadow: 0 1px 12px color-mix(in srgb, var(--surface-base) 65%, transparent);
 }
 
 .sub-title {
-  font-size: 15px;
+  font-size: 14px;
   font-weight: 400;
-  letter-spacing: 0.08em;
+  line-height: 1.35;
+  letter-spacing: 0.02em;
   color: var(--on-surface-variant, #c7c4d7);
   margin: 0;
 }
@@ -427,9 +411,8 @@ const assetHealth = computed(() => {
 }
 
 @media (max-width: 760px) {
+  .main-title { font-size: clamp(22px, 5.8vw, 28px); }
   .hero-actions--editing { display: none; }
   .inspector-hero:not(.illustrated) .hero-mobile-back { position: static; align-self: flex-start; margin-bottom: 12px; }
 }
-
-@media (max-width: 768px) { .main-title { font-size: 32px; } }
 </style>

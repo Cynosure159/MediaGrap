@@ -7,6 +7,7 @@ import InspectorToolbar from './inspector/InspectorToolbar.vue'
 import type { InspectorTab } from '@/router'
 import TVSeasonJobPanel from './inspector/TVSeasonJobPanel.vue'
 import { useTVSeasonJob } from '@/composables/useTVSeasonJob'
+import { logoArtworkKind } from './inspector/logoArtwork'
 import HeroAssetStatus from './inspector/HeroAssetStatus.vue'
 import TVInspectorHero from './inspector/TVInspectorHero.vue'
 import TVOverviewTab from './inspector/TVOverviewTab.vue'
@@ -166,7 +167,20 @@ function findTVArtworkUrl(keywords: string[]): string | undefined {
 const resolvedPosterUrl = computed(() => findTVArtworkUrl(['poster', 'cover', 'folder']) || draft.posterUrl || '')
 const localBackdropUrl = computed(() => findTVArtworkUrl(['fanart', 'backdrop', 'background', 'keyart']) || '')
 const resolvedBackdropUrl = computed(() => localBackdropUrl.value || draft.backdropUrl || '')
-const resolvedLogoUrl = computed(() => findTVArtworkUrl(['clearlogo', 'logo', 'clearart']) || '')
+const resolvedLogoUrl = computed(() => {
+  if (!detail.value) return ''
+  const { show, artwork } = detail.value
+  if (props.selection?.kind === 'season') {
+    const seasonLogo = scopedArtwork.value.find(logoArtworkKind)
+    if (seasonLogo) return api.tvArtworkUrl(show.id, seasonLogo.id)
+  }
+  const showDirectory = show.relativePath === '.' || !show.relativePath ? '' : show.relativePath + '/'
+  const logo = artwork.find(asset => {
+    const directory = asset.relativePath.slice(0, asset.relativePath.lastIndexOf('/') + 1)
+    return directory === showDirectory && logoArtworkKind(asset)
+  })
+  return logo ? api.tvArtworkUrl(show.id, logo.id) : ''
+})
 const resolvedBannerUrl = computed(() => findTVArtworkUrl(['banner']) || '')
 
 const seasonPosterUrl = computed(() => {
@@ -599,11 +613,17 @@ const seasonPanelEvents = {
 }
 
 const primaryHeroAction = computed(() => activeTab.value === 'overview' || activeTab.value === 'cast')
-const heroAssets = computed(() => [
-  { label: 'NFO', ok: nfoRaw.value.exists },
-  { label: props.labels.poster, ok: Boolean(currentContextPosterUrl.value) },
-  { label: props.labels.backdrop, ok: Boolean(currentContextBackdropUrl.value || resolvedBackdropUrl.value || currentContextBannerUrl.value) },
-])
+const heroAssets = computed(() => {
+  const items = [
+    { label: 'NFO', ok: nfoRaw.value.exists },
+    { label: props.labels.poster, ok: Boolean(currentContextPosterUrl.value) },
+    { label: props.labels.backdrop, ok: Boolean(currentContextBackdropUrl.value || resolvedBackdropUrl.value || currentContextBannerUrl.value) },
+  ]
+  if (props.selection?.kind === 'show') {
+    items.push({ label: props.labels.logo || 'Logo', ok: Boolean(resolvedLogoUrl.value) })
+  }
+  return items
+})
 const headerVisible = computed(() => Boolean(detail.value && !isLoading.value && detail.value.show.id === showId.value))
 const canWrite = computed(() => Boolean(detail.value?.writable && !mutationsBlocked.value))
 </script>
@@ -661,7 +681,6 @@ const canWrite = computed(() => Boolean(detail.value?.writable && !mutationsBloc
           :is-editing="isEditing"
           :resolved-poster-url="currentContextPosterUrl"
           :backdrop-url="currentContextBackdropUrl || resolvedBackdropUrl || currentContextBannerUrl"
-          :logo-url="selection?.kind === 'show' ? resolvedLogoUrl : ''"
           :selected-unit-title="selectedUnitTitle"
           :selected-unit-episode="selectedUnitEpisode"
           :selected-unit-season-episodes="selectedUnitSeasonEpisodes"
@@ -684,7 +703,7 @@ const canWrite = computed(() => Boolean(detail.value?.writable && !mutationsBloc
             <button type="button" class="tv-back btn btn-outline" @click="emit('close')">‹ {{ labels.backToList }}</button>
           </template>
           <template #status>
-            <HeroAssetStatus :items="heroAssets" :label="labels.assetStatus" />
+            <HeroAssetStatus :items="heroAssets" :labels="labels" />
           </template>
         </TVInspectorHero>
         <InspectorToolbar :active-tab="activeTab" has-detail :labels="labels" @select-tab="selectTab" />

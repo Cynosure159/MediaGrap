@@ -23,7 +23,7 @@ python3 scripts/verify-image.py mediagrap:review \
 
 - For local non-release tests, use `--test-snapshot` (or `make docker-build`); add untracked files explicitly with `--test-extra <path>`.
 - **Source delivery (`/source`)**: Official builds bake only a small HTTPS locator, SHA256, and architecture into the binary. `GET`/`HEAD /source` returns a `307` redirect to the exact GitHub Release asset (`mediagrap-source-<version>-<commit>-linux-<arch>.tar.gz`) with `X-Source-SHA256`. Development binaries without a baked locator return `503`.
-- **Alpine builder policy**: The `alpine:3.22` stage accepts package revisions (`-r*`) of `musl 1.2.5` and verifies the upstream `musl-1.2.5.tar.gz`, `ffmpeg-7.1.1.tar.xz`, and `ca-certificates` source archives against pinned SHA256 checksums.
+- **Alpine builder policy**: The `alpine:3.22` stage accepts package revisions (`-r*`) of `musl 1.2.5` and verifies the upstream `musl-1.2.5.tar.gz`, `ffmpeg-7.1.1.tar.xz`, and `ca-certificates` source archives against pinned SHA256 checksums. If `musl.libc.org` is unreachable, the build falls back to the identically checksummed `musl-1.2.5.tar.gz` on `distfiles.alpinelinux.org`.
 - `/usr/share/mediagrap` inside the runtime image retains the project license, third-party notices, `ffprobe` build info, and component hashes; the heavy source tarballs live in the external Release archive.
 
 ## Native builds and rebuild limits
