@@ -14,6 +14,8 @@ go mod download
 MEDIAGRAP_LISTEN=127.0.0.1:8080 npm run dev
 ```
 
+For Orca worktrees, the repository `orca.yaml` shares the primary checkout's ignored `web/node_modules` directory into each new local worktree. Run `npm --prefix web ci` once in the primary checkout to seed it.
+
 `npm run dev` runs `make dev`, starting both the Go API (`127.0.0.1:8080`) and Vite dev server. Open the URL Vite prints—it proxies `/api`, `/healthz`, `/readyz`, and `/source` to Go.
 
 To point local dev at synthetic media directories, create an ignored `.env.local`:
