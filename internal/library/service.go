@@ -133,6 +133,13 @@ func NewService(db *sql.DB, roots []string) *Service {
 	s := &Service{db: db, repo: NewRepository(db), roots: roots, tvJobRoots: tvJobRootAnchors(roots), logger: logger, jobs: jobs.NewService(db, logger), prober: ffprobeRunner{path: "ffprobe"}, readDirectory: os.ReadDir}
 	s.registerScanJobHandler()
 	s.registerRenameJobHandler()
+	if db != nil {
+		if moved, err := s.reconcileTVGrouping(context.Background(), db, nil); err != nil {
+			logger.Warn("reconcile legacy TV grouping failed", "error", err)
+		} else if moved > 0 {
+			logger.Info("legacy TV grouping reconciled", "episode_count", moved)
+		}
+	}
 	return s
 }
 
@@ -798,6 +805,13 @@ func (s *Service) scan(ctx context.Context, jobID, sourceID int64, mode string, 
 			return err
 		}
 	}
+	// Incremental scans retain fingerprinted classifications, so repair any
+	// previously indexed nested Specials shows atomically with this scan.
+	if moved, err := s.reconcileTVGrouping(ctx, tx, &sourceID); err != nil {
+		return err
+	} else if moved > 0 {
+		s.logger.Info("legacy TV grouping reconciled", "job_id", jobID, "source_id", sourceID, "episode_count", moved)
+	}
 	if _, err := tx.ExecContext(ctx, `UPDATE sources SET last_scan_at=datetime('now') WHERE id=?`, sourceID); err != nil {
 		return err
 	}
@@ -888,11 +902,16 @@ func parseEpisodeHint(filename string) (season, firstEpisode, lastEpisode int, o
 func tvShowHint(relative string) (string, string, *int) {
 	directory := filepath.Dir(relative)
 	showDirectory := directory
-	// Only nested Specials is a season container; a top-level show may itself
-	// be named Specials. The directory supplies identity, not season numbers.
-	isSpecials := strings.EqualFold(filepath.Base(directory), "Specials") && filepath.Dir(directory) != "."
-	if seasonDirectoryPattern.MatchString(filepath.Base(directory)) || isSpecials {
-		showDirectory = filepath.Dir(directory)
+	// Strip any nested season containers, including nested Specials folders
+	// (which may themselves contain season folders). A source-relative
+	// top-level Specials directory is a show identity, not a container. The
+	// directory supplies identity, not season numbers.
+	for showDirectory != "." && showDirectory != string(filepath.Separator) {
+		base := filepath.Base(showDirectory)
+		if !seasonDirectoryPattern.MatchString(base) && !isNestedSpecialsDirectory(showDirectory) {
+			break
+		}
+		showDirectory = filepath.Dir(showDirectory)
 	}
 	if showDirectory != "." {
 		title, year := parseHint(filepath.Base(showDirectory))
