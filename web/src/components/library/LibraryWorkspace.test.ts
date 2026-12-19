@@ -20,6 +20,8 @@ describe("catalog scanning", () => {
       jobItems: shallowRef([]),
       error,
       hasSources: shallowRef(true),
+      sourcesLoaded: shallowRef(true),
+      sourcesError: shallowRef(null),
       refresh: vi.fn(),
     } as unknown as ReturnType<typeof useLibrary>);
     const wrapper = mount(LibraryWorkspace, {
@@ -47,6 +49,8 @@ describe("catalog scanning", () => {
       jobItems: shallowRef([]),
       error: shallowRef(null),
       hasSources: shallowRef(true),
+      sourcesLoaded: shallowRef(true),
+      sourcesError: shallowRef(null),
       refresh: vi.fn(),
       refreshTVShows,
     } as unknown as ReturnType<typeof useLibrary>);
@@ -75,6 +79,8 @@ describe("catalog scanning", () => {
       jobItems: shallowRef([]),
       tvShowItems: shallowRef([]),
       hasSources: shallowRef(true),
+      sourcesLoaded: shallowRef(true),
+      sourcesError: shallowRef(null),
       error: shallowRef(null),
       refresh: vi.fn(),
       refreshTVShows: vi.fn(),
@@ -120,6 +126,8 @@ describe("catalog scanning", () => {
         jobItems: shallowRef([]),
         error: shallowRef(null),
         hasSources: shallowRef(true),
+      sourcesLoaded: shallowRef(true),
+      sourcesError: shallowRef(null),
         refresh: vi.fn(),
         scan,
       } as unknown as ReturnType<typeof useLibrary>);
@@ -166,4 +174,61 @@ describe("catalog scanning", () => {
       wrapper.unmount();
     },
   );
+
+  function mockWorkspaceSources(overrides: Record<string, unknown>) {
+    vi.mocked(useLibrary).mockReturnValue({
+      scanning: shallowRef(false),
+      scanRevision: shallowRef(0),
+      sourceItems: shallowRef([]),
+      mediaItems: shallowRef([]),
+      tvShowItems: shallowRef([]),
+      jobItems: shallowRef([]),
+      error: shallowRef(null),
+      sourcesLoaded: shallowRef(false),
+      sourcesError: shallowRef(null),
+      hasSources: shallowRef(false),
+      refresh: vi.fn(),
+      ...overrides,
+    } as unknown as ReturnType<typeof useLibrary>);
+  }
+
+  it("shows a loading state instead of onboarding while sources load", () => {
+    mockWorkspaceSources({});
+    const wrapper = mount(LibraryWorkspace, {
+      props: { csrfToken: "", username: "", labels: {} },
+      global: { stubs: { MediaCatalog: true, MovieInspector: true } },
+    });
+    expect(wrapper.find(".source-onboarding").exists()).toBe(true);
+    expect(wrapper.text()).toContain("Loading library");
+    expect(wrapper.text()).not.toContain("Add your first media folder");
+    wrapper.unmount();
+  });
+
+  it("shows a retry state instead of onboarding when sources fail to load", async () => {
+    const refresh = vi.fn();
+    mockWorkspaceSources({
+      sourcesError: shallowRef("Unable to load sources"),
+      refresh,
+    });
+    const wrapper = mount(LibraryWorkspace, {
+      props: { csrfToken: "", username: "", labels: {} },
+      global: { stubs: { MediaCatalog: true, MovieInspector: true } },
+    });
+    expect(wrapper.text()).toContain("Unable to load media sources");
+    expect(wrapper.text()).not.toContain("Add your first media folder");
+    await wrapper.get(".source-load-state button").trigger("click");
+    expect(refresh).toHaveBeenCalled();
+    wrapper.unmount();
+  });
+
+  it("shows onboarding only once sources loaded empty", () => {
+    mockWorkspaceSources({ sourcesLoaded: shallowRef(true) });
+    const wrapper = mount(LibraryWorkspace, {
+      props: { csrfToken: "", username: "", labels: {} },
+      global: { stubs: { MediaCatalog: true, MovieInspector: true } },
+    });
+    expect(wrapper.text()).toContain("Add your first media folder");
+    expect(wrapper.find(".loading-inline").exists()).toBe(false);
+    wrapper.unmount();
+  });
 });

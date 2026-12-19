@@ -320,6 +320,10 @@ func (s *Service) JobEventsAfter(ctx context.Context, cursor int64, limit int) (
 	return s.jobs.EventsAfter(ctx, cursor, limit)
 }
 
+func (s *Service) LatestJobEventID(ctx context.Context) (int64, error) {
+	return s.jobs.LatestEventID(ctx)
+}
+
 type CatalogOptions struct {
 	Filter string
 	Sort   string

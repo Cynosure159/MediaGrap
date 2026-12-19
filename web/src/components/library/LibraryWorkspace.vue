@@ -53,7 +53,7 @@ const hasSelection = computed(() => props.mediaKind === 'shows' ? selectedTvSele
 
 watch([selectedMovieId, selectedTvSelection], () => { catalogExpanded.value = false })
 
-const { scanning, scanRevision, sourceItems, mediaItems, mediaTotal, mediaLoading, mediaError, mediaHasMore, loadMoreMedia, refreshMedia, refreshTVShows, tvShowItems, jobItems, error, hasSources, refresh, scan: queueScan } = useLibrary(() => props.csrfToken)
+const { scanning, scanRevision, sourceItems, mediaItems, mediaTotal, mediaLoading, mediaError, mediaHasMore, loadMoreMedia, refreshMedia, refreshTVShows, tvShowItems, jobItems, error, sourcesLoaded, sourcesError, hasSources, refresh, scan: queueScan } = useLibrary(() => props.csrfToken)
 const activeJobs = computed(() => jobItems.value.filter(job => job.state === 'queued' || job.state === 'running'))
 
 async function search(value = '', options?: CatalogOptions) {
@@ -213,8 +213,20 @@ onMounted(async () => {
   <div class="workspace-shell">
     <p v-if="error" class="workspace-alert" role="alert">{{ error }}</p>
     <p v-else-if="statusNotice" class="workspace-notice" role="status">{{ statusNotice }}</p>
-    <!-- If no sources exist -->
-    <div v-if="!hasSources && !hasSelection" class="source-onboarding">
+    <!-- Sources are still loading or failed to load: never show onboarding. -->
+    <div v-if="!sourcesLoaded && !hasSources && !hasSelection" class="source-onboarding" role="status">
+      <div v-if="sourcesError" class="onboarding-card source-load-state">
+        <p>{{ labels.sourcesLoadFailed || 'Unable to load media sources.' }}</p>
+        <button type="button" class="btn btn-ghost btn-sm" @click="refresh()">{{ labels.refresh || 'Refresh' }}</button>
+      </div>
+      <div v-else class="loading-inline">
+        <div class="loading-spinner"></div>
+        <span>{{ labels.loadingLibrary || 'Loading library…' }}</span>
+      </div>
+    </div>
+
+    <!-- Confirmed zero sources -->
+    <div v-else-if="!hasSources && !hasSelection" class="source-onboarding">
       <div class="onboarding-card">
         <svg class="onboard-icon" viewBox="0 0 24 24" fill="currentColor">
           <path d="M20 6h-8l-2-2H4c-1.1 0-1.99.9-1.99 2L2 18c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V8c0-1.1-.9-2-2-2zm0 12H4V8h16v10z"/>
@@ -394,6 +406,31 @@ onMounted(async () => {
   color: var(--on-surface-variant, #c7c4d7);
   font-size: 13px;
   line-height: 1.6;
+}
+
+.source-load-state {
+  gap: 16px;
+}
+
+.loading-inline {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  color: var(--outline, #908fa0);
+  font-size: 13px;
+}
+
+.loading-spinner {
+  width: 20px;
+  height: 20px;
+  border: 2px solid var(--primary, #c0c1ff);
+  border-top-color: transparent;
+  border-radius: 50%;
+  animation: spin 0.8s linear infinite;
+}
+
+@keyframes spin {
+  to { transform: rotate(360deg); }
 }
 
 /* ── Mobile Responsive Logic ──────────────────────────────── */
