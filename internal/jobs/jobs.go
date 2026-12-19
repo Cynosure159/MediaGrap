@@ -229,6 +229,16 @@ func (s *Service) Retry(ctx context.Context, id int64) (Job, error) {
 	return job, err
 }
 
+// LatestEventID returns the highest persisted job event ID, or 0 when none
+// exist. New SSE subscribers use it to avoid replaying historical events.
+func (s *Service) LatestEventID(ctx context.Context) (int64, error) {
+	var id int64
+	if err := s.db.QueryRowContext(ctx, `SELECT COALESCE(MAX(id), 0) FROM job_events`).Scan(&id); err != nil {
+		return 0, fmt.Errorf("latest job event id: %w", err)
+	}
+	return id, nil
+}
+
 func (s *Service) EventsAfter(ctx context.Context, cursor int64, limit int) ([]Event, error) {
 	if limit < 1 || limit > 200 {
 		limit = 100

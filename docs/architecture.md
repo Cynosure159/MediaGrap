@@ -56,7 +56,7 @@ Key boundaries:
   - Roots are opened through `library.OpenTVJobRoot` (pinned handles anchored to the startup allowlist, rejecting source-ancestor symlinks).
   - `List()` queries summary metadata and grouped status counts via SQL without hydrating full target snapshots.
   - Each target writes intent + scoped episode metadata, stages and publishes atomically, and marks ambiguous post-publication errors as `needs_review`. Failed-only retry requeues only eligible `failed` targets.
-- **Jobs, Webhooks, and MCP**: Terminal job state, SSE event, and outbox event commit together. Two separate Webhook delivery workers lease from the outbox without blocking the media job worker. Automation movie plans freeze paths/digests and require browser approval before apply.
+- **Jobs, Webhooks, and MCP**: Terminal job state, SSE event, and outbox event commit together. Two separate Webhook delivery workers lease from the outbox without blocking the media job worker. Automation movie plans freeze paths/digests and require browser approval before apply. Fresh `GET /api/v1/jobs/events` connections start from the latest persisted event ID unless the client explicitly supplies `Last-Event-ID` or `cursor` (including `cursor=0`); headers and an initial `: connected` comment flush immediately so clients can show live status before new events arrive.
 
 ## Frontend state and routing
 
@@ -67,7 +67,7 @@ URLs are authoritative for page, selection, and workshop tab (unsaved drafts are
 
 Tabs: `overview` (default, omitted), `artwork`, `cast`, `nfo`, `files`.
 
-- `useLibrary` tracks scans serially (1 active page + 1 recent page + bounded exact lookups) and coalesces catalog/inspector refreshes on terminal transitions.
+- `useLibrary` tracks scans serially (1 active page + 1 recent page + bounded exact lookups) and coalesces catalog/inspector refreshes on terminal transitions. Source discovery resolves independently of job polling, and the library shell distinguishes loading/failed source discovery from confirmed zero sources before showing onboarding. Intentional request aborts are silent; only real job-poll timeouts surface a user-facing status.
 - Inspectors preserve dirty drafts during automatic scan refreshes, block writes when targets are missing/uncertain, and use **selection-generation guards** (including in `TVFileAuditTab` and `useTVSeasonJob`) to drop stale async responses.
 - Movie catalogs paginate at 50 rows with virtualized rendering (56px rows); TV keeps a hierarchical tree model.
 
