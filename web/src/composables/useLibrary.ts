@@ -54,16 +54,26 @@ export function useLibrary(csrfToken: () => string) {
   const jobItems = shallowRef<api.Job[]>([]);
   const error = shallowRef<string | null>(null);
   const isLoading = shallowRef(false);
+  const sourcesLoaded = shallowRef(false);
+  const sourcesError = shallowRef<string | null>(null);
 
   const hasSources = computed(() => sourceItems.value.length > 0);
+  const jobsTimeoutMessage = "Loading jobs timed out. Retrying automatically.";
 
   async function refreshSources() {
     try {
       const res = await api.sources();
-      if (!disposed) sourceItems.value = res.items;
+      if (!disposed) {
+        sourceItems.value = res.items;
+        sourcesLoaded.value = true;
+        sourcesError.value = null;
+      }
     } catch (caught) {
-      error.value =
-        caught instanceof Error ? caught.message : "Unable to load sources";
+      if (!disposed) {
+        sourcesError.value =
+          caught instanceof Error ? caught.message : "Unable to load sources";
+        error.value = sourcesError.value;
+      }
     }
   }
 
@@ -150,7 +160,11 @@ export function useLibrary(csrfToken: () => string) {
     clearTimeout(jobTimer);
     const controller = new AbortController();
     jobController = controller;
-    const timeout = setTimeout(() => controller.abort(), 15000);
+    let timedOut = false;
+    const timeout = setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+    }, 15000);
     jobRequest = (async () => {
       try {
         const recent = await api.jobs(controller.signal);
@@ -227,9 +241,15 @@ export function useLibrary(csrfToken: () => string) {
         }
       } catch (caught) {
         if (!disposed) {
+          // Intentional cancellation (unmount or a superseding request) is not
+          // an error. Only a real 15s timeout surfaces a user-facing message.
+          if (controller.signal.aborted && !timedOut) return;
           failures++;
-          jobError =
-            caught instanceof Error ? caught.message : "Unable to load jobs";
+          jobError = timedOut
+            ? jobsTimeoutMessage
+            : caught instanceof Error && caught.name !== "AbortError" && caught.message
+              ? caught.message
+              : "Unable to load jobs";
           error.value = jobError;
         }
       } finally {
@@ -251,28 +271,20 @@ export function useLibrary(csrfToken: () => string) {
   }
 
   async function refresh(query = "") {
+    if (disposed) return;
     isLoading.value = true;
     error.value = null;
-    const results = await Promise.allSettled([
-      api.sources(),
+    // Sources resolve independently so the catalog shell never waits for the
+    // job scheduler (and never mistakes "still loading" for "no sources").
+    await Promise.allSettled([
+      refreshSources(),
       refreshMedia(query),
       refreshTVShows(query),
       refreshJobs(),
     ]);
 
     if (disposed) return;
-    const [sourceResult] = results;
-    if (sourceResult.status === "fulfilled")
-      sourceItems.value = sourceResult.value.items;
     if (mediaError.value) error.value = mediaError.value;
-
-    const failed = results.find((result) => result.status === "rejected");
-    if (failed?.status === "rejected") {
-      error.value =
-        failed.reason instanceof Error
-          ? failed.reason.message
-          : "Unable to load the library";
-    }
     isLoading.value = false;
   }
 
@@ -323,6 +335,8 @@ export function useLibrary(csrfToken: () => string) {
     jobItems,
     error,
     isLoading,
+    sourcesLoaded,
+    sourcesError,
     hasSources,
     refresh,
     refreshSources,

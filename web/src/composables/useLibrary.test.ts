@@ -278,7 +278,7 @@ describe("useLibrary", () => {
     expect(vi.mocked(api.media).mock.calls[2]?.[1]).toBe(2);
   });
   afterEach(() => {
-    vi.clearAllMocks();
+    vi.resetAllMocks();
     vi.clearAllTimers();
     vi.useRealTimers();
   });
@@ -431,5 +431,82 @@ describe("useLibrary", () => {
 
     expect(api.deleteSource).toHaveBeenCalledWith("test-csrf", 5);
     expect(api.sources).toHaveBeenCalled();
+  });
+
+  it("updates sources as soon as they resolve while jobs remain pending", async () => {
+    const pendingJobs = deferred<Awaited<ReturnType<typeof api.jobs>>>();
+    vi.mocked(api.sources).mockResolvedValueOnce({
+      items: [
+        {
+          id: 1,
+          name: "Movies",
+          rootPath: "/media",
+          enabled: true,
+          itemCount: 4,
+          writable: true,
+          scanMode: "incremental",
+          scheduleEnabled: false,
+          scheduleIntervalMinutes: 1440,
+        },
+      ],
+    });
+    vi.mocked(api.media).mockResolvedValueOnce({ items: [], total: 0 });
+    vi.mocked(api.tvShows).mockResolvedValueOnce({ items: [] });
+    vi.mocked(api.jobs).mockReturnValueOnce(pendingJobs.promise);
+
+    const library = useLibrary(() => "test-csrf");
+    const refresh = library.refresh();
+    await Promise.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(library.sourcesLoaded.value).toBe(true);
+    expect(library.sourceItems.value).toHaveLength(1);
+    expect(library.hasSources.value).toBe(true);
+    expect(api.activeScans).not.toHaveBeenCalled();
+
+    pendingJobs.resolve({ items: [] });
+    await refresh;
+    expect(library.error.value).toBeNull();
+  });
+
+  it("reports a timeout instead of the raw abort reason", async () => {
+    vi.mocked(api.jobs).mockImplementationOnce(
+      (_signal?: AbortSignal) =>
+        new Promise((_, reject) => {
+          _signal?.addEventListener("abort", () =>
+            reject(new DOMException("signal is aborted without reason", "AbortError")),
+          );
+        }),
+    );
+
+    const library = useLibrary(() => "test-csrf");
+    const request = library.refreshJobs();
+    await vi.advanceTimersByTimeAsync(15_000);
+    await request;
+
+    expect(library.error.value).toBe("Loading jobs timed out. Retrying automatically.");
+    expect(library.error.value).not.toContain("signal is aborted");
+    expect(api.activeScans).not.toHaveBeenCalled();
+  });
+
+  it("ignores an intentional abort on disposal without surfacing an error", async () => {
+    let rejectRequest!: (reason: Error) => void;
+    vi.mocked(api.jobs).mockImplementationOnce(
+      (signal?: AbortSignal) =>
+        new Promise((_, reject) => {
+          rejectRequest = reject;
+          signal?.addEventListener("abort", () =>
+            reject(new DOMException("signal is aborted without reason", "AbortError")),
+          );
+        }),
+    );
+    const scope = effectScope();
+    const library = scope.run(() => useLibrary(() => "test-csrf"))!;
+    const request = library.refreshJobs();
+    scope.stop();
+    rejectRequest(new Error("transport cancelled"));
+    await request;
+    expect(library.error.value).toBeNull();
   });
 });

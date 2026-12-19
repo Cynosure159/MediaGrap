@@ -20,11 +20,15 @@ async function runAction(action: () => Promise<void>) {
   }
 }
 
+let unmounted = false
 onMounted(async () => {
   await operations.refreshAll()
-  operations.connect()
+  if (!unmounted) operations.connect()
 })
-onUnmounted(operations.disconnect)
+onUnmounted(() => {
+  unmounted = true
+  operations.disconnect()
+})
 </script>
 
 <template>

@@ -417,11 +417,11 @@ export const retryJob = (csrf: string, id: number) =>
     headers: { "X-CSRF-Token": csrf },
   });
 
-export const auditEntries = () =>
-  request<{ items: AuditEntry[] }>("/api/v1/audit-entries");
+export const auditEntries = (signal?: AbortSignal) =>
+  request<{ items: AuditEntry[] }>("/api/v1/audit-entries", { signal });
 
-export const operationsStatus = () =>
-  request<OperationsStatus>("/api/v1/operations/status");
+export const operationsStatus = (signal?: AbortSignal) =>
+  request<OperationsStatus>("/api/v1/operations/status", { signal });
 
 // Settings
 export const settings = () => request<Settings>("/api/v1/settings");
