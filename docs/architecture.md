@@ -46,6 +46,7 @@ Key boundaries:
   4. Import movie NFOs (capped at 1 MiB) using conditional upserts that never overwrite saved titles/locks.
   5. Reconcile missing files and `last_scan_at` only after a complete, successful traversal.
 - Fingerprints hash video and sidecar stat metadata. Managed video/directory renames update `media_items.relative_path` by ID and clear `scan_fingerprint` so the next incremental scan reclassifies cleanly.
+- Scan jobs report progress by item count, bounded time interval, and phase (indexing, reconciling missing files). Rescans initialize `progress_total` from the indexed non-missing baseline without an extra filesystem walk and fall back to indeterminate (`0`) if discovery exceeds it; first scans stay indeterminate until the final flush (`progress_current = progress_total = count`). Retrying a scan resets its progress total.
 
 ## Mutations, jobs, and consistency
 
@@ -68,6 +69,7 @@ URLs are authoritative for page, selection, and workshop tab (unsaved drafts are
 Tabs: `overview` (default, omitted), `artwork`, `cast`, `nfo`, `files`.
 
 - `useLibrary` tracks scans serially (1 active page + 1 recent page + bounded exact lookups) and coalesces catalog/inspector refreshes on terminal transitions. Source discovery resolves independently of job polling, and the library shell distinguishes loading/failed source discovery from confirmed zero sources before showing onboarding. Intentional request aborts are silent; only real job-poll timeouts surface a user-facing status.
+- Movies and TV catalogs share an active-job banner that prioritizes running scans over newer queued jobs, shows localized determinate or indeterminate progress with queued counts and a Job Center link, and reflects scan activity on the disabled/spinning refresh button.
 - Inspectors preserve dirty drafts during automatic scan refreshes, block writes when targets are missing/uncertain, and use **selection-generation guards** (including in `TVFileAuditTab` and `useTVSeasonJob`) to drop stale async responses.
 - Movie catalogs paginate at 50 rows with virtualized rendering (56px rows); TV keeps a hierarchical tree model.
 

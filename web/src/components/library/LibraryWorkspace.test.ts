@@ -99,6 +99,42 @@ describe("catalog scanning", () => {
     wrapper.unmount();
     remove.mockRestore();
   });
+  it("prioritizes a running scan over newer queued jobs and passes active job counts", async () => {
+    vi.mocked(useLibrary).mockReturnValue({
+      scanning: shallowRef(true),
+      scanRevision: shallowRef(0),
+      sourceItems: shallowRef([]),
+      mediaItems: shallowRef([]),
+      tvShowItems: shallowRef([]),
+      jobItems: shallowRef([
+        { id: 9, kind: "scan", state: "queued", progressCurrent: 0, progressTotal: 0, message: "Retry queued", errorMessage: "" },
+        { id: 8, kind: "scan", state: "running", progressCurrent: 1200, progressTotal: 1500, message: "Indexing media files", errorMessage: "" },
+        { id: 10, kind: "artwork_download", state: "succeeded", progressCurrent: 1, progressTotal: 1, message: "done", errorMessage: "" },
+      ]),
+      error: shallowRef(null),
+      hasSources: shallowRef(true),
+      refresh: vi.fn(),
+    } as unknown as ReturnType<typeof useLibrary>);
+    const wrapper = mount(LibraryWorkspace, {
+      props: { mediaKind: "shows", csrfToken: "", username: "", labels: {} },
+      global: {
+        stubs: {
+          TVShowCatalog: {
+            props: ["labels", "activeJob", "scanning", "queuedCount", "activeJobCount"],
+            template: "<div />",
+          },
+          TVShowInspector: true,
+        },
+      },
+    });
+    const catalog = wrapper.getComponent(TVShowCatalog);
+    expect(catalog.props("activeJob")).toMatchObject({ id: 8, state: "running" });
+    expect(catalog.props("scanning")).toBe(true);
+    expect(catalog.props("queuedCount")).toBe(1);
+    expect(catalog.props("activeJobCount")).toBe(2);
+    wrapper.unmount();
+  });
+
   it.each(["movies", "shows"] as const)(
     "scans all enabled sources from %s without duplicate clicks",
     async (mediaKind) => {

@@ -55,6 +55,18 @@ watch([selectedMovieId, selectedTvSelection], () => { catalogExpanded.value = fa
 
 const { scanning, scanRevision, sourceItems, mediaItems, mediaTotal, mediaLoading, mediaError, mediaHasMore, loadMoreMedia, refreshMedia, refreshTVShows, tvShowItems, jobItems, error, sourcesLoaded, sourcesError, hasSources, refresh, scan: queueScan } = useLibrary(() => props.csrfToken)
 const activeJobs = computed(() => jobItems.value.filter(job => job.state === 'queued' || job.state === 'running'))
+// Jobs are listed newest first, so a just-queued job can hide the scan that is
+// actually running. Prefer running scans, then any running job, then scans.
+const activeJob = computed(() => {
+  const jobs = activeJobs.value
+  return jobs.find(job => job.kind === 'scan' && job.state === 'running')
+    ?? jobs.find(job => job.state === 'running')
+    ?? jobs.find(job => job.kind === 'scan')
+    ?? jobs[0]
+})
+const queuedCount = computed(() => activeJobs.value.filter(job => job.state === 'queued').length)
+const activeJobCount = computed(() => activeJobs.value.length)
+const scanBusy = computed(() => Boolean(scanning?.value) || submittingScans.value)
 
 async function search(value = '', options?: CatalogOptions) {
   query.value = value
@@ -63,7 +75,7 @@ async function search(value = '', options?: CatalogOptions) {
 }
 
 async function scanSources() {
-  if (scanning.value || submittingScans.value) return
+  if (scanBusy.value) return
   submittingScans.value = true
   error.value = null
   try {
@@ -250,7 +262,10 @@ onMounted(async () => {
           :has-more="mediaHasMore"
           @load-more="loadMoreMedia"
           :selected-id="selectedMovieId"
-          :active-job="activeJobs[0]"
+          :active-job="activeJob"
+          :scanning="scanBusy"
+          :queued-count="queuedCount"
+          :active-job-count="activeJobCount"
           :labels="labels"
           @search="search"
           @select="emit('selectMovie', $event)"
@@ -280,7 +295,10 @@ onMounted(async () => {
         <TVShowCatalog id="library-catalog"
           :items="tvShowItems"
           :selected="selectedTvSelection"
-          :active-job="activeJobs[0]"
+          :active-job="activeJob"
+          :scanning="scanBusy"
+          :queued-count="queuedCount"
+          :active-job-count="activeJobCount"
           :labels="labels"
           @search="search"
           @select="emit('selectTvSelection', $event)"

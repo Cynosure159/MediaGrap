@@ -55,11 +55,18 @@ type Event struct {
 
 type HandlerFunc func(ctx context.Context, job Job, updateProgress func(current int, message string)) error
 
+// ProgressFunc reports a running job's processed count, optional total, and
+// human-readable phase. A zero total means progress is indeterminate.
+type ProgressFunc func(current, total int, message string)
+
+// ProgressHandlerFunc is HandlerFunc with total-aware progress reporting.
+type ProgressHandlerFunc func(ctx context.Context, job Job, updateProgress ProgressFunc) error
+
 type Service struct {
 	outboxLimit int
 	db          *sql.DB
 	logger      *slog.Logger
-	handlers    map[string]HandlerFunc
+	handlers    map[string]ProgressHandlerFunc
 	cancels     map[int64]context.CancelFunc
 	mu          sync.RWMutex
 }
@@ -72,12 +79,24 @@ func NewService(db *sql.DB, logger *slog.Logger) *Service {
 		db:          db,
 		outboxLimit: 100000,
 		logger:      logger,
-		handlers:    make(map[string]HandlerFunc),
+		handlers:    make(map[string]ProgressHandlerFunc),
 		cancels:     make(map[int64]context.CancelFunc),
 	}
 }
 
+// RegisterHandler keeps the legacy current/total-less progress callback for
+// handlers whose total is fixed when the job is queued.
 func (s *Service) RegisterHandler(kind string, handler HandlerFunc) {
+	s.RegisterHandlerWithProgress(kind, func(ctx context.Context, job Job, updateProgress ProgressFunc) error {
+		return handler(ctx, job, func(current int, message string) {
+			updateProgress(current, job.ProgressTotal, message)
+		})
+	})
+}
+
+// RegisterHandlerWithProgress lets handlers maintain progress_total while the
+// job runs, for example a scan that learns its final size during the walk.
+func (s *Service) RegisterHandlerWithProgress(kind string, handler ProgressHandlerFunc) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.handlers[kind] = handler
@@ -212,7 +231,7 @@ func (s *Service) Retry(ctx context.Context, id int64) (Job, error) {
 	if job.State != StateFailed && job.State != StateCancelled && job.State != StateInterrupted {
 		return Job{}, errors.New("only failed, cancelled, or interrupted jobs can be retried")
 	}
-	result, err := s.db.ExecContext(ctx, `UPDATE jobs SET state='queued', progress_current=0, scan_added=NULL,scan_restored=NULL,scan_missing=NULL,message='Retry queued', error_message='', started_at=NULL, completed_at=NULL, next_run_at=NULL, retry_count=retry_count+1, updated_at=datetime('now') WHERE id=? AND state IN ('failed','cancelled','interrupted') AND (kind!='scan' OR NOT EXISTS(SELECT 1 FROM jobs active WHERE active.kind='scan' AND active.source_id=jobs.source_id AND active.state IN ('queued','running')))`, id)
+	result, err := s.db.ExecContext(ctx, `UPDATE jobs SET state='queued', progress_current=0, progress_total=CASE WHEN kind='scan' THEN 0 ELSE progress_total END, scan_added=NULL,scan_restored=NULL,scan_missing=NULL,message='Retry queued', error_message='', started_at=NULL, completed_at=NULL, next_run_at=NULL, retry_count=retry_count+1, updated_at=datetime('now') WHERE id=? AND state IN ('failed','cancelled','interrupted') AND (kind!='scan' OR NOT EXISTS(SELECT 1 FROM jobs active WHERE active.kind='scan' AND active.source_id=jobs.source_id AND active.state IN ('queued','running')))`, id)
 	if err != nil {
 		return Job{}, fmt.Errorf("retry job: %w", err)
 	}
@@ -337,8 +356,14 @@ func (s *Service) runOne(ctx context.Context) {
 		delete(s.cancels, id)
 		s.mu.Unlock()
 	}()
-	progressFn := func(current int, message string) {
-		result, updateErr := s.db.ExecContext(ctx, `UPDATE jobs SET progress_current=?, message=?, updated_at=datetime('now') WHERE id=? AND state='running'`, current, message, id)
+	progressFn := func(current, total int, message string) {
+		if current < 0 {
+			current = 0
+		}
+		if total < 0 {
+			total = 0
+		}
+		result, updateErr := s.db.ExecContext(ctx, `UPDATE jobs SET progress_current=?, progress_total=?, message=?, updated_at=datetime('now') WHERE id=? AND state='running'`, current, total, message, id)
 		if updateErr != nil {
 			return
 		}
