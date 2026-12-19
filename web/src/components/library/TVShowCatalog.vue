@@ -7,11 +7,15 @@ import { useDismissiblePopover } from '@/composables/useDismissiblePopover'
 import { useCatalogSort, showSorts } from '@/composables/catalogSort'
 import SearchBar from '@/components/common/SearchBar.vue'
 import CatalogContextMenu, { type ContextMenuItem } from './CatalogContextMenu.vue'
+import CatalogActiveJobBanner from './CatalogActiveJobBanner.vue'
 
 const props = defineProps<{
   items: TVShow[]
   selected: TVSelection | null
   activeJob: Job | undefined
+  scanning?: boolean
+  queuedCount?: number
+  activeJobCount?: number
   labels: Record<string, string>
 }>()
 
@@ -310,7 +314,10 @@ function handleContextAction(actionId: string) {
 
           <button
             class="icon-action-btn"
-            :title="labels.refresh || 'Scan Library'"
+            :class="{ active: scanning, scanning }"
+            :title="scanning ? (labels.scanningLibrary || 'Scanning library…') : (labels.refresh || 'Scan Library')"
+            :disabled="scanning"
+            :aria-busy="scanning"
             type="button"
             @click="emit('scan')"
           >
@@ -323,13 +330,12 @@ function handleContextAction(actionId: string) {
     </div>
 
     <!-- Active Job Banner -->
-    <div v-if="activeJob" class="active-job-banner">
-      <span class="job-spinner"></span>
-      <div class="job-info">
-        <p class="job-title">{{ labels.scanningTvLibrary || 'Scanning Library' }}</p>
-        <p class="job-desc">{{ activeJob.message || labels.loading }}</p>
-      </div>
-    </div>
+    <CatalogActiveJobBanner
+      :job="activeJob"
+      :labels="labels"
+      :queued-count="queuedCount"
+      :active-count="activeJobCount"
+    />
 
     <!-- TV Shows List / Tree -->
     <div ref="listElement" class="catalog-list">
@@ -437,6 +443,35 @@ function handleContextAction(actionId: string) {
   border-color: var(--primary, #c0c1ff);
 }
 
+.icon-action-btn:disabled {
+  cursor: default;
+  opacity: 0.75;
+}
+
+.icon-action-btn:disabled:hover {
+  background: transparent;
+  color: var(--on-surface-variant, #c7c4d7);
+}
+
+.icon-action-btn.active:disabled:hover {
+  background: var(--surface-container-high, #23293c);
+  color: var(--primary, #c0c1ff);
+}
+
+.icon-action-btn.scanning svg {
+  animation: spin 1s linear infinite;
+}
+
+@keyframes spin {
+  to { transform: rotate(360deg); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .icon-action-btn.scanning svg {
+    animation: none;
+  }
+}
+
 .active-dot {
   position: absolute;
   top: 4px;
@@ -526,49 +561,6 @@ function handleContextAction(actionId: string) {
 .dropdown-fade-leave-to {
   opacity: 0;
   transform: translateY(-4px) scale(0.97);
-}
-
-.active-job-banner {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 6px 12px;
-  background: var(--surface-container-high, #23293c);
-  border-bottom: 1px solid var(--outline-variant, #2e3447);
-  font-size: 11px;
-}
-
-.job-spinner {
-  width: 12px;
-  height: 12px;
-  border: 2px solid var(--tertiary, #ffb95f);
-  border-top-color: transparent;
-  border-radius: 50%;
-  animation: spin 1s linear infinite;
-}
-
-@keyframes spin {
-  to { transform: rotate(360deg); }
-}
-
-.job-info {
-  flex: 1;
-  min-width: 0;
-}
-
-.job-title {
-  margin: 0;
-  font-weight: 700;
-  color: var(--tertiary, #ffb95f);
-}
-
-.job-desc {
-  margin: 0;
-  color: var(--on-surface-variant, #c7c4d7);
-  font-size: 10px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 .catalog-list {

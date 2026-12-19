@@ -48,6 +48,40 @@ describe("TVShowCatalog", () => {
     expect(wrapper.emitted("scan")).toHaveLength(1);
   });
 
+  it("disables and spins the refresh button while a scan is active", async () => {
+    const wrapper = mount(TVShowCatalog, {
+      props: {
+        items: [],
+        selected: null,
+        activeJob: {
+          id: 6,
+          kind: "scan",
+          state: "running",
+          progressCurrent: 1500,
+          progressTotal: 3000,
+          message: "Indexing media files",
+          errorMessage: "",
+        },
+        scanning: true,
+        labels: {
+          scanningLibrary: "Scanning library…",
+          refresh: "Refresh",
+          tvShows: "TV shows",
+          jobKind_scan: "Library scan",
+          jobState_running: "Running",
+          jobProcessedCount: "{count} processed",
+        },
+      },
+    });
+
+    const button = wrapper.get('[title="Scanning library…"]');
+    expect(button.attributes("disabled")).toBeDefined();
+    expect(button.attributes("aria-busy")).toBe("true");
+    expect(button.classes()).toContain("scanning");
+    expect(wrapper.text()).toContain("Library scan · #6");
+    expect(wrapper.text()).toContain("1,500 / 3,000 · 50%");
+  });
+
   it("scrolls active TV show into view when selected or items change", async () => {
     const shows = Array.from({ length: 20 }, (_, i) => ({
       id: i + 1,

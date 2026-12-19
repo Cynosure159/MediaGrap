@@ -121,6 +121,33 @@ describe("MediaCatalog", () => {
     expect(wrapper.emitted("scan")).toHaveLength(1);
   });
 
+  it("disables and spins the refresh button while a scan is active", async () => {
+    const wrapper = mount(MediaCatalog, {
+      props: {
+        items: [],
+        selectedId: null,
+        activeJob: {
+          id: 5,
+          kind: "scan",
+          state: "running",
+          progressCurrent: 10,
+          progressTotal: 0,
+          message: "Indexing media files",
+          errorMessage: "",
+        },
+        scanning: true,
+        labels: { scanningLibrary: "Scanning library…", refresh: "Refresh", jobKind_scan: "Library scan", jobState_running: "Running", jobProcessedCount: "{count} processed" },
+      },
+    });
+
+    const button = wrapper.get('[title="Scanning library…"]');
+    expect(button.attributes("disabled")).toBeDefined();
+    expect(button.attributes("aria-busy")).toBe("true");
+    expect(button.classes()).toContain("scanning");
+    expect(wrapper.text()).toContain("Library scan · #5");
+    expect(wrapper.text()).toContain("10 processed");
+  });
+
   it("scrolls active movie into view when selectedId or items change", async () => {
     const wrapper = mount(MediaCatalog, {
       props: {

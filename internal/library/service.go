@@ -154,7 +154,7 @@ func (s *Service) SetLogger(logger *slog.Logger) {
 
 func (s *Service) registerScanJobHandler() {
 	s.jobs.RegisterHandler("source_relocation_preview", s.previewRelocation)
-	s.jobs.RegisterHandler("scan", func(ctx context.Context, job jobs.Job, updateProgress func(current int, message string)) error {
+	s.jobs.RegisterHandlerWithProgress("scan", func(ctx context.Context, job jobs.Job, updateProgress jobs.ProgressFunc) error {
 		if job.SourceID == nil {
 			return errors.New("source id is required for scan job")
 		}
@@ -683,7 +683,11 @@ func (s *Service) scheduleDueScans(ctx context.Context) {
 	}
 }
 
-func (s *Service) scan(ctx context.Context, jobID, sourceID int64, mode string, progress func(current int, message string)) error {
+// scanProgressFunc reports indexed-item progress. A zero total keeps the job
+// indeterminate, which is the only honest display for a first scan.
+type scanProgressFunc = func(current, total int, message string)
+
+func (s *Service) scan(ctx context.Context, jobID, sourceID int64, mode string, progress scanProgressFunc) error {
 	lockValue, _ := s.locks.LoadOrStore(sourceID, &sync.Mutex{})
 	lock := lockValue.(*sync.Mutex)
 	lock.Lock()
@@ -692,10 +696,41 @@ func (s *Service) scan(ctx context.Context, jobID, sourceID int64, mode string, 
 	if err := s.db.QueryRowContext(ctx, `SELECT root_path FROM sources WHERE id=?`, sourceID).Scan(&root); err != nil {
 		return err
 	}
+	// A rescan of an already indexed source can start determinate: the current
+	// non-missing count is a known baseline. First scans stay indeterminate. If
+	// the walk discovers more items than the baseline, drop back instead of
+	// rendering a >100% bar.
+	knownCount := 0
+	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM media_items WHERE source_id=? AND missing=0`, sourceID).Scan(&knownCount); err != nil {
+		return err
+	}
 	// Reconcile absence only after a successful complete walk. Marking the whole
 	// source missing first can erase the visible catalog on a failed/offline scan.
 	seenAt := time.Now().UTC().Format(time.RFC3339Nano)
 	count, added, restored := 0, 0, 0
+	total := knownCount
+	var lastProgress time.Time
+	reportProgress := func(message string, force bool) {
+		if progress == nil {
+			return
+		}
+		if !force && count%25 != 0 && time.Since(lastProgress) < time.Second {
+			return
+		}
+		progress(count, total, message)
+		lastProgress = time.Now()
+	}
+	// Directory boundaries still show liveness when few files match or a slow
+	// mount leaves batches empty for long stretches.
+	reportLiveness := func(message string) {
+		if progress != nil && time.Since(lastProgress) >= time.Second {
+			progress(count, total, message)
+			lastProgress = time.Now()
+		}
+	}
+	if total > 0 {
+		reportProgress("Indexing media files", true)
+	}
 	batch := make([]scanCandidate, 0, scanBatchSize)
 	var rootTVHint *scanTVEpisode
 	flush := func() error {
@@ -718,6 +753,7 @@ func (s *Service) scan(ctx context.Context, jobID, sourceID int64, mode string, 
 		return nil
 	}
 	err := walkScanDirectories(ctx, root, s.readDirectory, func(path string, parentHasMain bool) (bool, error) {
+		reportLiveness("Indexing media files")
 		name := strings.ToLower(filepath.Base(path))
 		if path == root || (name != "extra" && name != "extras") {
 			return false, nil
@@ -736,6 +772,7 @@ func (s *Service) scan(ctx context.Context, jobID, sourceID int64, mode string, 
 		}
 		return supplemental, nil
 	}, func(directory string, snapshot directorySnapshot) error {
+		reportLiveness("Indexing media files")
 		// Prepare only a bounded chunk from this snapshot. Do not retain
 		// snapshots from multiple directories while readers or the writer run.
 		entries := make([]fs.DirEntry, 0, scanBatchSize)
@@ -759,9 +796,11 @@ func (s *Service) scan(ctx context.Context, jobID, sourceID int64, mode string, 
 					}
 				}
 				count++
-				if count%25 == 0 && progress != nil {
-					progress(count, "Indexed media files")
+				if total > 0 && count > total {
+					total = 0
+					lastProgress = time.Time{}
 				}
+				reportProgress("Indexing media files", false)
 			}
 			entries = entries[:0]
 			return nil
@@ -795,6 +834,7 @@ func (s *Service) scan(ctx context.Context, jobID, sourceID int64, mode string, 
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	reportProgress("Reconciling missing files", true)
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -830,6 +870,9 @@ func (s *Service) scan(ctx context.Context, jobID, sourceID int64, mode string, 
 		return err
 	}
 	s.logger.Info("library scan indexed files", "job_id", jobID, "source_id", sourceID, "media_item_count", count, "missing_item_count", removed)
+	if progress != nil {
+		progress(count, count, "Scan complete")
+	}
 	return nil
 }
 func (s *Service) recordSidecars(ctx context.Context, itemID int64, root, relative string) error {
@@ -951,5 +994,9 @@ func isWritable(path string) bool {
 
 // ScanForAutomation reuses discovery with the persisted automation job identity.
 func (s *Service) ScanForAutomation(ctx context.Context, jobID, sourceID int64, progress func(int, string)) error {
-	return s.scan(ctx, jobID, sourceID, "incremental", progress)
+	var adapted scanProgressFunc
+	if progress != nil {
+		adapted = func(current, _ int, message string) { progress(current, message) }
+	}
+	return s.scan(ctx, jobID, sourceID, "incremental", adapted)
 }
