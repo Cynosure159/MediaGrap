@@ -101,6 +101,10 @@ func TestScanSpecialsClassificationBoundaries(t *testing.T) {
 		{"Show/Bonus/Show.S00E01.mkv", "Show/Bonus", 0},
 		{"Show/Extras/Show.S00E01.mkv", "Show/Extras", 0},
 		{"Show/Specials/Show.S02E03.mkv", "Show", 2},
+		{"Show/Specials/Season 00/Show.S00E01.mkv", "Show", 0},
+		{"Show/Specials/Season 01/Show.S02E03.mkv", "Show", 2},
+		{"Show/Season 01/Specials/Show.S00E01.mkv", "Show", 0},
+		{"Specials/Season 01/Unrelated.S01E01.mkv", "Specials", 1},
 		{"Show/Specials/Bonus.mkv", "", 0},
 		{"Show/Specials/Show.S00E01-sample.mkv", "", 0},
 	} {
@@ -152,27 +156,20 @@ func TestScanSpecialsFullRepairsLegacyGrouping(t *testing.T) {
 		UPDATE tv_episodes SET show_id=(SELECT id FROM tv_shows WHERE relative_path='Show/Specials'),
 		season_id=(SELECT id FROM tv_seasons WHERE show_id=(SELECT id FROM tv_shows WHERE relative_path='Show/Specials')) WHERE season_number=0;
 		INSERT INTO tv_metadata(show_id,provider,title) SELECT id,'tmdb','Saved ' || title_hint FROM tv_shows;
-		INSERT INTO tv_episode_metadata(show_id,season_number,episode_number,title) SELECT id,0,1,'Saved Special' FROM tv_shows WHERE relative_path='Show'`, source.ID); err != nil {
+		INSERT INTO tv_episode_metadata(show_id,season_number,episode_number,title) SELECT id,0,1,'Saved Special' FROM tv_shows WHERE relative_path='Show/Specials'`, source.ID); err != nil {
 		t.Fatal(err)
 	}
 	var parentID, seasonID int64
 	if err := s.db.QueryRow(`SELECT show_id,id FROM tv_seasons WHERE season_number=0 AND show_id=(SELECT id FROM tv_shows WHERE relative_path='Show')`).Scan(&parentID, &seasonID); err != nil {
 		t.Fatal(err)
 	}
-	for scanIndex, mode := range []string{"incremental", "full", "incremental"} {
+	for _, mode := range []string{"incremental", "full", "incremental"} {
 		if err := s.scan(t.Context(), 0, source.ID, mode, nil); err != nil {
 			t.Fatal(err)
 		}
 		shows, err := s.ListTVShows(t.Context(), "")
 		if err != nil {
 			t.Fatal(err)
-		}
-		if scanIndex == 0 {
-			// The first warm scan deliberately preserves fingerprinted classification.
-			if len(shows) != 2 {
-				t.Fatalf("warm scan unexpectedly reclassified legacy rows: %+v", shows)
-			}
-			continue
 		}
 		if len(shows) != 1 || shows[0].ID != parentID || shows[0].RelativePath != "Show" || shows[0].Title != "Saved Show" || shows[0].EpisodeCount != 2 || shows[0].SeasonCount != 2 {
 			t.Fatalf("%s: legacy grouping not repaired: %+v", mode, shows)
@@ -189,5 +186,101 @@ func TestScanSpecialsFullRepairsLegacyGrouping(t *testing.T) {
 	var legacyTitle string
 	if err := s.db.QueryRow(`SELECT title FROM tv_metadata WHERE show_id=(SELECT id FROM tv_shows WHERE relative_path='Show/Specials')`).Scan(&legacyTitle); err != nil || legacyTitle != "Saved Specials" {
 		t.Fatalf("legacy saved metadata erased: %q %v", legacyTitle, err)
+	}
+}
+
+func TestStartupReconcilesLegacySpecialsGroupingAndMetadata(t *testing.T) {
+	s, source, root, _ := scanBatchFixture(t, 0)
+	snapshotFixture(t, root, "Show (2019)/Season 01/Show.S01E01.mkv")
+	snapshotFixture(t, root, "Show (2019)/Specials/Show.S00E01.mkv")
+	if err := s.scan(t.Context(), 0, source.ID, "full", nil); err != nil {
+		t.Fatal(err)
+	}
+	// Simulate a database produced by the old classifier before upgrade.
+	if _, err := s.db.Exec(`INSERT INTO tv_shows(source_id,relative_path,title_hint) VALUES(?,'Show (2019)/Specials','Specials');
+		INSERT INTO tv_seasons(show_id,season_number) SELECT id,0 FROM tv_shows WHERE relative_path='Show (2019)/Specials';
+		UPDATE tv_episodes SET show_id=(SELECT id FROM tv_shows WHERE relative_path='Show (2019)/Specials'),
+		season_id=(SELECT id FROM tv_seasons WHERE show_id=(SELECT id FROM tv_shows WHERE relative_path='Show (2019)/Specials')) WHERE season_number=0;
+		INSERT INTO tv_episode_metadata(show_id,season_number,episode_number,title) SELECT id,0,1,'Scraped Special' FROM tv_shows WHERE relative_path='Show (2019)/Specials';
+		INSERT INTO tv_metadata(show_id,provider,title) SELECT id,'tmdb','Scraped Show' FROM tv_shows WHERE relative_path='Show (2019)/Specials'`, source.ID); err != nil {
+		t.Fatal(err)
+	}
+	restarted := NewService(s.db, []string{root})
+	shows, err := restarted.ListTVShows(t.Context(), "")
+	if err != nil || len(shows) != 1 || shows[0].RelativePath != "Show (2019)" || shows[0].EpisodeCount != 2 || shows[0].Title != "Scraped Show" {
+		t.Fatalf("startup reconciliation: shows=%+v err=%v", shows, err)
+	}
+	detail, err := restarted.TVShow(t.Context(), shows[0].ID)
+	if err != nil || len(detail.Episodes) != 2 {
+		t.Fatalf("startup detail=%+v err=%v", detail, err)
+	}
+	record, err := metadata.NewService(s.db, nil).TVRecord(t.Context(), shows[0].ID)
+	if err != nil || record.Title != "Scraped Show" || len(record.Episodes) != 1 || record.Episodes[0].Title != "Scraped Special" || record.Episodes[0].SeasonNumber != 0 {
+		t.Fatalf("startup metadata merge=%+v err=%v", record, err)
+	}
+}
+
+func TestFullScanReconcilesLegacySpecialsAndCarriesMetadata(t *testing.T) {
+	s, source, root, _ := scanBatchFixture(t, 0)
+	snapshotFixture(t, root, "Show/Season 01/Show.S01E01.mkv")
+	snapshotFixture(t, root, "Show/Specials/Show.S00E01.mkv")
+	snapshotFixture(t, root, "Show/Specials/Show.S00E02.mkv")
+	if err := s.scan(t.Context(), 0, source.ID, "full", nil); err != nil {
+		t.Fatal(err)
+	}
+	// Simulate an old database with the Specials show as its own row and all
+	// scraped metadata stored under that legacy show id.
+	if _, err := s.db.Exec(`INSERT INTO tv_shows(source_id,relative_path,title_hint) VALUES(?,'Show/Specials','Specials');
+		INSERT INTO tv_seasons(show_id,season_number) SELECT id,0 FROM tv_shows WHERE relative_path='Show/Specials';
+		UPDATE tv_episodes SET show_id=(SELECT id FROM tv_shows WHERE relative_path='Show/Specials'),
+		season_id=(SELECT id FROM tv_seasons WHERE show_id=(SELECT id FROM tv_shows WHERE relative_path='Show/Specials')) WHERE season_number=0;
+		INSERT INTO tv_metadata(show_id,provider,provider_id,title) SELECT id,'tmdb','55','Legacy Specials Show' FROM tv_shows WHERE relative_path='Show/Specials';
+		INSERT INTO tv_episode_metadata(show_id,season_number,episode_number,title) SELECT id,0,1,'Special One' FROM tv_shows WHERE relative_path='Show/Specials';
+		INSERT INTO tv_episode_metadata(show_id,season_number,episode_number,title) SELECT id,0,2,'Special Two' FROM tv_shows WHERE relative_path='Show/Specials'`, source.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.scan(t.Context(), 0, source.ID, "full", nil); err != nil {
+		t.Fatal(err)
+	}
+	shows, err := s.ListTVShows(t.Context(), "")
+	if err != nil || len(shows) != 1 || shows[0].RelativePath != "Show" || shows[0].EpisodeCount != 3 || shows[0].Title != "Legacy Specials Show" {
+		t.Fatalf("full scan reconciliation: shows=%+v err=%v", shows, err)
+	}
+	record, err := metadata.NewService(s.db, nil).TVRecord(t.Context(), shows[0].ID)
+	if err != nil || len(record.Episodes) != 2 || record.Episodes[0].Title != "Special One" || record.Episodes[1].Title != "Special Two" {
+		t.Fatalf("full scan metadata=%+v err=%v", record, err)
+	}
+}
+
+func TestReconcilePreservesTopLevelSpecialsAndIsIdempotent(t *testing.T) {
+	s, source, root, _ := scanBatchFixture(t, 0)
+	snapshotFixture(t, root, "Specials/Season 01/Specials.S01E01.mkv")
+	snapshotFixture(t, root, "Show/Specials/Show.S00E01.mkv")
+	if err := s.scan(t.Context(), 0, source.ID, "incremental", nil); err != nil {
+		t.Fatal(err)
+	}
+	// Re-run reconciliation directly alongside a legacy row; top-level Specials
+	// and the parent Show must both remain unchanged.
+	if _, err := s.db.Exec(`INSERT INTO tv_shows(source_id,relative_path,title_hint) VALUES(?,'Show/Specials','Specials') ON CONFLICT(source_id,relative_path) DO NOTHING`, source.ID); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 2; i++ {
+		if _, err := s.reconcileTVGrouping(t.Context(), s.db, &source.ID); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.scan(t.Context(), 0, source.ID, "incremental", nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	shows, err := s.ListTVShows(t.Context(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	paths := map[string]int{}
+	for _, show := range shows {
+		paths[show.RelativePath] = show.EpisodeCount
+	}
+	if len(paths) != 2 || paths["Specials"] != 1 || paths["Show"] != 1 {
+		t.Fatalf("reconciliation changed stable grouping: %+v", paths)
 	}
 }

@@ -10,7 +10,7 @@ Add mounted container paths in **Settings → Library Sources** (paths must stay
 
 - **Read-only by default**: Scanning only reads media/NFO/artwork to update SQLite. It never modifies files or calls external scrapers.
 - **Supported videos**: `mkv`, `mp4`, `m4v`, `avi`, `mov`, `webm` (symlinks are skipped).
-- **TV detection**: Recognizes standard patterns (`Show.S02E03.mkv`, `Show - 1x02 - Pilot.mp4`, `Show.S01E01E02.mkv`), `Show/Season 01/`, Season 0, and nested `Show/Specials/`. Multi-episode files currently use the first recognized episode for display and NFO.
+- **TV detection**: Recognizes standard patterns (`Show.S02E03.mkv`, `Show - 1x02 - Pilot.mp4`, `Show.S01E01E02.mkv`), `Show/Season 01/`, Season 0, and nested `Show/Specials/` (including optional season subfolders). Episode filename tokens remain authoritative; a source-relative top-level `Specials/` keeps its own identity. Records previously indexed as a separate `Show/Specials` show are repaired automatically on startup or the next scan (incremental or full) without rewriting files; saved parent metadata wins and saved episode metadata is carried over, while legacy show metadata is retained. Multi-episode files currently use the first recognized episode for display and NFO.
 - **Samples & extras**: Files ending in `-sample`/`.sample`/`_sample` (or named `sample`) and direct `Extra`/`Extras` folders under a main video are skipped during indexing. For movies that are the sole main video in their folder, **File Audit** displays a read-only view of nearby sample/extra videos (never included in rename or NFO plans).
 - **Scan modes & schedules**:
   - **Incremental**: Walks the folder tree and skips unchanged files using stat-based video/sidecar fingerprints.
