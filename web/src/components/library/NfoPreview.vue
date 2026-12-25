@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onMounted, onUnmounted, useTemplateRef } from 'vue'
+import { computed, onMounted, onUnmounted, shallowRef, useTemplateRef } from 'vue'
 import type { WritePlan } from '@/api/library'
 
 const props = defineProps<{
@@ -12,6 +12,28 @@ const props = defineProps<{
 }>()
 const dialog = useTemplateRef<HTMLElement>('dialog')
 const emit = defineEmits<{ apply: []; close: [] }>()
+const view = shallowRef<'proposed' | 'original' | 'changes'>('proposed')
+const changes = computed(() => {
+  const before = props.plan?.original ?? ''
+  const after = props.plan?.content ?? ''
+  if (before === after) return null
+  // Keep the changed span and omit identical outer lines. A one-line NFO
+  // remains readable as a complete removed/added pair.
+  const oldLines = before.split('\n')
+  const newLines = after.split('\n')
+  let start = 0
+  let oldEnd = oldLines.length
+  let newEnd = newLines.length
+  while (start < oldEnd && start < newEnd && oldLines[start] === newLines[start]) start++
+  while (oldEnd > start && newEnd > start && oldLines[oldEnd - 1] === newLines[newEnd - 1]) {
+    oldEnd--
+    newEnd--
+  }
+  return {
+    removed: before && oldLines.slice(start, oldEnd).map(line => '- ' + line).join('\n'),
+    added: after && newLines.slice(start, newEnd).map(line => '+ ' + line).join('\n'),
+  }
+})
 let opener: HTMLElement | null = null
 onMounted(() => {
   opener = props.returnFocus ?? (document.activeElement instanceof HTMLElement ? document.activeElement : null)
@@ -33,13 +55,12 @@ function cycleFocus(event: KeyboardEvent) {
 </script>
 
 <template>
-  <div v-if="plan" class="backdrop" @click.self="emit('close')">
-    <section ref="dialog" tabindex="-1" @keydown.tab="cycleFocus" @keydown.esc.stop="emit('close')" class="dialog card" role="dialog" aria-modal="true" aria-labelledby="nfo-preview-title">
+  <div v-if="plan" class="backdrop" @click.self="!applying && emit('close')">
+    <section ref="dialog" tabindex="-1" @keydown.tab="cycleFocus" @keydown.esc.stop="!applying && emit('close')" class="dialog card" role="dialog" aria-modal="true" aria-labelledby="nfo-preview-title">
       <header class="dialog-header">
         <div class="header-info">
           <div class="header-badges">
             <p class="eyebrow">{{ labels.nfoSavePreview }}</p>
-            <span v-if="plan.state" class="spec-badge state-badge">{{ plan.state }}</span>
             <span v-if="plan.conflict" class="spec-badge badge-conflict">
               <span class="status-dot status-dot--error"></span> {{ labels.conflict }}
             </span>
@@ -55,6 +76,7 @@ function cycleFocus(event: KeyboardEvent) {
         <button
           type="button"
           class="btn btn-ghost btn-icon btn-sm close-btn"
+          :disabled="applying"
           :aria-label="labels.closeNfoPreview"
           @click="emit('close')"
         >
@@ -80,15 +102,18 @@ function cycleFocus(event: KeyboardEvent) {
 
         <div class="xml-section">
           <div class="xml-toolbar">
-            <span class="xml-title">{{ labels.xmlContent }}</span>
-            <span class="spec-badge">UTF-8</span>
+            <button type="button" :aria-pressed="view === 'proposed'" @click="view = 'proposed'">{{ labels.nfoProposed }}</button>
+            <button type="button" :aria-pressed="view === 'original'" @click="view = 'original'">{{ labels.nfoOriginal }}</button>
+            <button type="button" :aria-pressed="view === 'changes'" @click="view = 'changes'">{{ labels.nfoChanges }}</button>
           </div>
-          <pre class="xml-code"><code>{{ plan.content }}</code></pre>
+          <pre v-if="view === 'proposed'" class="xml-code"><code>{{ plan.content }}</code></pre>
+          <pre v-else-if="view === 'original'" class="xml-code"><code>{{ plan.willReplace ? plan.original || labels.nfoEmpty : labels.nfoMissing }}</code></pre>
+          <pre v-else class="xml-code"><template v-if="changes"><del v-if="changes.removed">{{ changes.removed }}</del><ins v-if="changes.added">{{ changes.added }}</ins></template><span v-else>{{ labels.nfoUnchanged }}</span></pre>
         </div>
       </div>
 
       <footer class="dialog-footer">
-        <button type="button" class="btn btn-ghost" @click="emit('close')">
+        <button type="button" class="btn btn-ghost" :disabled="applying" @click="emit('close')">
           {{ labels.cancel }}
         </button>
         <button
@@ -97,7 +122,7 @@ function cycleFocus(event: KeyboardEvent) {
           :disabled="plan.conflict || applying || disabled"
           @click="emit('apply')"
         >
-          {{ applying ? labels.saving : scope ? labels.confirmTvNfo : labels.apply }}
+          {{ applying ? labels.saving : labels.confirmTvNfo }}
         </button>
       </footer>
     </section>
@@ -191,6 +216,8 @@ function cycleFocus(event: KeyboardEvent) {
 }
 
 .target-path-display {
+  position: sticky;
+  top: 0;
   flex-shrink: 0;
   display: flex;
   align-items: baseline;
@@ -256,10 +283,6 @@ function cycleFocus(event: KeyboardEvent) {
   color: var(--success);
 }
 
-.state-badge {
-  text-transform: uppercase;
-}
-
 .xml-section {
   flex-shrink: 0;
   display: flex;
@@ -279,14 +302,29 @@ function cycleFocus(event: KeyboardEvent) {
   border-bottom: 1px solid var(--border-subtle);
 }
 
-.xml-title {
-  font-family: var(--font-data);
-  font-size: 0.675rem;
-  font-weight: 600;
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
+.xml-toolbar button {
+  cursor: pointer;
+  background: transparent;
+  border: 0;
+  border-bottom: 2px solid transparent;
   color: var(--text-muted);
+  padding: .45rem;
+  font: inherit;
+  font-size: .8125rem;
 }
+
+.xml-toolbar button[aria-pressed="true"] {
+  color: var(--primary);
+  border-color: currentColor;
+}
+
+.xml-code del, .xml-code ins {
+  display: block;
+  text-decoration: none;
+  overflow-wrap: anywhere;
+}
+.xml-code del { color: var(--error); }
+.xml-code ins { color: var(--success); }
 
 .xml-code {
   margin: 0;
@@ -299,7 +337,8 @@ function cycleFocus(event: KeyboardEvent) {
   overflow-x: auto;
   overflow-y: auto;
   max-height: 22rem;
-  white-space: pre;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
   tab-size: 2;
 }
 
@@ -321,7 +360,7 @@ function cycleFocus(event: KeyboardEvent) {
 
 @media (max-width: 699px) {
   .backdrop { padding: 0; }
-  .dialog-footer button, .close-btn { min-height: 44px; min-width: 44px; }
+  .xml-toolbar button, .dialog-footer button, .close-btn { min-height: 44px; min-width: 44px; }
   .dialog { max-height: 94dvh; border-radius: var(--radius-xl) var(--radius-xl) 0 0; padding-bottom: env(safe-area-inset-bottom); }
 }
 

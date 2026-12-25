@@ -3,6 +3,9 @@ import { computed, onBeforeUnmount, reactive, shallowRef, watch } from 'vue'
 import * as api from '@/api/library'
 import { RequestError } from '@/api/client'
 import ScraperModal from './ScraperModal.vue'
+import { useNfoRaw } from '@/composables/useNfoRaw'
+import { nfoMessage, nfoResult, useNfoWrite } from '@/composables/useNfoWrite'
+import NfoWriteStatus from './NfoWriteStatus.vue'
 import NfoPreview from './NfoPreview.vue'
 import MobileEditActions from './inspector/MobileEditActions.vue'
 import InspectorToolbar from './inspector/InspectorToolbar.vue'
@@ -41,7 +44,12 @@ const detail = shallowRef<{
 const localActiveTab = shallowRef<InspectorTab>('overview')
 const activeTab = computed(() => props.activeTab ?? localActiveTab.value)
 const showScraperModal = shallowRef(false)
-const showNfoPreview = shallowRef(false)
+const { raw, unreadable, reload: loadNfoRaw } = useNfoRaw(
+  () => activeTab.value === 'nfo' ? props.itemId : null,
+  () => api.movieNfoRaw(props.itemId!),
+)
+const { outcome, retryFile } = useNfoWrite(() => props.csrfToken)
+const previewOpener = shallowRef<HTMLElement | null>(null)
 const writePlan = shallowRef<api.WritePlan | null>(null)
 const isEditing = shallowRef(false)
 // Serialize mutations across selections; only the pending operation releases this flag.
@@ -50,7 +58,7 @@ const isLoading = shallowRef(false)
 const error = shallowRef<string | null>(null)
 const availability = shallowRef<'ready' | 'checking' | 'missing' | 'uncertain'>('ready')
 const mutationsBlocked = computed(() => availability.value !== 'ready')
-defineExpose({ scrapeBlocked: computed(() => mutationsBlocked.value || isSaving.value || isLoading.value) })
+defineExpose({ scrapeBlocked: computed(() => mutationsBlocked.value || isSaving.value || isLoading.value || !!writePlan.value || !detail.value?.writable) })
 let selectionGeneration = 0
 let disposed = false
 onBeforeUnmount(() => { disposed = true; selectionGeneration++ })
@@ -125,24 +133,6 @@ const resolvedBackdrop = computed(() => {
   return ''
 })
 
-const nfoXmlContent = computed(() => {
-  const genresXml = draft.genres.map(g => `    <genre>${g}</genre>`).join('\n')
-  return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<movie>
-    <title>${draft.title}</title>
-    <originaltitle>${draft.originalTitle}</originaltitle>
-    <year>${draft.year ?? ''}</year>
-    <rating>${draft.rating ?? ''}</rating>
-    <votes>${draft.votes ?? ''}</votes>
-    <plot>${draft.overview}</plot>
-    <runtime>${draft.runtimeMinutes ?? ''}</runtime>
-    <mpaa>${draft.contentRating}</mpaa>
-    <director>${draft.director}</director>
-    <uniqueid type="tmdb" default="true">${detail.value?.metadata.providerId || ''}</uniqueid>
-${genresXml}
-</movie>`
-})
-
 function applyMetadataToDraft(meta: Partial<api.Metadata>, fallbackTitle = '', fallbackYear: number | null = null) {
   draft.title = meta.title || fallbackTitle
   draft.originalTitle = meta.originalTitle ?? fallbackTitle
@@ -202,11 +192,13 @@ async function loadDetail(id: number) {
     const result = await api.mediaDetail(id, controller.signal)
     if (requestSequence !== detailRequestSequence || props.itemId !== id) return
     detail.value = result
+    availability.value = 'ready'
     applyMetadataToDraft(result.metadata, result.item.titleHint, result.item.yearHint)
     if (!result.metadata.title && !draft.lockedFields.includes('posterUrl') && result.item.posterUrl) draft.posterUrl = result.item.posterUrl
     cleanDraft.value = JSON.stringify(draft)
   } catch (caught) {
     if (requestSequence !== detailRequestSequence || props.itemId !== id || controller.signal.aborted) return
+    availability.value = caught instanceof RequestError && caught.status === 404 ? 'missing' : 'uncertain'
     error.value = caught instanceof Error ? caught.message : props.labels.errorLoadMedia
   } finally {
     if (requestSequence === detailRequestSequence) isLoading.value = false
@@ -221,7 +213,7 @@ watch(() => props.itemId, id => {
   applyMetadataToDraft({})
   error.value = null
   showScraperModal.value = false
-  showNfoPreview.value = false
+  outcome.value = null
   writePlan.value = null
   isEditing.value = false
   if (id) {
@@ -238,7 +230,7 @@ const { retry: retryScanRefresh, waitForCheck } = useInspectorScanRefresh(
   () => props.scanRevision,
   // Artwork/file workshops own preview and mutation state: defer until leaving them.
   () => isEditing.value || draftIsDirty.value || isSaving.value || isLoading.value ||
-    showScraperModal.value || showNfoPreview.value || isApplying.value || isNamingPreviewLoading.value || activeTab.value === 'artwork' || activeTab.value === 'files',
+    showScraperModal.value || !!writePlan.value || isApplying.value || isNamingPreviewLoading.value || activeTab.value === 'artwork' || activeTab.value === 'files',
   async (canApply, signal, isCurrent) => {
     const id = props.itemId
     if (!id) return
@@ -247,14 +239,12 @@ const { retry: retryScanRefresh, waitForCheck } = useInspectorScanRefresh(
     try {
       const result = await api.mediaDetail(id, signal)
       if (!isCurrent() || signal.aborted || sequence !== detailRequestSequence || props.itemId !== id) return
-      const missing = false
-      availability.value = missing ? 'missing' : 'ready'
-      if (!canApply()) return
-      if (missing) {
-        detail.value = null
-        applyMetadataToDraft({})
+      availability.value = 'ready'
+      if (!canApply()) {
+        if (detail.value) detail.value = { ...detail.value, writable: result.writable }
         return
       }
+      void loadNfoRaw()
       detail.value = result
       error.value = null
       applyMetadataToDraft(result.metadata, result.item.titleHint, result.item.yearHint)
@@ -277,119 +267,81 @@ function selectTab(tab: InspectorTab) {
 }
 
 function cancelEditing() {
+  if (isSaving.value || writePlan.value) return
+  error.value = null
   if (detail.value) {
     applyMetadataToDraft(detail.value.metadata, detail.value.item.titleHint, detail.value.item.yearHint)
   }
   isEditing.value = false
 }
 
-async function writeNfoToDisk(id: number, payload: api.Metadata, current: () => boolean) {
-  const plan = await api.previewNfo(props.csrfToken, id, payload)
-  if (!current() || !await waitForCheck() || !current()) return
-  if (mutationsBlocked.value) {
-    throw new Error(props.labels.metadataSavedNfoNotWritten || 'Metadata saved, but NFO was not written because the target is missing or could not be verified. Retry availability before writing NFO.')
-  }
-  if (plan?.id) await api.applyNfo(props.csrfToken, plan.id)
-}
-
-async function handleSaveAndWrite() {
-  if (mutationsBlocked.value || isSaving.value) return
-  if (!props.itemId || !detail.value) return
+async function triggerNfoPreview() {
+  const id = props.itemId
+  if (!id || !canWrite.value || isSaving.value || writePlan.value) return
   const generation = selectionGeneration
-  const current = () => !disposed && generation === selectionGeneration
+  previewOpener.value = document.activeElement instanceof HTMLElement ? document.activeElement : null
   isSaving.value = true
   error.value = null
   try {
-    const payload = buildMetadataPayload()
-    await api.saveMetadata(props.csrfToken, props.itemId, payload)
-    if (!current()) return
-    if (!await waitForCheck() || !current()) return
-    if (mutationsBlocked.value) {
-      error.value = props.labels.metadataSavedNfoNotWritten || 'Metadata saved, but NFO was not written because the target is missing or could not be verified. Retry availability before writing NFO.'
-      return
-    }
-    await writeNfoToDisk(props.itemId, payload, current)
-    if (!current()) return
-    await loadDetail(props.itemId)
-    if (!current()) return
-    isEditing.value = false
-    emit('metadataSaved')
-  } catch (caught) {
-    if (!current()) return
-    error.value = caught instanceof Error ? caught.message : props.labels.errorSaveMetadata
-  } finally {
-    isSaving.value = false
-  }
-}
-
-async function handleCandidateSelect(candidate: api.Candidate) {
-  if (mutationsBlocked.value || isSaving.value) return
-  if (!props.itemId) return
-  const generation = selectionGeneration
-  const current = () => !disposed && generation === selectionGeneration
-  isSaving.value = true
-  try {
-    const newMeta = await api.selectCandidate(props.csrfToken, props.itemId, candidate.id)
-    if (!current()) return
-    applyMetadataToDraft(newMeta)
-    await loadDetail(props.itemId)
-    if (!current()) return
-    isEditing.value = false
-    showScraperModal.value = false
-    emit('metadataSaved')
-  } catch (caught) {
-    if (!current()) return
-    error.value = caught instanceof Error ? caught.message : props.labels.errorApplyCandidate
-    showScraperModal.value = false
-  } finally {
-    isSaving.value = false
-  }
-}
-
-async function triggerNfoPreview() {
-  if (mutationsBlocked.value || isSaving.value) return
-  if (!props.itemId || !detail.value) return
-  const generation = selectionGeneration
-  const current = () => !disposed && generation === selectionGeneration
-  isSaving.value = true
-  try {
-    const plan = await api.previewNfo(props.csrfToken, props.itemId, buildMetadataPayload())
-    if (!current()) return
+    const plan = await api.previewNfo(props.csrfToken, id, buildMetadataPayload())
+    if (generation !== selectionGeneration || !await waitForCheck() || generation !== selectionGeneration || !canWrite.value) return
+    if (plan.mediaItemId !== id || !plan.id) throw new Error(props.labels.tvPlanMismatch)
     writePlan.value = plan
-    showNfoPreview.value = true
   } catch (caught) {
-    if (!current()) return
-    error.value = caught instanceof Error ? caught.message : props.labels.errorPreviewNfo
+    if (generation === selectionGeneration) error.value = nfoMessage(caught, props.labels)
   } finally {
     isSaving.value = false
   }
 }
 
-async function handleApplyNfo() {
-  if (mutationsBlocked.value || isSaving.value) return
-  if (!writePlan.value) return
+async function writeMovie(candidate?: api.Candidate) {
+  const id = props.itemId
+  const plan = writePlan.value
+  if (!id || !canWrite.value || isSaving.value) return
+  if (candidate ? !!plan : !plan || plan.conflict || plan.mediaItemId !== id) return
   const generation = selectionGeneration
-  const current = () => !disposed && generation === selectionGeneration
+  isSaving.value = true
+  error.value = null
+  outcome.value = null
+  try {
+    const result = await nfoResult(candidate
+      ? api.selectCandidate(props.csrfToken, id, candidate.id)
+      : api.applyNfo(props.csrfToken, plan!.id))
+    if (generation !== selectionGeneration) return
+    outcome.value = result
+    emit('metadataSaved')
+    isEditing.value = false
+    await loadDetail(id)
+  } catch (caught) {
+    if (generation === selectionGeneration) error.value = nfoMessage(caught, props.labels)
+  } finally {
+    if (generation === selectionGeneration) {
+      showScraperModal.value = false
+      writePlan.value = null
+      void loadNfoRaw()
+    }
+    isSaving.value = false
+  }
+}
+
+async function retryWrite(item: api.NfoResult) {
+  if (!canWrite.value || isSaving.value || writePlan.value) return
   isSaving.value = true
   try {
-    await api.applyNfo(props.csrfToken, writePlan.value.id)
-    if (!current()) return
-    showNfoPreview.value = false
-    if (props.itemId) await loadDetail(props.itemId)
-    if (!current()) return
-    emit('metadataSaved')
-  } catch (caught) {
-    if (!current()) return
-    error.value = caught instanceof Error ? caught.message : props.labels.errorWriteNfo
+    if (await retryFile(item) && !disposed) {
+      void loadNfoRaw()
+      emit('metadataSaved')
+    }
   } finally {
     isSaving.value = false
   }
 }
+
 const headerVisible = computed(() => Boolean(detail.value && !isLoading.value))
 const canWrite = computed(() => Boolean(detail.value?.writable && !mutationsBlocked.value))
 
 function openScraper() {
-  if (!mutationsBlocked.value && !isSaving.value) showScraperModal.value = true
+  if (canWrite.value && !isSaving.value && !writePlan.value) showScraperModal.value = true
 }
 </script>
 
@@ -406,7 +358,10 @@ function openScraper() {
       <button v-if="availability !== 'checking'" class="btn btn-outline" type="button" @click="retryScanRefresh">{{ labels.retry || 'Retry' }}</button>
     </div>
 
-    <div v-if="error" class="inspector-error">
+    <NfoWriteStatus v-if="outcome" :outcome="outcome" :labels="labels"
+      :disabled="!canWrite || isSaving || !!writePlan" @retry="retryWrite" @dismiss="outcome = null" />
+
+    <div v-if="error" class="inspector-error" role="alert">
       {{ error }}
     </div>
 
@@ -437,6 +392,7 @@ function openScraper() {
     <!-- Tab Panels Container -->
     <div v-else-if="detail" class="inspector-content">
       <MovieInspectorHero
+        :inert="!!writePlan"
         :draft="draft"
         :item="detail.item"
         :backdrop-url="resolvedBackdrop || draft.backdropUrl"
@@ -449,7 +405,7 @@ function openScraper() {
         @toggle-lock="toggleFieldLock"
         @toggle-edit="isEditing = true"
         @cancel-edit="cancelEditing"
-        @save-edit="handleSaveAndWrite"
+        @save-edit="triggerNfoPreview"
         @scrape="openScraper"
         @close="emit('close')"
         :inspection="inspection"
@@ -461,6 +417,7 @@ function openScraper() {
         <MovieOverviewTab
           v-if="activeTab === 'overview'"
           :draft="draft"
+          :inert="isSaving || !!writePlan"
           :cast="castList"
           :item="detail.item"
           :is-editing="isEditing"
@@ -492,8 +449,10 @@ function openScraper() {
         <MovieNfoTab
           :inert="mutationsBlocked"
           v-else-if="activeTab === 'nfo'"
-          :content="nfoXmlContent"
+          :raw="raw"
+          :unreadable="unreadable"
           :read-only="!detail.writable"
+          :disabled="!canWrite || isSaving"
           :labels="labels"
           @save-to-nfo="triggerNfoPreview"
         />
@@ -517,9 +476,9 @@ function openScraper() {
     </div>
 
     <MobileEditActions v-if="headerVisible && isEditing"
-      :save-label="isSaving ? labels.saving : labels.saveAndWriteNfo"
+      :save-label="isSaving ? labels.saving : labels.previewTvNfo"
       :cancel-label="labels.cancel" :writable="canWrite" :saving="isSaving"
-      @save="handleSaveAndWrite" @cancel="cancelEditing"
+      @save="triggerNfoPreview" @cancel="cancelEditing"
     />
 
     <!-- ── Scraper Modal (Modal Search & Direct Apply like MediaElch) ── -->
@@ -529,19 +488,21 @@ function openScraper() {
       :item-title="draft.title || detail.item.titleHint"
       :item-year="draft.year || detail.item.yearHint"
       :labels="scraperLabels"
-      :disabled="mutationsBlocked || isSaving"
-      @select="handleCandidateSelect"
+      :disabled="!canWrite || isSaving"
+      @select="writeMovie"
       @close="showScraperModal = false"
     />
 
     <!-- NFO Preview Modal -->
     <NfoPreview
-      v-if="showNfoPreview && writePlan"
+      v-if="writePlan"
+      :return-focus="previewOpener"
       :plan="writePlan"
-      :applying="isSaving || mutationsBlocked"
+      :applying="isSaving"
+      :disabled="!canWrite"
       :labels="labels"
-      @apply="handleApplyNfo"
-      @close="showNfoPreview = false"
+      @apply="writeMovie()"
+      @close="!isSaving && (writePlan = null)"
     />
   </main>
 </template>

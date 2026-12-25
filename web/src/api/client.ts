@@ -1,7 +1,11 @@
+import type { NfoWriteOutcome } from "./types";
+
 export class RequestError extends Error {
   constructor(
     message: string,
     readonly status: number,
+    readonly code?: string,
+    readonly write?: NfoWriteOutcome,
   ) {
     super(message);
   }
@@ -18,11 +22,14 @@ export async function request<T>(
 
   if (!response.ok) {
     const data = (await response.json().catch(() => null)) as {
-      error?: { message?: string };
+      error?: { message?: string; code?: string };
+      write?: NfoWriteOutcome;
     } | null;
     throw new RequestError(
       data?.error?.message ?? `Request failed with status ${response.status}`,
       response.status,
+      data?.error?.code,
+      data?.write,
     );
   }
 

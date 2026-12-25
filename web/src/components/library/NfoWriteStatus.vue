@@ -1,0 +1,64 @@
+<script setup lang="ts">
+import { computed } from 'vue'
+import type { NfoResult, NfoWriteOutcome } from '@/api/types'
+
+const props = defineProps<{
+  outcome: NfoWriteOutcome
+  labels: Record<string, string>
+  disabled: boolean
+  title?: string
+}>()
+const emit = defineEmits<{ retry: [item: NfoResult]; dismiss: [] }>()
+const pending = computed(() => props.outcome.results?.filter(item => item.state !== 'applied') ?? [])
+const complete = computed(() => props.outcome.nfoWritten && !pending.value.length && !props.outcome.auditFailed)
+
+function status(item: NfoResult) {
+  if (item.state === 'needs_review') return props.labels.nfo_needs_review
+  if (item.state === 'conflicted') return props.labels.nfo_stale
+  return props.labels.nfoNotWritten
+}
+</script>
+
+<template>
+  <section class="write-status" :class="{ complete }" :role="complete ? 'status' : 'alert'">
+    <div class="summary">
+      <strong v-if="title">{{ title }}</strong>
+      <span>{{ labels.nfoLibrarySaved }}</span>
+      <span>{{ outcome.nfoWritten ? labels.nfoWritten : labels.nfoIncomplete }}</span>
+      <button type="button" class="btn btn-ghost btn-icon" :aria-label="labels.nfoDismiss" @click="emit('dismiss')">×</button>
+    </div>
+    <p v-if="outcome.auditFailed">{{ labels.nfo_audit_failed }}</p>
+    <p v-if="!outcome.nfoWritten && !pending.length">{{ labels.nfo_needs_review }}</p>
+    <ul v-if="pending.length">
+      <li v-for="item in pending" :key="item.planId">
+        <code><template v-if="item.seasonNumber != null">S{{ String(item.seasonNumber).padStart(2, '0') }} · </template>{{ item.targetPath }}</code>
+        <span>{{ status(item) }}</span>
+        <button v-if="item.retryable && item.state === 'failed'" class="btn btn-outline" type="button"
+          :disabled="disabled" @click="emit('retry', item)">{{ labels.nfoRetryWrite }}</button>
+      </li>
+    </ul>
+  </section>
+</template>
+
+<style scoped>
+.write-status {
+  flex: none;
+  max-height: 30dvh;
+  overflow: auto;
+  padding: .3rem 1rem;
+  color: var(--warning);
+  background: var(--surface-container);
+  border-bottom: 1px solid var(--border-subtle);
+  font-size: .8125rem;
+  overflow-wrap: anywhere;
+}
+.complete { color: var(--success); }
+.summary, li { display: flex; align-items: center; flex-wrap: wrap; gap: .5rem; }
+.summary button { margin-left: auto; }
+ul, p { padding: 0; margin: .2rem 0; }
+li { padding: .4rem 0; }
+code { color: var(--text-primary); font-family: var(--font-data); }
+@media (max-width: 760px) {
+  button { min-width: 44px; min-height: 44px; }
+}
+</style>

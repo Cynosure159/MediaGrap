@@ -16,6 +16,8 @@ import type {
   Metadata,
   Candidate,
   WritePlan,
+  NfoRaw,
+  NfoWriteOutcome,
   ArtworkPlan,
   ArtworkCandidate,
   TVArtworkCandidate,
@@ -153,7 +155,7 @@ export const selectCandidate = (
   id: number,
   candidateId: string,
 ) =>
-  request<Metadata>(`/api/v1/media/${id}/select`, {
+  request<Metadata & NfoWriteOutcome>(`/api/v1/media/${id}/select`, {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
@@ -175,6 +177,9 @@ export const saveMetadata = (
     },
     body: JSON.stringify(metadataPayload),
   });
+
+export const movieNfoRaw = (id: number) =>
+  request<NfoRaw>(`/api/v1/media/${id}/nfo`);
 
 export const previewNfo = (
   csrf: string,
@@ -258,7 +263,7 @@ export const selectTVShowCandidate = (
   id: number,
   candidateId: string,
 ) =>
-  request<TVMetadata>(`/api/v1/tv/shows/${id}/select`, {
+  request<TVMetadata & NfoWriteOutcome>(`/api/v1/tv/shows/${id}/select`, {
     method: "POST",
     headers: { "Content-Type": "application/json", "X-CSRF-Token": csrf },
     body: JSON.stringify({ candidateId }),
@@ -269,7 +274,7 @@ export const scrapeTVSeason = (
   showId: number,
   seasonNumber: number,
 ) =>
-  request<TVMetadata>(
+  request<TVMetadata & NfoWriteOutcome>(
     `/api/v1/tv/shows/${showId}/seasons/${seasonNumber}/scrape`,
     {
       method: "POST",
@@ -303,7 +308,7 @@ export const scrapeTVEpisode = (
   seasonNumber: number,
   episodeId: number,
 ) =>
-  request<TVMetadata>(
+  request<TVMetadata & NfoWriteOutcome>(
     `/api/v1/tv/shows/${showId}/seasons/${seasonNumber}/episodes/${episodeId}/scrape`,
     {
       method: "POST",
@@ -397,7 +402,7 @@ export const tvNfoRaw = (showId: number, selection: TVSelection) => {
     params.set("season", String(selection.seasonNumber));
   if (selection.kind === "episode")
     params.set("episode", String(selection.episodeId));
-  return request<{ exists: boolean; targetPath: string; content: string }>(
+  return request<NfoRaw>(
     `/api/v1/tv/shows/${showId}/nfo?${params}`,
   );
 };

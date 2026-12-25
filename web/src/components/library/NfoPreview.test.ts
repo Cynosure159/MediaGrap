@@ -2,26 +2,14 @@ import { describe, expect, it } from 'vitest'
 import { mount } from '@vue/test-utils'
 import NfoPreview from './NfoPreview.vue'
 
-const labels = {
-  nfoSavePreview: 'NFO save preview',
-  conflict: 'Conflict',
-  overwrite: 'Overwrite',
-  newFile: 'New file',
-  nfoPreview: 'NFO preview',
-  closeNfoPreview: 'Close NFO preview',
-  target: 'Target',
-  nfoConflictHelp: 'The target is not a regular NFO file.',
-  nfoReplaceHelp: 'An existing local NFO will be replaced atomically.',
-  xmlContent: 'XML content',
-  cancel: 'Cancel',
-  apply: 'Apply',
-}
+import { labels, previewPlan } from './test/inspectorControls'
 
 describe('NfoPreview', () => {
   it('renders write plan details and xml content', () => {
     const wrapper = mount(NfoPreview, {
       props: {
         plan: {
+          ...previewPlan,
           id: 'plan-123',
           mediaItemId: 1,
           targetPath: '/media/movie.nfo',
@@ -41,10 +29,31 @@ describe('NfoPreview', () => {
     expect(wrapper.find('.badge-replace').exists()).toBe(true)
   })
 
+  it('shows the server original and the changed lines as plain text', async () => {
+    const plan = {
+      ...previewPlan, willReplace: true,
+      original: '<movie>\n<plot>Before</plot>\n</movie>',
+      content: '<movie>\n<plot>A &amp; B</plot>\n</movie>',
+    }
+    const wrapper = mount(NfoPreview, { props: { plan, labels, applying: false } })
+    const view = (label: string) => wrapper.findAll('button').find(button => button.text() === label)!.trigger('click')
+    await view(labels.nfoOriginal)
+    expect(wrapper.get('code').text()).toBe(plan.original)
+    await view(labels.nfoChanges)
+    expect(wrapper.get('del').text()).toBe('- <plot>Before</plot>')
+    expect(wrapper.get('ins').text()).toBe('+ <plot>A &amp; B</plot>')
+    await wrapper.setProps({ plan: { ...plan, original: plan.content } })
+    expect(wrapper.get('pre').text()).toBe(labels.nfoUnchanged)
+    await view(labels.nfoProposed)
+    expect(wrapper.get('code').text()).toBe(plan.content)
+    wrapper.unmount()
+  })
+
   it('displays conflict banner and disables apply button on conflict', () => {
     const wrapper = mount(NfoPreview, {
       props: {
         plan: {
+          ...previewPlan,
           id: 'plan-conflict',
           mediaItemId: 1,
           targetPath: '/media/symlink.nfo',
@@ -68,6 +77,7 @@ describe('NfoPreview', () => {
     const wrapper = mount(NfoPreview, {
       props: {
         plan: {
+          ...previewPlan,
           id: 'plan-ok',
           mediaItemId: 1,
           targetPath: '/media/movie.nfo',
@@ -90,6 +100,7 @@ describe('NfoPreview', () => {
     const wrapper = mount(NfoPreview, {
       props: {
         plan: {
+          ...previewPlan,
           id: 'plan-ok',
           mediaItemId: 1,
           targetPath: '/media/movie.nfo',

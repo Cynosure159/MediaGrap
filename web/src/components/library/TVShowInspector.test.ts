@@ -18,7 +18,7 @@ describe('TVShowInspector', () => {
 
 import * as api from '@/api/library'
 import { RequestError } from '@/api/client'
-import { heroButton, labels } from './test/inspectorControls'
+import { heroButton, labels, previewPlan } from './test/inspectorControls'
 import TVOverviewTab from './inspector/TVOverviewTab.vue'
 import TVArtworkTab from './inspector/TVArtworkTab.vue'
 import TVSeasonJobPanel from './inspector/TVSeasonJobPanel.vue'
@@ -43,7 +43,7 @@ describe('TVShowInspector background season jobs', () => {
     vi.spyOn(api, 'tvSeasonJobs').mockResolvedValue({ items: [] })
     vi.spyOn(api, 'tvSeasonJob').mockResolvedValue(running)
     vi.spyOn(api, 'enqueueTVSeasonJob').mockResolvedValue(running)
-    vi.spyOn(api, 'scrapeTVSeason').mockResolvedValue(detail.metadata)
+    vi.spyOn(api, 'scrapeTVSeason').mockResolvedValue({ ...detail.metadata, metadataSaved: true, nfoWritten: true })
   })
   afterEach(() => { wrapper?.unmount(); vi.useRealTimers(); vi.restoreAllMocks() })
   async function open() {
@@ -106,7 +106,7 @@ describe('TVShowInspector background season jobs', () => {
 
   it('keeps scoped title and overview after closing a preview or failing to apply it', async () => {
     const edit: api.TVEdit = { kind: 'season', seasonNumber: 0, showId: 1, title: 'Specials', overview: 'One & two' }
-    const plan: api.WritePlan = { id: 'season-only', tvEdit: edit, mediaItemId: 3, targetPath: 'Synthetic/season.nfo',
+    const plan: api.WritePlan = { ...previewPlan, id: 'season-only', tvEdit: edit, mediaItemId: 3, targetPath: 'Synthetic/season.nfo',
       content: '<season><plot>One &amp; two</plot></season>', state: 'previewed', conflict: false, willReplace: true }
     const preview = vi.spyOn(api, 'previewTVNfoPlans').mockResolvedValue({ items: [plan] })
     const save = vi.spyOn(api, 'saveTVMetadata')
@@ -139,7 +139,7 @@ describe('TVShowInspector background season jobs', () => {
 
   it('drops a late preview and restores each draft only on its own selection', async () => {
     const edit: api.TVEdit = { kind: 'season', showId: 1, seasonNumber: 0, title: 'Pending season', overview: '' }
-    const plan: api.WritePlan = { id: 'old', mediaItemId: 3, tvEdit: edit, targetPath: 'season.nfo', content: 'old preview',
+    const plan: api.WritePlan = { ...previewPlan, id: 'old', mediaItemId: 3, tvEdit: edit, targetPath: 'season.nfo', content: 'old preview',
       state: 'previewed', conflict: false, willReplace: false }
     let finish!: (result: { items: api.WritePlan[] }) => void
     vi.spyOn(api, 'previewTVNfoPlans').mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
@@ -163,7 +163,7 @@ describe('TVShowInspector background season jobs', () => {
   it('blocks apply when an availability refresh loses the selected target', async () => {
     const edit: api.TVEdit = { kind: 'season', showId: 1, seasonNumber: 0, title: 'Season 0', overview: '' }
     vi.spyOn(api, 'previewTVNfoPlans').mockResolvedValue({ items: [{
-      id: 'unverified', mediaItemId: 3, tvEdit: edit, targetPath: 'season.nfo', content: '<season/>',
+      ...previewPlan, id: 'unverified', mediaItemId: 3, tvEdit: edit, targetPath: 'season.nfo', content: '<season/>',
       state: 'previewed', conflict: false, willReplace: false,
     }] })
     const apply = vi.spyOn(api, 'applyNfo')
@@ -266,6 +266,44 @@ describe('TVShowInspector background season jobs', () => {
     wrapper.findComponent(TVSeasonJobPanel).vm.$emit('start'); await flushPromises()
     expect(api.enqueueTVSeasonJob).not.toHaveBeenCalled()
   })
+  it('keeps audit warnings and retries only the failed file after a partial season scrape', async () => {
+    const failed = { planId: 'retry', targetPath: 'S00E01.nfo', state: 'failed', retryable: true, nfoWritten: false }
+    const review = { planId: 'uncertain', targetPath: 'season.nfo', state: 'needs_review', retryable: false, nfoWritten: true }
+    vi.mocked(api.scrapeTVSeason).mockRejectedValueOnce(new RequestError('Partial', 500, 'nfo_needs_review', {
+      metadataSaved: true, nfoWritten: false, auditFailed: true, results: [failed, review],
+    }))
+    const apply = vi.spyOn(api, 'applyNfo').mockResolvedValue({ ...previewPlan, id: 'retry', state: 'applied', metadataSaved: true, nfoWritten: true })
+    await open()
+    await heroButton(wrapper, labels.scrape).trigger('click')
+    await flushPromises()
+    expect(wrapper.emitted('metadataSaved')).toHaveLength(1)
+    expect(wrapper.get('.write-status').text()).toContain(labels.nfoLibrarySaved)
+    expect(wrapper.get('.write-status').text()).toContain('S00E01.nfo')
+    expect(wrapper.findAll('.write-status .btn-outline')).toHaveLength(1)
+    await wrapper.get('.write-status .btn-outline').trigger('click')
+    await flushPromises()
+    expect(apply).toHaveBeenCalledExactlyOnceWith('csrf', 'retry')
+    expect(api.scrapeTVSeason).toHaveBeenCalledTimes(1)
+    const status = wrapper.get('.write-status').text()
+    expect(status).toContain(labels.nfo_audit_failed)
+    expect(status).toContain(labels.nfo_needs_review)
+    expect(status).toContain('season.nfo')
+    expect(status).not.toContain('S00E01.nfo')
+    expect(status).not.toContain(labels.nfoRetryWrite)
+    await wrapper.setProps({ selection: { kind: 'show', showId: 1 } })
+    expect(wrapper.find('.write-status').exists()).toBe(false)
+  })
+
+  it('shows provider errors without offering a file retry or reporting a library change', async () => {
+    vi.mocked(api.scrapeTVSeason).mockRejectedValueOnce(new RequestError('Upstream', 502, 'provider_unavailable'))
+    await open()
+    await heroButton(wrapper, labels.scrape).trigger('click')
+    await flushPromises()
+    expect(wrapper.get('.inspector-error').text()).toBe(labels.provider_unavailable)
+    expect(wrapper.find('.write-status').exists()).toBe(false)
+    expect(wrapper.emitted('metadataSaved')).toBeUndefined()
+  })
+
   it('retains the synchronous season action separately from explicit background writes', async () => {
     await open()
     await heroButton(wrapper, labels.scrape).trigger('click'); await flushPromises()

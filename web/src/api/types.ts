@@ -356,12 +356,38 @@ export interface Candidate {
   posterUrl: string;
 }
 
+export interface NfoRaw {
+  targetPath: string;
+  content: string;
+  exists: boolean;
+}
+
+export interface NfoResult {
+  planId: string;
+  targetPath: string;
+  seasonNumber?: number;
+  state: string;
+  nfoWritten: boolean;
+  retryable: boolean;
+}
+
+export interface NfoWriteOutcome {
+  metadataSaved: boolean;
+  nfoWritten: boolean;
+  auditFailed?: boolean;
+  results?: NfoResult[] | null;
+}
+
 export interface WritePlan {
   tvEdit?: TVEdit;
   id: string;
   mediaItemId: number;
   targetPath: string;
+  original: string;
   content: string;
+  metadataSaved: boolean;
+  nfoWritten: boolean;
+  retryable: boolean;
   state: string;
   conflict: boolean;
   willReplace: boolean;

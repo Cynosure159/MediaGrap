@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { flushPromises, mount, shallowMount } from "@vue/test-utils";
 import * as api from "@/api/library";
 import { RequestError } from "@/api/client";
-import { heroButton, inspectorStubs, labels } from "./test/inspectorControls";
+import { heroButton, inspectorStubs, labels, previewPlan } from "./test/inspectorControls";
 import MovieInspector from "./MovieInspector.vue";
 import TVShowInspector from "./TVShowInspector.vue";
 
@@ -13,8 +13,8 @@ vi.mock("@/api/library", () => ({
   mediaInspection: vi.fn().mockResolvedValue(null),
   tvNfoRaw: vi.fn(async () => ({ content: "", targetPath: "", exists: false })),
   saveMetadata: vi.fn(),
-  previewNfo: vi.fn().mockResolvedValue({ id: "plan" }),
-  applyNfo: vi.fn().mockResolvedValue(undefined),
+  previewNfo: vi.fn(),
+  applyNfo: vi.fn(),
   saveTVMetadata: vi.fn(),
   previewTVNfoPlans: vi.fn(),
   scrapeTVEpisode: vi.fn(),
@@ -144,11 +144,16 @@ describe.each(["movie", "TV"] as const)("%s scan refresh", (kind) => {
       await flushPromises();
       overview().props("draft").title = "Save draft";
       const save = deferred<never>();
+      vi.mocked(api.previewNfo).mockResolvedValue(previewPlan);
       vi.mocked(
-        kind === "movie" ? api.saveMetadata : api.saveTVMetadata,
+        kind === "movie" ? api.applyNfo : api.saveTVMetadata,
       ).mockReturnValueOnce(save.promise);
       await wrapper.get(".mobile-save-bar .btn-primary").trigger("click");
       await flushPromises();
+      if (kind === "movie") {
+        await wrapper.get("[role=dialog] .btn-primary").trigger("click");
+        await flushPromises();
+      }
       await wrapper.setProps({ scanRevision: 1 });
       await flushPromises();
       expect(fetchDetail).toHaveBeenCalledTimes(2);
@@ -644,10 +649,10 @@ describe("same-show selection lifecycle", () => {
   );
 });
 
-describe("movie save-and-write availability ordering", () => {
+describe("movie preview and confirmation availability ordering", () => {
   async function setup() {
     vi.mocked(api.mediaDetail).mockResolvedValue(record() as never);
-    vi.mocked(api.previewNfo).mockResolvedValue({ id: "plan" } as never);
+    vi.mocked(api.applyNfo).mockResolvedValue({ ...previewPlan, state: "applied", metadataSaved: true, nfoWritten: true });
     const wrapper = shallowMount(MovieInspector, {
       global: { stubs: inspectorStubs },
       props: { itemId: 1, scanRevision: 0, csrfToken: "", labels },
@@ -660,17 +665,17 @@ describe("movie save-and-write availability ordering", () => {
       .findComponent({ name: "MovieOverviewTab" })
       .props("draft");
     draft.title = "Save draft";
-    const save = deferred<never>();
+    const preview = deferred<api.WritePlan>();
     const check = deferred<never>();
-    vi.mocked(api.saveMetadata).mockReturnValueOnce(save.promise);
+    vi.mocked(api.previewNfo).mockReturnValueOnce(preview.promise);
     await wrapper.get(".mobile-save-bar .btn-primary").trigger("click");
     await flushPromises();
     vi.mocked(api.mediaDetail).mockReturnValueOnce(check.promise);
     await wrapper.setProps({ scanRevision: 1 });
-    save.resolve({} as never);
+    preview.resolve(previewPlan);
     await flushPromises();
     expect(wrapper.find(".mobile-save-bar .btn-outline:disabled").exists()).toBe(true);
-    expect(api.previewNfo).not.toHaveBeenCalled();
+    expect(api.saveMetadata).not.toHaveBeenCalled();
     return { wrapper, draft, check };
   }
 
@@ -684,6 +689,9 @@ describe("movie save-and-write availability ordering", () => {
       1,
       expect.objectContaining({ title: "Save draft" }),
     );
+    expect(api.applyNfo).not.toHaveBeenCalled();
+    await wrapper.get("[role=dialog] .btn-primary").trigger("click");
+    await flushPromises();
     expect(api.applyNfo).toHaveBeenCalledTimes(1);
     expect(wrapper.getComponent({ name: "MovieInspectorHero" }).props("isSaving")).toBe(false);
     expect(wrapper.emitted("metadataSaved")).toHaveLength(1);
@@ -691,16 +699,15 @@ describe("movie save-and-write availability ordering", () => {
   });
 
   it.each([404, 500])(
-    "reports saved-metadata-only result after unavailable check %s",
+    "blocks confirmation after unavailable check %s",
     async (status) => {
       const { wrapper, draft, check } = await setup();
       check.reject(new RequestError("unavailable", status));
       await flushPromises();
-      expect(api.previewNfo).not.toHaveBeenCalled();
+      expect(api.saveMetadata).not.toHaveBeenCalled();
       expect(api.applyNfo).not.toHaveBeenCalled();
-      expect(wrapper.text()).toContain(
-        "Metadata saved, but NFO was not written",
-      );
+      expect(wrapper.find("[role=dialog]").exists()).toBe(false);
+      expect(wrapper.text()).toContain(status === 404 ? labels.scanTargetMissing : labels.scanTargetUncertain);
       expect(draft.title).toBe("Save draft");
       expect(wrapper.find(".edit-title-input").exists()).toBe(true);
       expect(wrapper.find(".mobile-save-bar .btn-outline:disabled").exists()).toBe(false);
@@ -716,16 +723,19 @@ describe("movie save-and-write availability ordering", () => {
     await wrapper.setProps({ scanRevision: 2 });
     check.resolve(record() as never);
     await flushPromises();
-    expect(api.previewNfo).not.toHaveBeenCalled();
+    expect(api.saveMetadata).not.toHaveBeenCalled();
     expect(wrapper.find(".mobile-save-bar .btn-outline:disabled").exists()).toBe(true);
     latest.resolve(record() as never);
     await flushPromises();
     expect(api.previewNfo).toHaveBeenCalledTimes(1);
+    expect(api.applyNfo).not.toHaveBeenCalled();
+    await wrapper.get("[role=dialog] .btn-primary").trigger("click");
+    await flushPromises();
     expect(api.applyNfo).toHaveBeenCalledTimes(1);
     wrapper.unmount();
   });
 
-  it("reports the safe partial result when the availability deadline aborts", async () => {
+  it("blocks confirmation when the availability deadline aborts", async () => {
     vi.useFakeTimers();
     const { wrapper, check } = await setup();
     const signal = vi.mocked(api.mediaDetail).mock.calls.at(-1)?.[1];
@@ -736,8 +746,9 @@ describe("movie save-and-write availability ordering", () => {
     await flushPromises();
     expect(signal?.aborted).toBe(true);
     expect(wrapper.find(".mobile-save-bar .btn-outline:disabled").exists()).toBe(false);
-    expect(wrapper.text()).toContain("Metadata saved, but NFO was not written");
-    expect(api.previewNfo).not.toHaveBeenCalled();
+    expect(wrapper.text()).toContain(labels.scanTargetUncertain);
+    expect(wrapper.find("[role=dialog]").exists()).toBe(false);
+    expect(api.saveMetadata).not.toHaveBeenCalled();
     wrapper.unmount();
   });
 
@@ -747,7 +758,7 @@ describe("movie save-and-write availability ordering", () => {
     await flushPromises();
     check.resolve(record() as never);
     await flushPromises();
-    expect(api.previewNfo).not.toHaveBeenCalled();
+    expect(api.saveMetadata).not.toHaveBeenCalled();
     expect(api.applyNfo).not.toHaveBeenCalled();
     expect(api.mediaDetail).toHaveBeenCalledTimes(2);
     expect(wrapper.emitted("metadataSaved")).toBeUndefined();

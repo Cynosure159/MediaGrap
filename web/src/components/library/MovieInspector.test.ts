@@ -3,11 +3,12 @@ import { flushPromises, shallowMount } from "@vue/test-utils";
 import * as api from "@/api/library";
 import { RequestError } from "@/api/client";
 import type { MovieDraft } from "./inspector/MovieOverviewTab.vue";
-import { heroButton, inspectorStubs, labels as inspectorLabels } from "./test/inspectorControls";
+import { heroButton, inspectorStubs, previewPlan, labels as inspectorLabels } from "./test/inspectorControls";
 import MovieInspector from "./MovieInspector.vue";
 
 vi.mock("@/api/library", () => ({
   mediaDetail: vi.fn(),
+  movieNfoRaw: vi.fn(async () => ({ exists: true, targetPath: "Movie1.nfo", content: "<movie/>" })),
   saveMetadata: vi.fn(),
   previewNfo: vi.fn(),
   applyNfo: vi.fn(),
@@ -190,12 +191,11 @@ describe("MovieInspector persisted field locks", () => {
   async function setup() {
     const persisted = savedDetail();
     vi.mocked(api.mediaDetail).mockImplementation(async id => id === 1 ? structuredClone(persisted) : savedDetail(id));
-    vi.mocked(api.saveMetadata).mockImplementation(async (_csrf, _id, payload) => {
-      persisted.metadata = JSON.parse(JSON.stringify(payload));
-      return persisted.metadata;
+    vi.mocked(api.previewNfo).mockResolvedValue(previewPlan);
+    vi.mocked(api.applyNfo).mockImplementation(async () => {
+      persisted.metadata = structuredClone(vi.mocked(api.previewNfo).mock.calls.at(-1)![2]);
+      return { ...previewPlan, state: "applied", metadataSaved: true, nfoWritten: true };
     });
-    vi.mocked(api.previewNfo).mockResolvedValue({ id: "plan" } as api.WritePlan);
-    vi.mocked(api.applyNfo).mockResolvedValue(undefined as never);
     const wrapper = mount();
     await flushPromises();
     const overview = () => wrapper.findComponent({ name: "MovieOverviewTab" });
@@ -205,28 +205,121 @@ describe("MovieInspector persisted field locks", () => {
     return { wrapper, persisted, overview, draft, edit, toggle };
   }
 
+  it("keeps disk XML separate from the draft and cancels without saving or applying", async () => {
+    const { wrapper, draft, edit } = await setup();
+    const original = "<movie><plot>Original</plot></movie>";
+    const targetPath = "Shore.2019.4K.nfo";
+    const content = "<movie><plot>Rock &amp; roll</plot></movie>";
+    vi.mocked(api.movieNfoRaw).mockResolvedValueOnce({ targetPath, content: original, exists: true });
+    vi.mocked(api.previewNfo).mockResolvedValueOnce({ ...previewPlan, targetPath, original, content, willReplace: true });
+    await edit();
+    await wrapper.get(".plot-textarea").setValue("Rock & roll");
+    await wrapper.setProps({ activeTab: "nfo" });
+    await flushPromises();
+    expect(wrapper.get(".file-tag").text()).toBe(targetPath);
+    expect(wrapper.get(".xml-code").text()).toBe(original);
+    await wrapper.get(".workshop-actions .btn-primary").trigger("click");
+    await flushPromises();
+    expect(api.previewNfo).toHaveBeenCalledExactlyOnceWith("", 1, expect.objectContaining({ overview: "Rock & roll" }));
+    expect(wrapper.get("[role=dialog] code").text()).toBe(content);
+    await wrapper.get("[role=dialog] .close-btn").trigger("click");
+    await wrapper.setProps({ activeTab: "overview" });
+    expect(draft().overview).toBe("Rock & roll");
+    expect(api.saveMetadata).not.toHaveBeenCalled();
+    expect(api.applyNfo).not.toHaveBeenCalled();
+    expect(wrapper.emitted("metadataSaved")).toBeUndefined();
+    wrapper.unmount();
+  });
+
+  it("ignores a previous movie's late NFO and distinguishes unreadable, missing and empty files", async () => {
+    const { wrapper } = await setup();
+    const previous = deferred<api.NfoRaw>();
+    vi.mocked(api.movieNfoRaw)
+      .mockReturnValueOnce(previous.promise)
+      .mockRejectedValueOnce(new Error("unreadable"))
+      .mockResolvedValueOnce({ targetPath: "Third.nfo", content: "", exists: false })
+      .mockResolvedValueOnce({ targetPath: "Fourth.nfo", content: "", exists: true });
+    await wrapper.setProps({ activeTab: "nfo" });
+    await wrapper.setProps({ itemId: 2 });
+    previous.resolve({ targetPath: "Old.nfo", content: "old", exists: true });
+    await flushPromises();
+    expect(wrapper.get("[role=alert]").text()).toBe(labels.nfo_read_failed);
+    expect(wrapper.text()).not.toContain("Old.nfo");
+    await wrapper.setProps({ itemId: 3 });
+    await flushPromises();
+    expect(wrapper.get(".xml-code").text()).toBe(labels.nfoMissing);
+    await wrapper.setProps({ itemId: 4 });
+    await flushPromises();
+    expect(wrapper.get(".xml-code").text()).toBe(labels.nfoEmpty);
+    wrapper.unmount();
+  });
+
+  it("refreshes a committed library edit and retries only its failed file until the baseline expires", async () => {
+    const { wrapper, edit, persisted } = await setup();
+    const item = { planId: "plan", targetPath: "Movie1.nfo", state: "failed", retryable: true, nfoWritten: false };
+    vi.mocked(api.applyNfo)
+      .mockRejectedValueOnce(new RequestError("Write failed", 409, "nfo_write_failed", {
+        metadataSaved: true, nfoWritten: false, results: [item],
+      }))
+      .mockRejectedValueOnce(new RequestError("Expired", 409, "nfo_stale", {
+        metadataSaved: true, nfoWritten: false, results: [{ ...item, state: "conflicted", retryable: false }],
+      }));
+    await edit();
+    await wrapper.get(".edit-title-input").setValue("Saved draft");
+    await heroButton(wrapper, labels.previewTvNfo).trigger("click");
+    await flushPromises();
+    persisted.metadata.title = "Saved draft";
+    await wrapper.get("[role=dialog] .btn-primary").trigger("click");
+    await flushPromises();
+    expect(wrapper.get("h1").text()).toBe("Saved draft");
+    expect(wrapper.get(".write-status").text()).toContain(labels.nfoLibrarySaved);
+    expect(wrapper.get(".write-status").text()).toContain(labels.nfoNotWritten);
+    expect(wrapper.emitted("metadataSaved")).toHaveLength(1);
+    const retry = wrapper.get(".write-status .btn-outline");
+    vi.mocked(api.mediaDetail).mockRejectedValueOnce(new RequestError("offline", 500));
+    await wrapper.setProps({ scanRevision: 1 });
+    await flushPromises();
+    expect(retry.attributes("disabled")).toBeDefined();
+    await wrapper.get(".read-only-banner button").trigger("click");
+    await flushPromises();
+    await retry.trigger("click");
+    await flushPromises();
+    expect(api.applyNfo).toHaveBeenNthCalledWith(2, "", "plan");
+    expect(api.previewNfo).toHaveBeenCalledTimes(1);
+    expect(api.saveMetadata).not.toHaveBeenCalled();
+    expect(wrapper.get(".write-status").text()).toContain(labels.nfo_stale);
+    expect(wrapper.text()).not.toContain(labels.nfoRetryWrite);
+    wrapper.unmount();
+  });
+
   it("round-trips empty locked values and preserves fields without controls across save, unlock and reload", async () => {
     const { wrapper, draft, edit, toggle, persisted } = await setup();
     expect(draft()).toMatchObject({ originalTitle: "", year: null, genres: [], posterUrl: "", rating: 0, votes: 0 });
     expect(wrapper.get(".hero-actions").find("[aria-pressed]").exists()).toBe(false);
     await edit();
-    expect(heroButton(wrapper, labels.saveAndWriteNfo).exists()).toBe(true);
+    expect(heroButton(wrapper, labels.previewTvNfo).exists()).toBe(true);
     // Locks do not make their values read-only.
     draft().originalTitle = "Manual replacement";
     await toggle("title");
     expect(api.saveMetadata).not.toHaveBeenCalled();
     await wrapper.get(".mobile-save-bar .btn-primary").trigger("click");
     await flushPromises();
-    expect(api.saveMetadata).toHaveBeenCalledWith("", 1, expect.objectContaining({
+    expect(api.saveMetadata).not.toHaveBeenCalled();
+    expect(api.applyNfo).not.toHaveBeenCalled();
+    expect(api.previewNfo).toHaveBeenCalledWith("", 1, expect.objectContaining({
       originalTitle: "Manual replacement", year: null, genres: [], posterUrl: "", rating: 0, votes: 0,
       lockedFields: ["originalTitle", "year", "genres", "posterUrl", "rating", "cast", "title"],
     }));
+    await wrapper.get("[role=dialog] .btn-primary").trigger("click");
+    await flushPromises();
     expect(api.previewNfo).toHaveBeenCalledWith("", 1, persisted.metadata);
     expect(api.applyNfo).toHaveBeenCalledWith("", "plan");
     expect(draft().lockedFields).toEqual(persisted.metadata.lockedFields);
     await edit();
     await toggle("originalTitle");
     await wrapper.get(".mobile-save-bar .btn-primary").trigger("click");
+    await flushPromises();
+    await wrapper.get("[role=dialog] .btn-primary").trigger("click");
     await flushPromises();
     expect(persisted.metadata.lockedFields).not.toContain("originalTitle");
     expect(persisted.metadata.lockedFields).toContain("cast");
@@ -242,9 +335,7 @@ describe("MovieInspector persisted field locks", () => {
     const providerPoster = "https://example.invalid/provider-poster.jpg";
     persisted.metadata.posterUrl = providerPoster;
     vi.mocked(api.mediaDetail).mockImplementation(async () => structuredClone(persisted));
-    vi.mocked(api.saveMetadata).mockResolvedValue(persisted.metadata);
-    vi.mocked(api.previewNfo).mockResolvedValue({ id: "poster-plan" } as api.WritePlan);
-    vi.mocked(api.applyNfo).mockResolvedValue(undefined as never);
+    vi.mocked(api.previewNfo).mockResolvedValue({ ...previewPlan, id: "poster-plan" });
     const wrapper = shallowMount(MovieInspector, {
       props: { itemId: 1, csrfToken: "", labels },
       global: { stubs: { MovieInspectorHero: false, InspectorHero: false } },
@@ -267,13 +358,13 @@ describe("MovieInspector persisted field locks", () => {
 
       await heroButton(wrapper, labels.edit).trigger("click");
       await flushPromises();
-      await heroButton(wrapper, labels.saveAndWriteNfo).trigger("click");
+      await heroButton(wrapper, labels.previewTvNfo).trigger("click");
       await flushPromises();
       const savedArtwork = expect.objectContaining({
         posterUrl: providerPoster,
         lockedFields: persisted.metadata.lockedFields,
       });
-      expect(api.saveMetadata).toHaveBeenCalledExactlyOnceWith("", 1, savedArtwork);
+      expect(api.saveMetadata).not.toHaveBeenCalled();
       expect(api.previewNfo).toHaveBeenCalledExactlyOnceWith("", 1, savedArtwork);
       expect(posterSources()).toBe("/poster/1-updated");
       expect(draft().posterUrl).toBe(providerPoster);
@@ -287,15 +378,17 @@ describe("MovieInspector persisted field locks", () => {
     const { wrapper, draft, edit, toggle, persisted } = await setup();
     await edit();
     await toggle("title");
-    vi.mocked(api.saveMetadata).mockRejectedValueOnce(new Error("Save failed"));
+    vi.mocked(api.applyNfo).mockRejectedValueOnce(new Error("Save failed"));
     await wrapper.get(".mobile-save-bar .btn-primary").trigger("click");
+    await flushPromises();
+    await wrapper.get("[role=dialog] .btn-primary").trigger("click");
     await flushPromises();
     expect(draft().lockedFields).toContain("title");
     expect(persisted.metadata.lockedFields).not.toContain("title");
     expect(wrapper.find(".edit-title-input").exists()).toBe(true);
     expect(wrapper.getComponent({ name: "MovieInspectorHero" }).props("isSaving")).toBe(false);
     expect(wrapper.text()).toContain("Save failed");
-    expect(api.previewNfo).not.toHaveBeenCalled();
+    expect(api.saveMetadata).not.toHaveBeenCalled();
     wrapper.unmount();
   });
 
@@ -335,7 +428,7 @@ describe("MovieInspector persisted field locks", () => {
     draft().lockedFields = [...draft().lockedFields.filter(field => field !== "year"), "title"];
     draft().title = "Unsaved title";
     draft().year = 1999;
-    vi.mocked(api.selectCandidate).mockResolvedValue(persisted.metadata);
+    vi.mocked(api.selectCandidate).mockResolvedValue({ ...persisted.metadata, metadataSaved: true, nfoWritten: true });
     await heroButton(wrapper, labels.scrape).trigger("click");
     await flushPromises();
     const modal = wrapper.findComponent({ name: "ScraperModal" });
@@ -364,7 +457,7 @@ describe("MovieInspector persisted field locks", () => {
     expect(draft().lockedFields).toEqual([]);
     await wrapper.get(".mobile-save-bar .btn-primary").trigger("click");
     await flushPromises();
-    expect(api.saveMetadata).toHaveBeenCalledWith("", 1, expect.objectContaining({ lockedFields: [] }));
+    expect(api.previewNfo).toHaveBeenCalledWith("", 1, expect.objectContaining({ lockedFields: [] }));
     wrapper.unmount();
   });
 
@@ -395,7 +488,7 @@ describe("MovieInspector persisted field locks", () => {
     wrapper.unmount();
   });
 
-  it.each(["save", "candidate", "preview", "apply"] as const)("settles an obsolete %s without changing new locks, publishing a stale plan or leaving busy state", async operation => {
+  it.each(["candidate", "preview", "apply"] as const)("settles an obsolete %s without changing new locks, publishing a stale plan or leaving busy state", async operation => {
     for (const fails of [false, true]) {
       const { wrapper, draft, edit, toggle } = await setup();
       if (operation === "candidate") draft().lockedFields.push("title");
@@ -404,9 +497,8 @@ describe("MovieInspector persisted field locks", () => {
         await toggle("title");
       }
       const pending = deferred<never>();
-      const mutation = vi.mocked(operation === "save" ? api.saveMetadata : operation === "candidate" ? api.selectCandidate : operation === "preview" ? api.previewNfo : api.applyNfo);
+      const mutation = vi.mocked(operation === "candidate" ? api.selectCandidate : operation === "preview" ? api.previewNfo : api.applyNfo);
       mutation.mockReturnValueOnce(pending.promise);
-      if (operation === "save") await wrapper.get(".mobile-save-bar .btn-primary").trigger("click");
       if (operation === "candidate") {
         await heroButton(wrapper, labels.scrape).trigger("click");
         await flushPromises();
@@ -425,7 +517,7 @@ describe("MovieInspector persisted field locks", () => {
       expect(heroButton(wrapper, labels.edit).element.disabled).toBe(true);
       wrapper.getComponent({ name: "MovieInspectorHero" }).vm.$emit("saveEdit");
       await flushPromises();
-      expect(api.saveMetadata).toHaveBeenCalledTimes(operation === "save" ? 1 : 0);
+      expect(api.saveMetadata).not.toHaveBeenCalled();
       if (fails) pending.reject(new Error("obsolete failure"));
       else pending.resolve({ ...savedDetail().metadata, id: "obsolete-plan", lockedFields: ["title"] } as never);
       await flushPromises();
@@ -441,7 +533,7 @@ describe("MovieInspector persisted field locks", () => {
     }
   });
 
-  it.each([404, 500])("retains saved locks and skips publication when a target becomes unavailable during preview (%s)", async status => {
+  it.each([404, 500])("retains draft locks and skips publication when a target becomes unavailable during preview (%s)", async status => {
     const { wrapper, draft, edit, toggle, persisted } = await setup();
     await edit();
     await toggle("title");
@@ -452,14 +544,15 @@ describe("MovieInspector persisted field locks", () => {
     vi.mocked(api.mediaDetail).mockRejectedValueOnce(new RequestError("unavailable", status));
     await wrapper.setProps({ scanRevision: 1 });
     await flushPromises();
-    preview.resolve({ id: "plan" } as api.WritePlan);
+    preview.resolve(previewPlan);
     await flushPromises();
     expect(api.applyNfo).not.toHaveBeenCalled();
-    expect(persisted.metadata.lockedFields).toContain("title");
+    expect(persisted.metadata.lockedFields).not.toContain("title");
     expect(draft().lockedFields).toContain("title");
     expect(wrapper.getComponent({ name: "MovieInspectorHero" }).props("isSaving")).toBe(false);
     expect(wrapper.find(".edit-title-input").exists()).toBe(true);
-    expect(wrapper.text()).toContain("Metadata saved, but NFO was not written");
+    expect(wrapper.text()).toContain(status === 404 ? labels.scanTargetMissing : labels.scanTargetUncertain);
+    expect(wrapper.find("[role=dialog]").exists()).toBe(false);
     wrapper.unmount();
   });
 

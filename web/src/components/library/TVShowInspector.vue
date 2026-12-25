@@ -3,6 +3,9 @@ import { computed, onBeforeUnmount, shallowRef, watch } from 'vue'
 import * as api from '@/api/library'
 import { RequestError } from '@/api/client'
 import { tvScopeKey, useTVEditDraft } from '@/composables/useTVEditDraft'
+import { useNfoRaw } from '@/composables/useNfoRaw'
+import { nfoMessage, nfoResult, useNfoWrite } from '@/composables/useNfoWrite'
+import NfoWriteStatus from './NfoWriteStatus.vue'
 import NfoPreview from './NfoPreview.vue'
 import MobileEditActions from './inspector/MobileEditActions.vue'
 import InspectorToolbar from './inspector/InspectorToolbar.vue'
@@ -60,7 +63,7 @@ let mutationSequence = 0
 let disposed = false
 onBeforeUnmount(() => { disposed = true; selectionGeneration++ })
 let detailRequestSequence = 0
-let nfoRequestSequence = 0
+const { outcome, retryFile } = useNfoWrite(() => props.csrfToken)
 
 const showId = computed(() => props.selection?.showId ?? null)
 const inspectionEpisodeId = computed(() =>
@@ -273,7 +276,13 @@ const currentContextBannerUrl = computed(() => {
   return resolvedBannerUrl.value
 })
 
-const nfoRaw = shallowRef({ exists: false, targetPath: '', content: '' })
+const { raw, unreadable, reload: loadNfoRaw } = useNfoRaw(
+  () => props.selection && tvScopeKey(props.selection),
+  () => api.tvNfoRaw(props.selection!.showId, props.selection!),
+)
+watch(activeTab, tab => {
+  if (tab === 'nfo') void loadNfoRaw()
+})
 
 const castList = computed<DisplayCastMember[]>(() =>
   (detail.value?.metadata.cast ?? []).map((person, index) => ({
@@ -312,20 +321,6 @@ function formatEpisodeCode(ep: api.TVEpisode): string {
   const s = String(ep.seasonNumber).padStart(2, '0')
   const e = String(ep.episodeStart).padStart(2, '0')
   return `S${s}E${e}`
-}
-
-async function loadNfoRaw(selection = props.selection) {
-  const requestSequence = ++nfoRequestSequence
-  nfoRaw.value = { exists: false, targetPath: '', content: '' }
-  if (!selection) return
-  try {
-    const result = await api.tvNfoRaw(selection.showId, selection)
-    if (requestSequence === nfoRequestSequence) nfoRaw.value = result
-  } catch {
-    if (requestSequence === nfoRequestSequence) {
-      nfoRaw.value = { exists: false, targetPath: '', content: '' }
-    }
-  }
 }
 
 function hasTarget(result: api.TVShowDetail, selection: api.TVSelection) {
@@ -438,7 +433,7 @@ watch([
   error.value = null
   selectionGeneration++
   if (selection?.kind === 'episode') selectedEpisodeId.value = selection.episodeId
-  void loadNfoRaw()
+  outcome.value = null
   if (previous.length && previous[0] === selection?.showId) {
     // The inspector stays mounted across same-show navigation. Invalidate both
     // successful and failed old checks and queue one check for the new target.
@@ -476,60 +471,52 @@ function cancelEditing() {
   isEditing.value = false
 }
 
-async function handleCandidateSelect(candidate: api.Candidate) {
-  if (!canWrite.value || isSaving.value || writePlan.value) return
-  if (!showId.value) return
-  const generation = selectionGeneration
-  const current = () => !disposed && generation === selectionGeneration
-  const operation = ++mutationSequence
-  isSaving.value = true
-  try {
-    await api.selectTVShowCandidate(props.csrfToken, showId.value, candidate.id)
-    if (!disposed) emit('metadataSaved')
-    if (!current()) return
-    await loadDetail(showId.value)
-    if (!current()) return
-    await loadNfoRaw()
-    if (!current()) return
-    isEditing.value = false
-    showScraperModal.value = false
-  } catch (caught) {
-    if (!current()) return
-    error.value = caught instanceof Error ? caught.message : props.labels.errorApplyCandidate
-    showScraperModal.value = false
-  } finally {
-    if (!disposed && operation === mutationSequence) isSaving.value = false
-  }
-}
-
-async function handleScrape() {
-  if (!canWrite.value || isSaving.value || writePlan.value) return
-  if (!props.selection || !showId.value) return
-  if (props.selection.kind === 'show') {
+async function handleScrape(candidate?: api.Candidate) {
+  const selection = props.selection
+  if (!selection || !canWrite.value || isSaving.value || writePlan.value) return
+  if (candidate && selection.kind !== 'show') return
+  if (selection.kind === 'show' && !candidate) {
     showScraperModal.value = true
     return
   }
   const generation = selectionGeneration
-  const current = () => !disposed && generation === selectionGeneration
   const operation = ++mutationSequence
   isSaving.value = true
   error.value = null
+  savedMessage.value = ''
+  outcome.value = null
   try {
-    if (props.selection.kind === 'season') {
-      await api.scrapeTVSeason(props.csrfToken, showId.value, props.selection.seasonNumber)
-    } else {
-      await api.scrapeTVEpisode(props.csrfToken, showId.value, props.selection.seasonNumber, props.selection.episodeId)
-    }
-    if (!disposed) emit('metadataSaved')
-    if (!current()) return
-    await loadDetail(showId.value)
-    if (!current()) return
-    await loadNfoRaw()
+    const { showId } = selection
+    const result = await nfoResult(selection.kind === 'show'
+      ? api.selectTVShowCandidate(props.csrfToken, showId, candidate!.id)
+      : selection.kind === 'season'
+        ? api.scrapeTVSeason(props.csrfToken, showId, selection.seasonNumber)
+        : api.scrapeTVEpisode(props.csrfToken, showId, selection.seasonNumber, selection.episodeId))
+    if (disposed) return
+    emit('metadataSaved')
+    if (generation !== selectionGeneration) return
+    outcome.value = result
+    isEditing.value = false
+    void loadNfoRaw()
+    await loadDetail(showId)
   } catch (caught) {
-    if (!current()) return
-    error.value = caught instanceof Error ? caught.message : props.labels.errorApplyCandidate
+    if (generation === selectionGeneration) error.value = nfoMessage(caught, props.labels)
   } finally {
+    if (generation === selectionGeneration) showScraperModal.value = false
     if (!disposed && operation === mutationSequence) isSaving.value = false
+  }
+}
+
+async function retryWrite(item: api.NfoResult) {
+  if (!canWrite.value || isSaving.value || writePlan.value) return
+  isSaving.value = true
+  try {
+    if (await retryFile(item) && !disposed) {
+      void loadNfoRaw()
+      emit('metadataSaved')
+    }
+  } finally {
+    isSaving.value = false
   }
 }
 
@@ -573,22 +560,25 @@ async function submitEdit(action: 'save' | 'preview' | 'apply') {
       writePlan.value = preview
       return
     }
-    if (plan) await api.applyNfo(props.csrfToken, plan.id)
-    else await api.saveTVMetadata(props.csrfToken, edit)
+    outcome.value = null
+    const result = plan ? await nfoResult(api.applyNfo(props.csrfToken, plan.id)) : null
+    if (!plan) await api.saveTVMetadata(props.csrfToken, edit)
     if (disposed) return
     markSaved(selection)
     emit('metadataSaved')
     if (!current()) return
     writePlan.value = null
+    outcome.value = result
     if (plan) void loadNfoRaw()
     await loadDetail(selection.showId)
     if (!current()) return
     if (!error.value) isEditing.value = false
-    savedMessage.value = plan ? props.labels.tvNfoSaved : props.labels.tvLibrarySaved
+    if (!plan) savedMessage.value = props.labels.tvLibrarySaved
   } catch (caught) {
     if (!current()) return
     writePlan.value = null
-    error.value = caught instanceof Error ? caught.message : props.labels.errorSaveMetadata
+    if (plan) void loadNfoRaw()
+    error.value = nfoMessage(caught, props.labels)
   } finally {
     if (!disposed && operation === mutationSequence) isSaving.value = false
   }
@@ -622,7 +612,7 @@ const seasonPanelEvents = {
 const primaryHeroAction = computed(() => activeTab.value === 'overview' || activeTab.value === 'cast')
 const heroAssets = computed(() => {
   const items = [
-    { label: 'NFO', ok: nfoRaw.value.exists },
+    { label: 'NFO', ok: !!raw.value?.exists },
     { label: props.labels.poster, ok: Boolean(currentContextPosterUrl.value) },
     { label: props.labels.backdrop, ok: Boolean(currentContextBackdropUrl.value || resolvedBackdropUrl.value || currentContextBannerUrl.value) },
   ]
@@ -648,6 +638,8 @@ const canWrite = computed(() => Boolean(detail.value?.writable && !mutationsBloc
       <button v-if="availability !== 'checking'" class="btn btn-outline" type="button" @click="retryScanRefresh">{{ labels.retry || 'Retry' }}</button>
     </div>
 
+    <NfoWriteStatus v-if="outcome" :outcome="outcome" :labels="labels"
+      :disabled="!canWrite || isSaving || !!writePlan" @retry="retryWrite" @dismiss="outcome = null" />
     <div v-if="savedMessage" role="status" class="saved-message">{{ savedMessage }}</div>
     <div v-if="nfoWarning" role="alert" class="read-only-banner">{{ labels.tvNfoUnreadable }}</div>
     <div v-if="sharedSeasonNfo" role="alert" class="read-only-banner">{{ labels.tvSharedSeasonNfo }}</div>
@@ -707,7 +699,7 @@ const canWrite = computed(() => Boolean(detail.value?.writable && !mutationsBloc
               <button v-if="isEditing" class="tv-edit-action btn btn-primary" :disabled="isSaving || !canSave" @click="submitEdit('save')">{{ labels.saveToLibrary }}</button>
               <button v-if="isEditing" class="tv-edit-action btn btn-outline" :disabled="isSaving || !canSave || !canWrite" @click="submitEdit('preview')">{{ labels.previewTvNfo }}</button>
               <button v-if="isEditing" class="tv-edit-action btn btn-outline" :disabled="isSaving" @click="cancelEditing">{{ labels.cancel }}</button>
-              <button :class="['btn', isEditing || seasonPanelOpen || !primaryHeroAction ? 'btn-outline' : 'btn-primary']" :disabled="isSaving || !canWrite" @click="handleScrape">{{ labels.scrape }}</button>
+              <button :class="['btn', isEditing || seasonPanelOpen || !primaryHeroAction ? 'btn-outline' : 'btn-primary']" :disabled="isSaving || !canWrite" @click="handleScrape()">{{ labels.scrape }}</button>
               <button v-if="!isEditing" class="btn btn-outline" :disabled="isSaving || mutationsBlocked" @click="startEditing">{{ labels.edit }}</button>
               <button v-if="!isEditing" class="btn btn-outline" :aria-pressed="isLocked" :title="labels.temporaryMetadataMarkerHelp" @click="isLocked = !isLocked">{{ labels.temporaryMetadataMarker }}</button>
               <button v-if="selection?.kind === 'season'" class="btn btn-outline" aria-controls="season-jobs" :aria-expanded="seasonPanelOpen" @click="seasonPanelOpen = !seasonPanelOpen">{{ labels.tvJobTitle }}</button>
@@ -773,12 +765,11 @@ const canWrite = computed(() => Boolean(detail.value?.writable && !mutationsBloc
           <MovieNfoTab
             :inert="mutationsBlocked"
             v-else-if="activeTab === 'nfo'"
-            :content="nfoRaw.content"
+            :raw="raw"
+            :unreadable="unreadable"
             :labels="labels"
-            :filename="nfoRaw.targetPath.split('/').pop() || labels.nfo"
-            :header-label="nfoRaw.exists ? labels.nfoRaw : labels.nfoMissing"
-            :action-label="labels.previewTvNfo"
-            :read-only="!canWrite || !canSave || isSaving || isEditing"
+            :read-only="!detail.writable || isEditing"
+            :disabled="!canWrite || !canSave || isSaving"
             @save-to-nfo="submitEdit('preview')"
           />
 
@@ -816,9 +807,9 @@ const canWrite = computed(() => Boolean(detail.value?.writable && !mutationsBloc
       :item-year="detail.metadata.year ?? detail.show.yearHint"
       :labels="labels"
       media-type="tv"
-      :disabled="mutationsBlocked"
+      :disabled="!canWrite || isSaving"
       @close="showScraperModal = false"
-      @select="handleCandidateSelect"
+      @select="handleScrape"
     />
   </main>
 </template>
