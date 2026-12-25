@@ -50,7 +50,8 @@ Select the exact row in the TV tree, then open **Overview → Edit**. Enter a ti
 - **Save to library only** updates SQLite and works on a read-only media mount. Reload the selection to see the saved values. Media files and sidecars stay untouched.
 - **Preview write** shows the selected scope, one destination and the proposed XML. Closing the preview leaves the library and media unchanged and keeps the draft. **Save and write NFO** saves that scope and writes the reviewed content. If writing fails after the save, check the file before trying again.
 - The targets are `tvshow.nfo`, `season.nfo`, or the episode video's same-basename `.nfo`. Manual edits to an existing NFO preserve the other XML, including IDs, credits and additional `episodedetails` entries. A multi-episode file edits the first indexed episode number. A new or empty NFO uses the Kodi writer.
-- Check the affected sidecar if the inspector reports an unreadable or mismatched NFO. Other scopes remain available. Resolve duplicate files with the same show, season and starting episode number before editing either version. Two seasons sharing one `season.nfo` cannot write it independently.
+- Check the affected sidecar if the inspector reports an unreadable or mismatched NFO. Other scopes remain available. Resolve duplicate files with the same show, season and starting episode number before editing either version.
+- When two seasons share a folder, an existing `season.nfo` supplies details only for the season it names. Use **Save to library only** for each season. To write both season files, place each season in its own folder and rescan. Show and episode edits with distinct targets remain available.
 
 The browser sends a session and `X-CSRF-Token` with each POST. Both `/api/v1/tv/shows/{id}/metadata` (library only) and `/api/v1/tv/shows/{id}/nfo-plans` (preview) take `title`, `overview` and a scope. Use `kind: "show"` for a series, `kind: "season"` with `seasonNumber` for a season, or `kind: "episode"` with `seasonNumber` and `episodeId` for an episode. Season zero is valid. `episodeId` is the indexed media ID from the show detail. To confirm, POST to `/api/v1/write-plans/{planId}/apply` with the ID from the preview's single `items` entry.
 
@@ -69,6 +70,8 @@ Movie metadata responses include `lockedFields` (always an array). On `POST /api
 - Supported field names: `title`, `originalTitle`, `year`, `overview`, `runtimeMinutes`, `genres`, `posterUrl`, `backdropUrl`, `rating`, `votes`, `contentRating`, `directors`, `writers`, `studios`, `cast`. Unknown names return HTTP 400.
 
 ### Scoped TV scraping & background season jobs
+
+If multiple seasons share a `season.nfo` target, selecting a show candidate, scraping an affected season or queueing its background write returns a conflict before replacing metadata. You can still scrape a season with its own folder. If a scan reveals a shared path after a job was queued, the season target fails with `shared_season_nfo` and the file stays untouched. Independent episode targets keep their own results.
 
 Once a TV show is matched to TMDb:
 - **Synchronous season/episode scrape**: Updates only the selected season or episode in SQLite (preserving other seasons/episodes) and writes its NFOs.

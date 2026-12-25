@@ -90,6 +90,8 @@ const nfoWarning = computed(() => {
     (selection.kind === 'show' || (selection.seasonNumber === item.seasonNumber &&
       (selection.kind === 'season' || selection.episodeId === item.mediaItemId))))
 })
+const sharedSeasonNfo = computed(() => props.selection?.kind === 'season' &&
+  detail.value?.sharedSeasonNumbers?.includes(props.selection.seasonNumber))
 const selectedUnitTitle = computed(() =>
   selectedUnitEpisode.value ? `${formatEpisodeCode(selectedUnitEpisode.value)} · ${draft.value.title}` : draft.value.title,
 )
@@ -390,7 +392,7 @@ const { retry: retryScanRefresh } = useInspectorScanRefresh(
       }
       if (!canApply()) {
         if (detail.value) {
-          detail.value = { ...detail.value, writable: result.writable, nfoWarnings: result.nfoWarnings }
+          detail.value = { ...detail.value, writable: result.writable, nfoWarnings: result.nfoWarnings, sharedSeasonNumbers: result.sharedSeasonNumbers }
         }
         return
       }
@@ -418,7 +420,7 @@ const seasonJob = useTVSeasonJob(
   () => props.selection?.kind === 'season' ? props.selection : null,
   () => props.csrfToken,
   () => availability.value !== 'ready' || isSaving.value || isLoading.value ||
-    !detail.value?.writable || detail.value?.metadata.provider !== 'tmdb' || !detail.value?.metadata.providerId,
+    sharedSeasonNfo.value || !detail.value?.writable || detail.value?.metadata.provider !== 'tmdb' || !detail.value?.metadata.providerId,
   () => { retryScanRefresh(); emit('metadataSaved') },
 )
 
@@ -451,13 +453,14 @@ watch(showId, id => {
   initializingScope = false
   availability.value = id ? 'checking' : 'ready'
   isEditing.value = false
+  isLocked.value = false
+  detail.value = null
   if (id) {
     if (props.activeTab === undefined) localActiveTab.value = 'overview'
     loadDetail(id, true)
   } else {
     detailRequestSequence += 1
     isLoading.value = false
-    detail.value = null
   }
 }, { immediate: true })
 
@@ -630,7 +633,7 @@ const heroAssets = computed(() => {
 })
 const headerVisible = computed(() => Boolean(detail.value && !isLoading.value && detail.value.show.id === showId.value))
 const canSave = computed(() => !mutationsBlocked.value && !nfoWarning.value && !!draft.value.title.trim())
-const canWrite = computed(() => Boolean(detail.value?.writable && !mutationsBlocked.value))
+const canWrite = computed(() => Boolean(detail.value?.writable && !mutationsBlocked.value && !sharedSeasonNfo.value))
 </script>
 
 <template>
@@ -647,6 +650,7 @@ const canWrite = computed(() => Boolean(detail.value?.writable && !mutationsBloc
 
     <div v-if="savedMessage" role="status" class="saved-message">{{ savedMessage }}</div>
     <div v-if="nfoWarning" role="alert" class="read-only-banner">{{ labels.tvNfoUnreadable }}</div>
+    <div v-if="sharedSeasonNfo" role="alert" class="read-only-banner">{{ labels.tvSharedSeasonNfo }}</div>
     <div v-if="error" role="alert" class="inspector-error">
       {{ error }}
     </div>

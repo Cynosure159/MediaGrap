@@ -102,12 +102,11 @@ func (s *server) tvEditTarget(ctx context.Context, edit metadata.TVEdit, forWrit
 			}
 		}
 	}
-	if forWrite {
-		for _, input := range inputs {
-			if input != target && input.TargetPath == target.TargetPath {
-				return target, errors.New("other TV entries share this NFO target")
-			}
+	if forWrite && target.Shared {
+		if target.Kind == "season" {
+			return target, metadata.ErrSharedSeasonNFO
 		}
+		return target, errors.New("other TV entries share this NFO target")
 	}
 	source, err := s.library.OpenTVJobRoot(root)
 	if err != nil {

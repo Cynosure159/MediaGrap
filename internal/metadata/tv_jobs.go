@@ -236,6 +236,7 @@ func tvJobEvent(ctx context.Context, tx *sql.Tx, id int64, message string) error
 
 type tvQuerier interface {
 	QueryRowContext(context.Context, string, ...any) *sql.Row
+	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
 }
 
 func (s *TVJobService) checkDatabase(ctx context.Context, q tvQuerier, b tvJobSnapshot, t *tvTargetSnapshot) error {
@@ -273,7 +274,34 @@ func (s *TVJobService) checkDatabase(ctx context.Context, q tvQuerier, b tvJobSn
 	if n != 1 {
 		return ErrTVJobConflict
 	}
+	if t.Kind == "season" {
+		return checkSeasonNFOOwner(ctx, q, b, t.TargetPath)
+	}
 	return nil
+}
+
+// Each season owns the directory of its first indexed episode. Only the season
+// target needs this check, both at enqueue and before publishing a frozen job.
+func checkSeasonNFOOwner(ctx context.Context, q tvQuerier, b tvJobSnapshot, target string) error {
+	rows, err := q.QueryContext(ctx, `SELECT (
+		SELECT m.relative_path FROM tv_episodes e JOIN media_items m ON m.id=e.media_item_id
+		WHERE e.show_id=s.show_id AND e.season_number=s.season_number AND m.source_id=? AND m.missing=0
+		ORDER BY e.episode_start,m.relative_path LIMIT 1
+	) FROM tv_seasons s WHERE s.show_id=? AND s.season_number<>?`, b.SourceID, b.ShowID, b.Season)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var path sql.NullString
+		if err := rows.Scan(&path); err != nil {
+			return err
+		}
+		if path.Valid && filepath.Dir(path.String) == filepath.Dir(target) {
+			return fmt.Errorf("%w: %w", ErrTVJobConflict, ErrSharedSeasonNFO)
+		}
+	}
+	return rows.Err()
 }
 
 func (s *TVJobService) load(ctx context.Context, id int64) (tvJobSnapshot, []tvStoredTarget, bool, error) {

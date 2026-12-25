@@ -21,6 +21,11 @@ function fixture(root) {
     }
   }
   writeFileSync(join(root, 'Fog', 'tvshow.nfo'), '<tvshow><title>雾中</title><originaltitle>Fog</originaltitle><plot>Old plot</plot><year>2024</year></tvshow>')
+  const flat = join(root, 'Flat')
+  mkdirSync(flat)
+  writeFileSync(join(flat, 'tvshow.nfo'), '<tvshow><title>Flat</title></tvshow>')
+  writeFileSync(join(flat, 'season.nfo'), '<season><season>1</season><title>Only first</title></season>')
+  for (const season of [1, 2]) writeFileSync(join(flat, `Flat.S0${season}E01.mkv`), 'synthetic video')
 }
 
 function contents(root) {
@@ -88,8 +93,11 @@ test('TV edits from the embedded inspector through SQLite and NFO', { timeout: 6
   const source = await api('sources', { method: 'POST', headers, data: { name: 'Shows', rootPath: media } })
   const job = await api(`sources/${source.id}/scans`, { method: 'POST', headers })
   await waitUntil(async () => (await api('jobs/' + job.id)).state === 'succeeded')
-  const [show] = (await api('tv/shows')).items
+  const { items } = await api('tv/shows')
+  const show = items.find(item => item.relativePath === 'Fog')
+  const flat = items.find(item => item.relativePath === 'Flat')
   assert.equal(show.seasonCount, 2)
+  assert.equal(flat.seasonCount, 2)
   const detail = () => api('tv/shows/' + show.id)
   const { episodes, metadata } = await detail()
   const episode = episodes.find(item => item.seasonNumber === 1 && item.episodeStart === 3)
@@ -114,15 +122,42 @@ test('TV edits from the embedded inspector through SQLite and NFO', { timeout: 6
     assert.equal(await page.locator('.plot-paragraph').textContent(), summary)
   }
 
+  // Hold the successful response until the workspace is showing another series.
+  const saveDone = Promise.withResolvers()
+  const deliver = Promise.withResolvers()
+  await page.route('**/api/v1/tv/shows/*/metadata', async route => {
+    const response = await route.fetch()
+    saveDone.resolve(response.status())
+    await deliver.promise
+    await route.fulfill({ response })
+  }, { times: 1 })
   await page.goto(showURL)
   await edit('雾中小镇', 'New & saved')
   await button('Save to library only').click()
+  assert.equal(await saveDone.promise, 200)
+  await page.locator('.media-row .title-primary', { hasText: 'Flat' }).click()
+  await page.locator('h1.main-title', { hasText: 'Flat' }).waitFor()
+  deliver.resolve()
+  await page.locator('.media-row .title-primary', { hasText: '雾中小镇' }).waitFor()
+  assert.equal(await page.locator('h1.main-title').textContent(), 'Flat')
+  assert.equal(new URL(page.url()).searchParams.get('show'), String(flat.id))
+  await page.locator('.media-row .title-primary', { hasText: '雾中小镇' }).click()
   await saved('雾中小镇', 'New & saved')
   assert.deepEqual(contents(media), files)
   const afterShow = (await detail()).metadata
   assert.deepEqual(afterShow.episodes, metadata.episodes)
   assert.deepEqual(afterShow.seasons, metadata.seasons)
   assert.equal(afterShow.originalTitle, 'Fog')
+
+  await page.goto(`/shows?show=${flat.id}&season=2`)
+  await edit('Second season', 'Saved in SQLite')
+  await page.getByRole('alert').filter({ hasText: 'share season.nfo' }).waitFor()
+  assert.ok(await button('Preview write').isDisabled())
+  await button('Save to library only').click()
+  await saved('Second season', 'Saved in SQLite')
+  const flatDetail = await api('tv/shows/' + flat.id)
+  assert.deepEqual(flatDetail.metadata.seasons.map(season => season.title), ['Only first', 'Second season'])
+  assert.deepEqual(contents(media), files)
 
   // Delay a real preview until another episode has been selected.
   await page.goto(episodeURL)
@@ -140,7 +175,7 @@ test('TV edits from the embedded inspector through SQLite and NFO', { timeout: 6
   await requested.promise
   const selectEpisode = async code => {
     const row = page.locator('.episode-row', { hasText: code })
-    const toggle = page.locator('.tree-chevron-btn').first()
+    const toggle = page.locator('.tv-tree-node', { hasText: '雾中小镇' }).locator('.tree-chevron-btn')
     if (await toggle.getAttribute('aria-expanded') === 'false') await toggle.click()
     await row.click()
   }

@@ -88,8 +88,8 @@ func (s *Service) SelectTV(ctx context.Context, showID int64, providerID string,
 // one atomic Kodi NFO write for every supplied show, season, and episode target.
 // Image files are deliberately outside this operation.
 func (s *Service) SelectTVAndWrite(ctx context.Context, showID int64, providerID string, seasons []int, inputs []TVNFOInput, writable bool, allowed func(string) bool) (TVRecord, error) {
-	if !writable {
-		return TVRecord{}, errors.New("the media source is read-only")
+	if err := checkTVScrapeTargets(inputs, writable, allowed); err != nil {
+		return TVRecord{}, err
 	}
 	record, err := s.SelectTV(ctx, showID, providerID, seasons)
 	if err != nil {
@@ -111,8 +111,8 @@ func (s *Service) SelectTVAndWrite(ctx context.Context, showID int64, providerID
 // ScrapeTVSeasonAndWrite refreshes only one indexed season. It retains show and
 // other-season metadata, then writes only that season's NFO and episode NFOs.
 func (s *Service) ScrapeTVSeasonAndWrite(ctx context.Context, showID int64, seasonNumber int, inputs []TVNFOInput, writable bool, allowed func(string) bool) (TVRecord, error) {
-	if !writable {
-		return TVRecord{}, errors.New("the media source is read-only")
+	if err := checkTVScrapeTargets(inputs, writable, allowed); err != nil {
+		return TVRecord{}, err
 	}
 	s.logger.Info("TMDb TV season scrape started", "show_id", showID, "season_number", seasonNumber)
 	saved, err := s.ScrapeTVMetadata(ctx, showID, seasonNumber, nil)
@@ -135,8 +135,8 @@ func (s *Service) ScrapeTVSeasonAndWrite(ctx context.Context, showID int64, seas
 // ScrapeTVEpisodeAndWrite refreshes a single indexed episode without changing
 // the rest of the show. The owning show must already be matched to TMDb.
 func (s *Service) ScrapeTVEpisodeAndWrite(ctx context.Context, showID int64, seasonNumber int, episodeNumber int, input TVNFOInput, writable bool, allowed func(string) bool) (TVRecord, error) {
-	if !writable {
-		return TVRecord{}, errors.New("the media source is read-only")
+	if err := checkTVScrapeTargets([]TVNFOInput{input}, writable, allowed); err != nil {
+		return TVRecord{}, err
 	}
 	saved, err := s.ScrapeTVMetadata(ctx, showID, seasonNumber, &episodeNumber)
 	if err != nil {
@@ -223,6 +223,10 @@ func readTVSidecar(record *TVRecord, input TVNFOInput) (bool, error) {
 			return false, fmt.Errorf("parse existing season NFO: %w", err)
 		}
 		if season.Season != input.SeasonNumber {
+			if input.Shared {
+				// A flat directory's season.nfo can supply only its named season.
+				return false, nil
+			}
 			return false, errors.New("existing NFO belongs to another season")
 		}
 		record.Seasons = append(record.Seasons, TVSeasonDetails{SeasonNumber: season.Season, Title: season.Title, Overview: season.Plot})

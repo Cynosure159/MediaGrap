@@ -73,7 +73,7 @@ make build
 npm --prefix web run test:tv-edit
 ```
 
-The test starts the development binary on loopback with an isolated SQLite database and two synthetic seasons. It exercises 1366, 360 and 390 px viewports, delays a preview while changing episodes, reopens saved details and checks the actual files. Run as a non-root user to exercise read-only permissions. On macOS, use `TMPDIR=/private/tmp` when the default temporary directory contains a symlink and the relocation test rejects it.
+The test starts the development binary on loopback with an isolated SQLite database and two synthetic shows. One has separate season folders and the other shares a single `season.nfo`. The test exercises 1366, 360 and 390 px viewports, switches shows during a save, changes episodes during a preview, reopens saved details and checks the actual files. Run as a non-root user to exercise read-only permissions. On macOS, use `TMPDIR=/private/tmp` when the default temporary directory contains a symlink and the relocation test rejects it.
 
 Useful targeted tests and synthetic benchmarks:
 

@@ -44,6 +44,8 @@ func writeTVJobError(w http.ResponseWriter, err error) {
 		writeError(w, http.StatusNotFound, "tv_job_not_found", err.Error())
 	case errors.Is(err, metadata.ErrTVEnqueueChanged):
 		writeError(w, http.StatusConflict, "tv_enqueue_changed", err.Error())
+	case errors.Is(err, metadata.ErrSharedSeasonNFO):
+		writeError(w, http.StatusConflict, "tv_job_conflict", metadata.ErrSharedSeasonNFO.Error())
 	case errors.Is(err, metadata.ErrTVJobConflict):
 		writeError(w, http.StatusConflict, "tv_job_conflict", err.Error())
 	case errors.Is(err, metadata.ErrTVJobLimit):

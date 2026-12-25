@@ -313,7 +313,6 @@ onMounted(async () => {
         <TVShowInspector
           ref="tvInspector"
           @select-episode="emit('selectTvSelection', $event)"
-          :key="selectedTvSelection?.showId ?? 'no-selection'"
           :scan-revision="scanRevision + catalogRevision"
           :selection="selectedTvSelection"
           @metadata-saved="refreshTVShows(query)"

@@ -76,7 +76,14 @@ func (s *server) getTVShow(w http.ResponseWriter, r *http.Request) {
 	}
 	origin := "draft"
 	noShow := metadata.Title == ""
-	metadata, found, warnings := s.metadata.ReadExistingTVNFO(metadata, tvNFOInputs(root, result))
+	inputs := tvNFOInputs(root, result)
+	sharedSeasons := []int{}
+	for _, input := range inputs {
+		if input.Kind == "season" && input.Shared {
+			sharedSeasons = append(sharedSeasons, input.SeasonNumber)
+		}
+	}
+	metadata, found, warnings := s.metadata.ReadExistingTVNFO(metadata, inputs)
 	if noShow {
 		origin = "empty"
 		if found {
@@ -101,7 +108,7 @@ func (s *server) getTVShow(w http.ResponseWriter, r *http.Request) {
 			metadata.BackdropURL = tvArtworkURL(id, asset.ID)
 		}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"show": result.Show, "episodes": result.Episodes, "artwork": result.Artwork, "writable": result.Writable, "metadata": metadata, "metadataOrigin": origin, "nfoWarnings": warnings})
+	writeJSON(w, http.StatusOK, map[string]any{"show": result.Show, "episodes": result.Episodes, "artwork": result.Artwork, "writable": result.Writable, "metadata": metadata, "metadataOrigin": origin, "nfoWarnings": warnings, "sharedSeasonNumbers": sharedSeasons})
 }
 
 func tvArtworkURL(showID int64, assetID string) string {
@@ -286,10 +293,18 @@ func (s *server) selectTVShowCandidate(w http.ResponseWriter, r *http.Request) {
 	seasons := seasonsFromEpisodes(show.Episodes)
 	record, err := s.metadata.SelectTVAndWrite(r.Context(), id, body.CandidateID, seasons, tvNFOInputs(root, show), show.Writable, s.library.Allowed)
 	if err != nil {
-		writeError(w, http.StatusBadRequest, "provider_unavailable", err.Error())
+		writeTVScrapeError(w, err, "provider_unavailable")
 		return
 	}
 	writeJSON(w, http.StatusOK, record)
+}
+
+func writeTVScrapeError(w http.ResponseWriter, err error, code string) {
+	if errors.Is(err, metadata.ErrTVNFOConflict) {
+		writeError(w, http.StatusConflict, "tv_nfo_conflict", err.Error())
+		return
+	}
+	writeError(w, http.StatusBadRequest, code, err.Error())
 }
 
 func (s *server) scrapeTVSeason(w http.ResponseWriter, r *http.Request) {
@@ -307,7 +322,7 @@ func (s *server) scrapeTVSeason(w http.ResponseWriter, r *http.Request) {
 	}
 	record, err := s.metadata.ScrapeTVSeasonAndWrite(r.Context(), showID, seasonNumber, inputs, detail.Writable, s.library.Allowed)
 	if err != nil {
-		writeError(w, http.StatusBadRequest, "tv_season_scrape_failed", err.Error())
+		writeTVScrapeError(w, err, "tv_season_scrape_failed")
 		return
 	}
 	writeJSON(w, http.StatusOK, record)
@@ -326,14 +341,13 @@ func (s *server) scrapeTVEpisode(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid_episode", "Invalid TV episode id")
 		return
 	}
-	for _, episode := range detail.Episodes {
-		if episode.ID != episodeID || episode.SeasonNumber != seasonNumber {
+	for _, input := range tvNFOInputs(root, detail) {
+		if input.Kind != "episode" || input.MediaItemID != episodeID || input.SeasonNumber != seasonNumber {
 			continue
 		}
-		input := tvEpisodeNFOInput(root, episode)
-		record, scrapeErr := s.metadata.ScrapeTVEpisodeAndWrite(r.Context(), showID, seasonNumber, episode.EpisodeStart, input, detail.Writable, s.library.Allowed)
+		record, scrapeErr := s.metadata.ScrapeTVEpisodeAndWrite(r.Context(), showID, seasonNumber, input.EpisodeNumber, input, detail.Writable, s.library.Allowed)
 		if scrapeErr != nil {
-			writeError(w, http.StatusBadRequest, "tv_episode_scrape_failed", scrapeErr.Error())
+			writeTVScrapeError(w, scrapeErr, "tv_episode_scrape_failed")
 			return
 		}
 		writeJSON(w, http.StatusOK, record)
@@ -581,31 +595,26 @@ func tvNFOInputs(root string, detail library.TVShowDetail) []metadata.TVNFOInput
 		seenMedia[episode.ID] = struct{}{}
 		inputs = append(inputs, metadata.TVNFOInput{MediaItemID: episode.ID, Kind: "episode", SeasonNumber: episode.SeasonNumber, EpisodeNumber: episode.EpisodeStart, TargetPath: strings.TrimSuffix(absolute, filepath.Ext(absolute)) + ".nfo"})
 	}
-	return inputs
-}
-
-func tvSeasonNFOInputs(root string, detail library.TVShowDetail, seasonNumber int) []metadata.TVNFOInput {
-	inputs := make([]metadata.TVNFOInput, 0)
-	seenMedia := make(map[int64]struct{})
-	for _, episode := range detail.Episodes {
-		if episode.SeasonNumber != seasonNumber {
-			continue
+	// Resolve ownership before narrowing a request to one season or episode.
+	owners := make(map[string]int, len(inputs))
+	for i, input := range inputs {
+		if owner, ok := owners[input.TargetPath]; ok {
+			inputs[owner].Shared = true
+			inputs[i].Shared = true
 		}
-		if len(inputs) == 0 {
-			inputs = append(inputs, metadata.TVNFOInput{MediaItemID: episode.ID, Kind: "season", SeasonNumber: seasonNumber, TargetPath: filepath.Join(filepath.Dir(filepath.Join(root, episode.RelativePath)), "season.nfo")})
-		}
-		if _, exists := seenMedia[episode.ID]; exists {
-			continue
-		}
-		seenMedia[episode.ID] = struct{}{}
-		inputs = append(inputs, tvEpisodeNFOInput(root, episode))
+		owners[input.TargetPath] = i
 	}
 	return inputs
 }
 
-func tvEpisodeNFOInput(root string, episode library.TVEpisode) metadata.TVNFOInput {
-	absolute := filepath.Join(root, episode.RelativePath)
-	return metadata.TVNFOInput{MediaItemID: episode.ID, Kind: "episode", SeasonNumber: episode.SeasonNumber, EpisodeNumber: episode.EpisodeStart, TargetPath: strings.TrimSuffix(absolute, filepath.Ext(absolute)) + ".nfo"}
+func tvSeasonNFOInputs(root string, detail library.TVShowDetail, seasonNumber int) []metadata.TVNFOInput {
+	var inputs []metadata.TVNFOInput
+	for _, input := range tvNFOInputs(root, detail) {
+		if input.Kind != "show" && input.SeasonNumber == seasonNumber {
+			inputs = append(inputs, input)
+		}
+	}
+	return inputs
 }
 
 func (s *server) deleteTVShow(w http.ResponseWriter, r *http.Request) {

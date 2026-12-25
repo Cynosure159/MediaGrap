@@ -29,11 +29,15 @@ func (tvJobHTTPProvider) Movie(context.Context, string) (metadata.Details, error
 func (tvJobHTTPProvider) SearchTV(context.Context, string, *int) ([]metadata.Candidate, error) {
 	return nil, nil
 }
-func (tvJobHTTPProvider) TV(context.Context, string) (metadata.TVDetails, error) {
-	return metadata.TVDetails{}, nil
+func (tvJobHTTPProvider) TV(_ context.Context, id string) (metadata.TVDetails, error) {
+	return metadata.TVDetails{Candidate: metadata.Candidate{ID: id, Title: "Remote show"}}, nil
 }
-func (tvJobHTTPProvider) TVSeason(context.Context, string, int) ([]metadata.TVEpisodeDetails, error) {
-	return []metadata.TVEpisodeDetails{{SeasonNumber: 1, EpisodeNumber: 1, Title: "Synthetic episode"}}, nil
+func (tvJobHTTPProvider) TVSeason(_ context.Context, _ string, season int) ([]metadata.TVEpisodeDetails, error) {
+	var episodes []metadata.TVEpisodeDetails
+	for i := 1; i <= 3; i++ {
+		episodes = append(episodes, metadata.TVEpisodeDetails{SeasonNumber: season, EpisodeNumber: i, Title: fmt.Sprintf("Remote S%dE%d", season, i)})
+	}
+	return episodes, nil
 }
 
 func setupTVJobsHTTP(t *testing.T) *testContext {

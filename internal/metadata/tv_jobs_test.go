@@ -144,6 +144,81 @@ func (f *tvJobFixture) run(t *testing.T, id int64, progress func(int, string)) e
 	f.exec(t, `UPDATE jobs SET state=? WHERE id=? AND state='running'`, state, id)
 	return err
 }
+func TestTVSeasonJobSharedSeasonTarget(t *testing.T) {
+	for _, scenario := range []string{"at enqueue", "after enqueue", "after intent", "separate directories"} {
+		t.Run(scenario, func(t *testing.T) {
+			f := newTVJobFixture(t, 1)
+			if err := os.Rename(filepath.Join(f.root, "Show/Season 01/Show.S01E01.mkv"), filepath.Join(f.root, "Show/Show.S01E01.mkv")); err != nil {
+				t.Fatal(err)
+			}
+			f.exec(t, `UPDATE media_items SET relative_path='Show/Show.S01E01.mkv' WHERE id=1`)
+			path := filepath.Join(f.root, "Show/season.nfo")
+			original := `<season><season>1</season><title>First</title></season>`
+			if scenario == "at enqueue" {
+				original = `<season><season>2</season><title>Second</title></season>`
+			}
+			if err := os.WriteFile(path, []byte(original), 0600); err != nil {
+				t.Fatal(err)
+			}
+			addSeason := func(dir string) {
+				t.Helper()
+				if err := os.MkdirAll(filepath.Join(f.root, dir), 0700); err != nil {
+					t.Fatal(err)
+				}
+				file := filepath.Join(dir, "Show.S02E01.mkv")
+				if err := os.WriteFile(filepath.Join(f.root, file), []byte("synthetic video"), 0600); err != nil {
+					t.Fatal(err)
+				}
+				f.exec(t, `INSERT INTO tv_seasons(id,show_id,season_number) VALUES(2,1,2)`)
+				f.exec(t, `INSERT INTO media_items(id,source_id,relative_path,title_hint,file_size,modified_at) VALUES(2,1,?,'Synthetic',15,'2026-01-01')`, file)
+				f.exec(t, `INSERT INTO tv_episodes(media_item_id,show_id,season_id,season_number,episode_start,episode_end,title_hint) VALUES(2,1,2,2,1,1,'Synthetic')`)
+			}
+			switch scenario {
+			case "at enqueue":
+				addSeason("Show")
+				if _, err := f.s.Enqueue(t.Context(), 1, 1); !errors.Is(err, ErrTVJobConflict) || !strings.Contains(err.Error(), "season.nfo") {
+					t.Fatalf("expected shared season conflict: %v", err)
+				}
+			case "after enqueue", "after intent":
+				job := f.enqueue(t)
+				addSeason("Show")
+				if scenario == "after intent" {
+					// A scan makes the other season visible after the initial target check.
+					f.exec(t, `UPDATE media_items SET missing=1 WHERE id=2`)
+					f.exec(t, `CREATE TRIGGER reveal_season AFTER INSERT ON audit_entries
+						WHEN NEW.action='tv.season_job.plan' AND NEW.target_path='Show/season.nfo'
+						BEGIN UPDATE media_items SET missing=0 WHERE id=2; END`)
+				}
+				if err := f.run(t, job.Job.ID, nil); err == nil {
+					t.Fatal("published a newly shared season target")
+				}
+				result := f.result(t, job.Job.ID)
+				season := result.Targets[0]
+				if season.Status != "failed" || season.ErrorMessage != "shared_season_nfo" || season.MetadataSaved || season.NFOWritten || !result.RetryEligible || result.Targets[1].Status != "succeeded" {
+					t.Fatalf("incorrect per-target outcome: %+v", result)
+				}
+			case "separate directories":
+				addSeason("Show/Season 02")
+				job := f.enqueue(t)
+				if err := f.run(t, job.Job.ID, nil); err != nil || f.result(t, job.Job.ID).Counts["succeeded"] != 2 {
+					t.Fatalf("distinct targets failed: %v", err)
+				}
+			}
+			got, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if scenario == "separate directories" {
+				if !strings.Contains(string(got), "<title>Season 1</title>") {
+					t.Fatalf("season not published: %s", got)
+				}
+			} else if string(got) != original {
+				t.Fatalf("shared season overwritten: %s", got)
+			}
+		})
+	}
+}
+
 func TestTVSeasonJobPublicationAndDurableRunner(t *testing.T) {
 	f := newTVJobFixture(t, 2)
 	f.exec(t, `UPDATE tv_seasons SET title='Winter',overview='Snow' WHERE show_id=1 AND season_number=1`)

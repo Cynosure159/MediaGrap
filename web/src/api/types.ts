@@ -165,6 +165,7 @@ export interface TVShowDetail {
   metadata: TVMetadata;
   metadataOrigin: "draft" | "nfo" | "empty";
   nfoWarnings?: { kind: TVSelection["kind"]; seasonNumber: number; mediaItemId: number }[] | null;
+  sharedSeasonNumbers?: number[];
 }
 
 export interface TVArtwork {

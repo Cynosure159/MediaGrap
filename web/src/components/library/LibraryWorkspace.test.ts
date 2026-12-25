@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from "vitest";
 import { useLibrary } from "@/composables/useLibrary";
 import LibraryWorkspace from "./LibraryWorkspace.vue";
 import TVShowCatalog from "./TVShowCatalog.vue";
+import { heroButton, labels } from "./test/inspectorControls";
 import * as api from "@/api/library";
 
 vi.mock("@/composables/useLibrary", () => ({ useLibrary: vi.fn() }));
@@ -38,8 +39,18 @@ describe("catalog scanning", () => {
     expect(wrapper.find(".split-pane-layout").exists()).toBe(true);
     wrapper.unmount();
   });
-  it("refreshes the TV list after inspector metadata writes", async () => {
+  it("refreshes the TV list when a save finishes after switching shows", async () => {
     const refreshTVShows = vi.fn();
+    const detail = vi.spyOn(api, "tvShowDetail").mockImplementation(async (id) => ({
+      show: { id, sourceId: 1, relativePath: `Show ${id}`, titleHint: `Show ${id}`, yearHint: null, episodeCount: 1, seasonCount: 1 },
+      episodes: [], artwork: [], writable: true, metadataOrigin: "draft",
+      metadata: { showId: id, title: `Show ${id}`, overview: "", provider: "manual", providerId: "", originalTitle: "", year: null, genres: [], posterUrl: "", backdropUrl: "", rating: null, votes: null, status: "", network: "", cast: [], episodes: [] },
+    }));
+    const raw = vi.spyOn(api, "tvNfoRaw").mockResolvedValue({ exists: false, targetPath: "", content: "" });
+    let finish!: () => void;
+    const save = vi.spyOn(api, "saveTVMetadata").mockImplementation((_csrf, edit) =>
+      new Promise(resolve => { finish = () => resolve(edit); }),
+    );
     vi.mocked(useLibrary).mockReturnValue({
       scanning: shallowRef(false),
       scanRevision: shallowRef(0),
@@ -55,22 +66,34 @@ describe("catalog scanning", () => {
       refreshTVShows,
     } as unknown as ReturnType<typeof useLibrary>);
     const wrapper = mount(LibraryWorkspace, {
-      props: { mediaKind: "shows", csrfToken: "", username: "", labels: {} },
-      global: {
-        stubs: {
-          TVShowCatalog: true,
-          TVShowInspector: {
-            props: ["labels"],
-            emits: ["metadataSaved"],
-            template:
-              "<button @click=\"$emit('metadataSaved')\">Saved</button>",
-          },
-        },
+      props: {
+        mediaKind: "shows", csrfToken: "csrf", username: "", labels,
+        selectedTvSelection: { kind: "show", showId: 1 },
       },
+      global: { stubs: { TVShowCatalog: true } },
     });
-    await wrapper.get("button").trigger("click");
-    expect(refreshTVShows).toHaveBeenCalledWith("");
-    wrapper.unmount();
+    try {
+      await flushPromises();
+      await heroButton(wrapper, labels.edit).trigger("click");
+      await wrapper.get(".edit-title-input").setValue("New title");
+      await heroButton(wrapper, labels.saveToLibrary).trigger("click");
+      expect(save).toHaveBeenCalledExactlyOnceWith("csrf", { kind: "show", showId: 1, title: "New title", overview: "" });
+      await wrapper.setProps({ selectedTvSelection: { kind: "show", showId: 2 } });
+      await flushPromises();
+      expect(wrapper.get("h1.main-title").text()).toBe("Show 2");
+      expect(refreshTVShows).not.toHaveBeenCalled();
+      finish();
+      await flushPromises();
+      expect(refreshTVShows).toHaveBeenCalledExactlyOnceWith("");
+      expect(detail.mock.calls.map(([id]) => id)).toEqual([1, 2]);
+      expect(wrapper.get("h1.main-title").text()).toBe("Show 2");
+      expect(wrapper.find(".saved-message").exists()).toBe(false);
+    } finally {
+      wrapper.unmount();
+      save.mockRestore();
+      raw.mockRestore();
+      detail.mockRestore();
+    }
   });
   it("closes the selected show when deleting its final episode", async () => {
     const remove = vi.spyOn(api, "deleteMediaItem").mockResolvedValue({ deleted: true, id: 10 });

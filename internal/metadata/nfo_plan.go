@@ -33,9 +33,54 @@ type TVNFOInput struct {
 	TargetPath    string
 	SeasonNumber  int
 	EpisodeNumber int
+	Shared        bool // Another indexed entry owns the same path, even outside this scrape.
+}
+
+var ErrTVNFOConflict = errors.New("TV NFO target conflict")
+var ErrSharedSeasonNFO = fmt.Errorf("%w: multiple seasons share season.nfo. Use separate season directories to write it", ErrTVNFOConflict)
+
+func (input TVNFOInput) checkTarget() error {
+	if input.MediaItemID < 1 || strings.TrimSpace(input.TargetPath) == "" {
+		return fmt.Errorf("%w: invalid TV NFO target", ErrTVNFOConflict)
+	}
+	if input.Shared {
+		if input.Kind == "season" {
+			return ErrSharedSeasonNFO
+		}
+		return fmt.Errorf("%w: multiple TV entries share this NFO target", ErrTVNFOConflict)
+	}
+	return nil
+}
+
+// Check the complete write set before a provider replacement can change the library.
+func checkTVScrapeTargets(inputs []TVNFOInput, writable bool, allowed func(string) bool) error {
+	if !writable {
+		return errors.New("the media source is read-only")
+	}
+	if len(inputs) == 0 {
+		return fmt.Errorf("%w: no indexed TV targets", ErrTVNFOConflict)
+	}
+	seen := make(map[string]bool, len(inputs))
+	for _, input := range inputs {
+		input.Shared = input.Shared || seen[input.TargetPath]
+		if err := input.checkTarget(); err != nil {
+			return err
+		}
+		seen[input.TargetPath] = true
+		if err := files.CheckAllowed(input.TargetPath, allowed); err != nil {
+			return fmt.Errorf("%w: %w", ErrTVNFOConflict, err)
+		}
+		if _, err := inspectNFOReplacement(input.TargetPath); err != nil {
+			return fmt.Errorf("%w: %w", ErrTVNFOConflict, err)
+		}
+	}
+	return nil
 }
 
 func (s *Service) PreviewTVEdit(ctx context.Context, edit TVEdit, input TVNFOInput) ([]WritePlan, error) {
+	if err := input.checkTarget(); err != nil {
+		return nil, err
+	}
 	record, err := s.tvEditRecord(ctx, edit, input, false)
 	if err != nil {
 		return nil, err
@@ -55,15 +100,7 @@ func (s *Service) previewTVNFO(ctx context.Context, record TVRecord, inputs []TV
 		return nil, errors.New("select TV metadata before creating NFO plans")
 	}
 	plans := make([]WritePlan, 0, len(inputs))
-	targets := make(map[string]bool)
 	for _, input := range inputs {
-		if input.MediaItemID < 1 || strings.TrimSpace(input.TargetPath) == "" {
-			return nil, errors.New("TV NFO target is invalid")
-		}
-		if targets[input.TargetPath] {
-			return nil, errors.New("multiple TV entries share this NFO target")
-		}
-		targets[input.TargetPath] = true
 		content, willReplace, err := tvPlanContent(record, input, edit)
 		if err != nil {
 			return nil, err

@@ -120,7 +120,7 @@ func (s *TVJobService) openRoot(b tvJobSnapshot) (*os.Root, error) {
 	return root, nil
 }
 func (s *TVJobService) freeze(ctx context.Context, conn *sql.Conn, b *tvJobSnapshot) ([]tvTargetSnapshot, error) {
-	rows, err := conn.QueryContext(ctx, `SELECT m.id,e.episode_start,m.relative_path,m.discovered_at FROM media_items m JOIN tv_episodes e ON e.media_item_id=m.id WHERE e.show_id=? AND e.season_number=? AND m.source_id=? AND m.missing=0 ORDER BY e.episode_start,m.id LIMIT 1001`, b.ShowID, b.Season, b.SourceID)
+	rows, err := conn.QueryContext(ctx, `SELECT m.id,e.episode_start,m.relative_path,m.discovered_at FROM media_items m JOIN tv_episodes e ON e.media_item_id=m.id WHERE e.show_id=? AND e.season_number=? AND m.source_id=? AND m.missing=0 ORDER BY e.episode_start,m.relative_path LIMIT 1001`, b.ShowID, b.Season, b.SourceID)
 	if err != nil {
 		return nil, err
 	}
@@ -215,7 +215,7 @@ func tvWritable(root *os.Root, path string, before tvFingerprint) error {
 }
 func (s *TVJobService) validateTarget(ctx context.Context, b tvJobSnapshot, t tvTargetSnapshot, root *os.Root) error {
 	if err := s.checkDatabase(ctx, s.db, b, &t); err != nil {
-		return ErrTVJobConflict
+		return err
 	}
 	current, err := s.openRoot(b)
 	if err != nil {
@@ -281,6 +281,9 @@ func (s *TVJobService) executeTarget(ctx context.Context, job jobs.Job, b tvJobS
 	}
 	defer root.Close()
 	if err = s.validateTarget(ctx, b, t.snapshot, root); err != nil {
+		if errors.Is(err, ErrSharedSeasonNFO) {
+			return fail("shared_season_nfo")
+		}
 		return fail("target_changed")
 	}
 	ep, found := episodes[t.EpisodeNumber]
@@ -305,6 +308,9 @@ func (s *TVJobService) executeTarget(ctx context.Context, job jobs.Job, b tvJobS
 		if s.canRun(ctx, job.ID) != nil {
 			return context.Canceled
 		}
+		if errors.Is(err, ErrSharedSeasonNFO) {
+			return fail("shared_season_nfo")
+		}
 		// A failed commit is not evidence that the metadata transaction rolled back.
 		return s.targetStatus(job.ID, t.ID, "needs_review", "intent_commit_failed")
 	}
@@ -325,6 +331,9 @@ func (s *TVJobService) executeTarget(ctx context.Context, job jobs.Job, b tvJobS
 		return fail("nfo_stage_failed")
 	}
 	if err = s.validateTarget(ctx, b, t.snapshot, root); err != nil {
+		if errors.Is(err, ErrSharedSeasonNFO) {
+			return fail("shared_season_nfo")
+		}
 		return fail("target_changed_after_save")
 	}
 	info, err := parent.Stat(".")
