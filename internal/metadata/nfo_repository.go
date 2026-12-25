@@ -58,9 +58,9 @@ func (r *sqliteRepository) GetWritePlan(ctx context.Context, id string) (WritePl
 	var plan WritePlan
 	var tv, movie, original sql.NullString
 	err := r.db.QueryRowContext(ctx, `SELECT id,media_item_id,target_path,content,state,created_at,tv_edit_json,movie_edit_json,
-        COALESCE(media_path,''),original,COALESCE(metadata_base,''),metadata_saved FROM write_plans WHERE id=?`, id).
+        COALESCE(media_path,''),COALESCE(media_stat,''),original,COALESCE(metadata_base,''),metadata_saved FROM write_plans WHERE id=?`, id).
 		Scan(&plan.ID, &plan.MediaItemID, &plan.TargetPath, &plan.Content, &plan.State, &plan.CreatedAt, &tv, &movie,
-			&plan.mediaPath, &original, &plan.baseline, &plan.MetadataSaved)
+			&plan.video.path, &plan.video.stat, &original, &plan.baseline, &plan.MetadataSaved)
 	if err != nil {
 		return WritePlan{}, err
 	}
@@ -134,8 +134,8 @@ func (r *sqliteRepository) saveWritePlans(ctx context.Context, plans []WritePlan
 	}
 	for i, p := range plans {
 		d := drafts[i]
-		_, err := tx.ExecContext(ctx, `INSERT INTO write_plans(id,media_item_id,target_path,content,state,tv_edit_json,movie_edit_json,media_path,original,metadata_base,metadata_saved)
-            VALUES(?,?,?,?,?,?,?,?,?,?,?)`, p.ID, p.MediaItemID, p.TargetPath, p.Content, p.State, d.tv, d.movie, p.mediaPath, d.original, p.baseline, p.MetadataSaved)
+		_, err := tx.ExecContext(ctx, `INSERT INTO write_plans(id,media_item_id,target_path,content,state,tv_edit_json,movie_edit_json,media_path,media_stat,original,metadata_base,metadata_saved)
+            VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`, p.ID, p.MediaItemID, p.TargetPath, p.Content, p.State, d.tv, d.movie, p.video.path, p.video.stat, d.original, p.baseline, p.MetadataSaved)
 		if err != nil {
 			return err
 		}

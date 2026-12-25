@@ -35,6 +35,17 @@ type SelectionWriteError struct {
 func (e *SelectionWriteError) Error() string { return fmt.Sprintf("Metadata saved. %v", e.Cause) }
 func (e *SelectionWriteError) Unwrap() error { return e.Cause }
 
+// The provider request can take long enough for a video or sidecar to change.
+// Reject the selection before replacing any library data in that case.
+func (s *Service) recheckSelection(ctx context.Context, plans []WritePlan, allowed func(string) bool) error {
+	for _, p := range plans {
+		if _, err := s.validateNFO(ctx, p, allowed, nil); err != nil {
+			return fmt.Errorf("%w: %w", ErrNFOStale, err)
+		}
+	}
+	return nil
+}
+
 func (s *Service) publishSelection(ctx context.Context, plans []WritePlan, allowed func(string) bool) error {
 	var failed SelectionWriteError
 	for _, p := range plans {
@@ -80,6 +91,9 @@ func (s *Service) saveTVSelection(ctx context.Context, record TVRecord, season, 
 		if err != nil {
 			return TVRecord{}, err
 		}
+	}
+	if err := s.recheckSelection(ctx, plans, allowed); err != nil {
+		return TVRecord{}, err
 	}
 	saved, err := s.repo.SaveTVSelection(ctx, record, season, episode, plans)
 	s.logPlans(plans, err)

@@ -98,6 +98,9 @@ func (s *Service) SelectAndWrite(ctx context.Context, itemID int64, providerID, 
 	}
 	plan.MetadataSaved = true
 	plans := []WritePlan{plan}
+	if err := s.recheckSelection(ctx, plans, allowed); err != nil {
+		return Record{}, err
+	}
 	saved, err := s.repo.SaveMovieSelection(ctx, record, plans)
 	s.logPlans(plans, err)
 	if err != nil {

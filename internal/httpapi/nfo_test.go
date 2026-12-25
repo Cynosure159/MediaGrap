@@ -107,6 +107,34 @@ func TestTVNFOConfirmsOnlyCurrentScopeAndBytes(t *testing.T) {
 	}
 }
 
+func TestTVNFORejectsReplacedVideoAtSamePath(t *testing.T) {
+	tc := twoSeasonShow(t)
+	before := tvMetadata(t, tc)
+	p := tvEditHTTP(t, tc, tvShowURL+"/nfo-plans", episodeEdit, 201)
+	path := filepath.Join(tc.mediaRoot, "Show", "Season 01", "Show.S01E03.mkv")
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(path, path+".previous"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("different"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(path, info.ModTime(), info.ModTime()); err != nil {
+		t.Fatal(err)
+	}
+	files := tvFiles(t, tc)
+	got := checkNFOFailure(t, tc, "/api/v1/write-plans/"+p.ID+"/apply", "", 409, "nfo_stale").Write
+	if got.MetadataSaved || got.NFOWritten || len(got.Results) != 1 || got.Results[0].Retryable {
+		t.Fatalf("unexpected write status: %+v", got)
+	}
+	if !reflect.DeepEqual(tvMetadata(t, tc), before) || !reflect.DeepEqual(tvFiles(t, tc), files) {
+		t.Fatal("replaced video inherited a pending edit")
+	}
+}
+
 func TestNFOAuditFailureBoundary(t *testing.T) {
 	for _, action := range []string{"tv.nfo.preview", "nfo.publish", "nfo.apply"} {
 		t.Run(action, func(t *testing.T) {

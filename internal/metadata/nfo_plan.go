@@ -23,6 +23,11 @@ var (
 	ErrProvider    = errors.New("metadata provider failed")
 )
 
+type planVideo struct {
+	path string
+	stat string // device, inode, size and modification time in nanoseconds
+}
+
 type WritePlan struct {
 	ID            string  `json:"id"`
 	MediaItemID   int64   `json:"mediaItemId"`
@@ -37,7 +42,7 @@ type WritePlan struct {
 	MetadataSaved bool    `json:"metadataSaved"`
 	NFOWritten    bool    `json:"nfoWritten"`
 	Retryable     bool    `json:"retryable"`
-	mediaPath     string
+	video         planVideo
 	baseline      string
 	movieEdit     *Record
 }
@@ -67,12 +72,12 @@ func (input TVNFOInput) checkTarget() error {
 	return nil
 }
 
-func newPlan(mediaID int64, mediaPath, target string) (WritePlan, error) {
+func newPlan(mediaID int64, video planVideo, target string) (WritePlan, error) {
 	original, exists, err := ReadNFO(target)
 	if err != nil {
 		return WritePlan{}, err
 	}
-	return WritePlan{ID: uuid.NewString(), MediaItemID: mediaID, mediaPath: mediaPath, TargetPath: target, Original: string(original), WillReplace: exists, State: "previewed", CreatedAt: time.Now().UTC().Format(time.RFC3339)}, nil
+	return WritePlan{ID: uuid.NewString(), MediaItemID: mediaID, video: video, TargetPath: target, Original: string(original), WillReplace: exists, State: "previewed", CreatedAt: time.Now().UTC().Format(time.RFC3339)}, nil
 }
 
 func (s *Service) logPlans(plans []WritePlan, err error) {
@@ -91,7 +96,7 @@ func (s *Service) storePlans(ctx context.Context, plans []WritePlan) error {
 
 // Resolve the indexed video again even for a shared movie.nfo or season.nfo
 // whose target filename would survive a video rename.
-func (s *Service) indexedVideo(ctx context.Context, id int64, edit *TVEdit, target string) (string, error) {
+func (s *Service) indexedVideo(ctx context.Context, id int64, edit *TVEdit, target string) (planVideo, error) {
 	var root, relative, showPath string
 	var sourceID, showID int64
 	var season, episode int
@@ -100,60 +105,64 @@ func (s *Service) indexedVideo(ctx context.Context, id int64, edit *TVEdit, targ
         LEFT JOIN tv_episodes e ON e.media_item_id=m.id LEFT JOIN tv_shows sh ON sh.id=e.show_id
         WHERE m.id=? AND m.missing=0 AND s.enabled=1`, id).Scan(&sourceID, &root, &relative, &showID, &season, &episode, &showPath)
 	if err != nil || !filepath.IsLocal(relative) {
-		return "", errors.New("indexed media unavailable")
+		return planVideo{}, errors.New("indexed media unavailable")
 	}
 	path := filepath.Join(root, relative)
 	if edit == nil {
 		if showID != 0 {
-			return "", errors.New("not a movie")
+			return planVideo{}, errors.New("not a movie")
 		}
 	} else {
 		if showID != edit.ShowID {
-			return "", errors.New("indexed show changed")
+			return planVideo{}, errors.New("indexed show changed")
 		}
 		switch edit.Kind {
 		case "show":
 			if filepath.Join(root, showPath, "tvshow.nfo") != target {
-				return "", errors.New("show path changed")
+				return planVideo{}, errors.New("show path changed")
 			}
 		case "season":
 			if season != edit.SeasonNumber || filepath.Join(filepath.Dir(path), "season.nfo") != target {
-				return "", errors.New("season path changed")
+				return planVideo{}, errors.New("season path changed")
 			}
 			var first int64
 			err := s.db.QueryRowContext(ctx, `SELECT m.id FROM tv_episodes e JOIN media_items m ON m.id=e.media_item_id
 				WHERE e.show_id=? AND e.season_number=? AND m.missing=0 ORDER BY e.episode_start,m.relative_path LIMIT 1`, showID, season).Scan(&first)
 			if err != nil || first != id {
-				return "", errors.New("season target changed")
+				return planVideo{}, errors.New("season target changed")
 			}
 			if err := checkSeasonNFOOwner(ctx, s.db, tvJobSnapshot{SourceID: sourceID, ShowID: showID, Season: season}, relative); err != nil {
-				return "", err
+				return planVideo{}, err
 			}
 		case "episode":
 			if season != edit.SeasonNumber || episode != edit.EpisodeNumber || edit.EpisodeID != id || strings.TrimSuffix(path, filepath.Ext(path))+".nfo" != target {
-				return "", errors.New("episode selection changed")
+				return planVideo{}, errors.New("episode selection changed")
 			}
 			var duplicate bool
 			err := s.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM tv_episodes e JOIN media_items m ON m.id=e.media_item_id
 				WHERE e.show_id=? AND e.season_number=? AND e.episode_start=? AND m.missing=0 AND m.id<>?)`, showID, season, episode, id).Scan(&duplicate)
 			if err != nil {
-				return "", err
+				return planVideo{}, err
 			}
 			if duplicate {
-				return "", errors.New("multiple media files share this episode's metadata")
+				return planVideo{}, errors.New("multiple media files share this episode's metadata")
 			}
 		default:
-			return "", errors.New("invalid TV scope")
+			return planVideo{}, errors.New("invalid TV scope")
 		}
 	}
 	info, err := os.Lstat(path)
 	if err != nil || !info.Mode().IsRegular() {
-		return "", errors.New("media file unavailable")
+		return planVideo{}, errors.New("media file unavailable")
 	}
 	if unix.Access(root, unix.W_OK) != nil {
-		return "", ErrReadOnly
+		return planVideo{}, ErrReadOnly
 	}
-	return path, nil
+	identity, err := tvIdentity(info)
+	if err != nil {
+		return planVideo{}, err
+	}
+	return planVideo{path: path, stat: fmt.Sprintf("%s:%d:%d", identity, info.Size(), info.ModTime().UnixNano())}, nil
 }
 
 func (s *Service) tvPlans(ctx context.Context, showID int64, inputs []TVNFOInput, writable bool, allowed func(string) bool) ([]WritePlan, error) {
@@ -178,11 +187,11 @@ func (s *Service) tvPlans(ctx context.Context, showID int64, inputs []TVNFOInput
 		if input.Kind == "episode" {
 			scope.EpisodeID = input.MediaItemID
 		}
-		mediaPath, err := s.indexedVideo(ctx, input.MediaItemID, &scope, input.TargetPath)
+		video, err := s.indexedVideo(ctx, input.MediaItemID, &scope, input.TargetPath)
 		if err != nil {
 			return nil, fmt.Errorf("%w: %w", ErrTVNFOConflict, err)
 		}
-		plan, err := newPlan(input.MediaItemID, mediaPath, input.TargetPath)
+		plan, err := newPlan(input.MediaItemID, video, input.TargetPath)
 		if err != nil {
 			return nil, fmt.Errorf("%w: %w", ErrTVNFOConflict, err)
 		}
@@ -196,11 +205,11 @@ func (s *Service) PreviewTVEdit(ctx context.Context, edit TVEdit, input TVNFOInp
 	if err := input.checkTarget(); err != nil {
 		return nil, err
 	}
-	mediaPath, err := s.indexedVideo(ctx, input.MediaItemID, &edit, input.TargetPath)
+	video, err := s.indexedVideo(ctx, input.MediaItemID, &edit, input.TargetPath)
 	if err != nil {
 		return nil, err
 	}
-	plan, err := newPlan(input.MediaItemID, mediaPath, input.TargetPath)
+	plan, err := newPlan(input.MediaItemID, video, input.TargetPath)
 	if err != nil {
 		return nil, err
 	}
@@ -281,18 +290,18 @@ func (s *Service) moviePlan(ctx context.Context, id int64, mediaPath string, wri
 	if !writable {
 		return WritePlan{}, ErrReadOnly
 	}
-	path, err := s.indexedVideo(ctx, id, nil, "")
+	video, err := s.indexedVideo(ctx, id, nil, "")
 	if err != nil {
 		return WritePlan{}, err
 	}
-	if path != mediaPath {
+	if video.path != mediaPath {
 		return WritePlan{}, ErrNFOStale
 	}
 	target, err := MovieNFOTarget(mediaPath)
 	if err != nil {
 		return WritePlan{}, err
 	}
-	return newPlan(id, path, target)
+	return newPlan(id, video, target)
 }
 
 func (s *Service) Preview(ctx context.Context, record Record, mediaPath string, writable bool) (WritePlan, error) {

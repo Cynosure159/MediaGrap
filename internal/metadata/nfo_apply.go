@@ -106,21 +106,21 @@ func originalMatches(p WritePlan) bool {
 
 func (s *Service) validateNFO(ctx context.Context, p WritePlan, allowed func(string) bool, resolveTV func(context.Context, TVEdit) (TVNFOInput, error)) (TVNFOInput, error) {
 	var input TVNFOInput
-	if p.baseline == "" || p.mediaPath == "" {
+	if p.baseline == "" || p.video.path == "" || p.video.stat == "" {
 		return input, errors.New("missing preview baseline")
 	}
 	if err := files.CheckAllowed(p.TargetPath, allowed); err != nil {
 		return input, err
 	}
-	path, err := s.indexedVideo(ctx, p.MediaItemID, p.TVEdit, p.TargetPath)
+	video, err := s.indexedVideo(ctx, p.MediaItemID, p.TVEdit, p.TargetPath)
 	if err != nil {
 		return input, err
 	}
-	if path != p.mediaPath {
-		return input, errors.New("media path changed")
+	if video != p.video {
+		return input, errors.New("media file changed")
 	}
 	if p.TVEdit == nil {
-		target, err := MovieNFOTarget(path)
+		target, err := MovieNFOTarget(video.path)
 		if err != nil || target != p.TargetPath {
 			return input, errors.New("movie NFO target changed")
 		}

@@ -1,18 +1,54 @@
 package metadata
 
 import (
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
+
+func TestMovieNFORejectsVideoChangedDuringSelection(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	provider := blockingMovieProvider{staticMovieProvider: staticMovieProvider{details: movieLocksDetails()}, started: make(chan struct{}), release: make(chan struct{})}
+	s, path := movieLocksFixture(t, provider)
+	if _, err := s.Save(ctx, Record{MediaItemID: 1, Title: "Manual"}); err != nil {
+		t.Fatal(err)
+	}
+	result := make(chan error, 1)
+	go func() {
+		_, err := s.SelectAndWrite(ctx, 1, "42", path, true, func(string) bool { return true })
+		result <- err
+	}()
+	select {
+	case <-provider.started:
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	modified := time.Unix(123456789, 0)
+	if err := os.Chtimes(path, modified, modified); err != nil {
+		t.Fatal(err)
+	}
+	close(provider.release)
+	if err := <-result; !errors.Is(err, ErrNFOStale) {
+		t.Fatalf("expected stale selection, got %v", err)
+	}
+	if saved, err := s.Record(ctx, 1); err != nil || saved.Title != "Manual" {
+		t.Fatalf("manual metadata changed: %+v %v", saved, err)
+	}
+	if _, err := os.Stat(filepath.Join(filepath.Dir(path), "Movie.nfo")); !os.IsNotExist(err) {
+		t.Fatalf("unexpected NFO: %v", err)
+	}
+}
 
 func TestMovieNFORetryAfterSave(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("directory modes are bypassed by root")
 	}
-	for _, change := range []string{"no_second_save", "file_changed", "library_changed"} {
+	for _, change := range []string{"no_second_save", "file_changed", "video_changed", "library_changed"} {
 		t.Run(change, func(t *testing.T) {
 			s, original := movieLocksFixture(t, nil)
 			dir := filepath.Join(filepath.Dir(original), "Film")
@@ -57,6 +93,10 @@ func TestMovieNFORetryAfterSave(t *testing.T) {
 				if err := os.WriteFile(p.TargetPath, []byte("New"), 0600); err != nil {
 					t.Fatal(err)
 				}
+			case "video_changed":
+				if err := os.Truncate(path, 1); err != nil {
+					t.Fatal(err)
+				}
 			}
 			if _, err := s.db.Exec("CREATE TRIGGER no_save BEFORE UPDATE ON media_metadata BEGIN SELECT RAISE(ABORT,'unexpected repeated save'); END;"); err != nil {
 				t.Fatal(err)
@@ -77,8 +117,7 @@ func TestMovieNFORetryAfterSave(t *testing.T) {
 					if data, err := os.ReadFile(p.TargetPath); err != nil || string(data) != "New" {
 						t.Fatalf("manual edit lost: %q %v", data, err)
 					}
-				}
-				if change == "library_changed" {
+				} else {
 					if _, err := os.Stat(p.TargetPath); !os.IsNotExist(err) {
 						t.Fatalf("unexpected file: %v", err)
 					}
