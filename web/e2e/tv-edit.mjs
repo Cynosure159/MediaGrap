@@ -1,13 +1,8 @@
 import assert from 'node:assert/strict'
-import { spawn } from 'node:child_process'
-import { once } from 'node:events'
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
-import { createServer } from 'node:net'
-import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { chmodSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
 import test from 'node:test'
-import { setTimeout as delay } from 'node:timers/promises'
-import { chromium } from 'playwright'
+import { startLibrary, waitUntil } from './library.mjs'
 
 function fixture(root) {
   for (const season of [1, 2]) {
@@ -37,62 +32,9 @@ function contents(root) {
     }))
 }
 
-async function waitUntil(ready) {
-  for (let attempt = 0; attempt < 100; attempt++) {
-    if (await ready()) return
-    await delay(100)
-  }
-  assert.fail('MediaGrap or scan did not become ready')
-}
-
-async function startServer(dir, media) {
-  const port = createServer().listen(0, '127.0.0.1')
-  await once(port, 'listening')
-  const address = '127.0.0.1:' + port.address().port
-  port.close()
-  await once(port, 'close')
-  const server = spawn(resolve('../bin/mediagrap'), [], {
-    env: {
-      MEDIAGRAP_MEDIA_ROOTS: media,
-      MEDIAGRAP_CONFIG_DIR: join(dir, 'config'),
-      MEDIAGRAP_CACHE_DIR: join(dir, 'cache'),
-      MEDIAGRAP_FFPROBE_PATH: 'off',
-      MEDIAGRAP_LISTEN: address,
-    },
-    stdio: ['ignore', 'ignore', 'inherit'],
-  })
-  await once(server, 'spawn')
-  return { server, baseURL: 'http://' + address }
-}
-
 test('TV edits from the embedded inspector through SQLite and NFO', { timeout: 60_000 }, async t => {
-  const dir = mkdtempSync(join(realpathSync(tmpdir()), 'mediagrap-tv-'))
-  const media = join(dir, 'library')
-  fixture(media)
+  const { page, media, api, headers, errors } = await startLibrary(t, fixture)
   const files = contents(media)
-  const { server, baseURL } = await startServer(dir, media)
-  let browser
-  t.after(async () => {
-    await browser?.close()
-    if (server.kill()) await once(server, 'exit')
-    chmodSync(media, 0o700)
-    rmSync(dir, { recursive: true })
-  })
-  await waitUntil(async () => (await fetch(baseURL + '/readyz').catch(() => null))?.ok)
-  browser = await chromium.launch()
-  const page = await browser.newPage({ baseURL, viewport: { width: 1366, height: 850 }, serviceWorkers: 'block' })
-  page.setDefaultTimeout(6000)
-  const errors = []
-  page.on('pageerror', error => errors.push(error.message))
-  const api = async (path, options = {}) => {
-    const result = await page.request.fetch('/api/v1/' + path, { failOnStatusCode: true, ...options })
-    return result.json()
-  }
-  const { csrfToken } = await api('setup', { method: 'POST', data: { username: 'tester', password: crypto.randomUUID() } })
-  const headers = { 'X-CSRF-Token': csrfToken }
-  const source = await api('sources', { method: 'POST', headers, data: { name: 'Shows', rootPath: media } })
-  const job = await api(`sources/${source.id}/scans`, { method: 'POST', headers })
-  await waitUntil(async () => (await api('jobs/' + job.id)).state === 'succeeded')
   const { items } = await api('tv/shows')
   const show = items.find(item => item.relativePath === 'Fog')
   const flat = items.find(item => item.relativePath === 'Flat')
@@ -214,6 +156,13 @@ test('TV edits from the embedded inspector through SQLite and NFO', { timeout: 6
   assert.match(await dialog.locator('.target-path').textContent(), /Fog\.S01E03\.nfo$/)
   const xml = await dialog.locator('code').textContent()
   assert.match(xml, /Rock &amp; roll/)
+  await button('磁盘原文').click()
+  assert.equal(await dialog.locator('code').textContent(), files[join(media, 'Fog', 'Season 01', 'Fog.S01E03.nfo')])
+  await button('差异').click()
+  assert.match(await dialog.locator('del').textContent(), /Episode plot/)
+  assert.match(await dialog.locator('ins').textContent(), /Rock &amp; roll/)
+  await button('拟写内容').click()
+  await dialog.focus()
   assert.match(xml, /<runtime>45<\/runtime>/)
   assert.match(xml, /<director>Lin<\/director><uniqueid type="tmdb">103<\/uniqueid>/)
   assert.ok(await dialog.evaluate(node => node.getBoundingClientRect().right <= innerWidth))

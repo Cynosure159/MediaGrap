@@ -8,6 +8,7 @@
     "build": "vue-tsc --build && vite build",
     "preview": "vite preview",
     "test": "vitest run",
+    "test:nfo": "node --test e2e/movie-nfo.mjs e2e/tv-edit.mjs",
     "test:tv-edit": "node --test e2e/tv-edit.mjs",
     "typecheck": "vue-tsc --build"
   },
