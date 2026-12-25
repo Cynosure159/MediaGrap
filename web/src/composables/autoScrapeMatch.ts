@@ -1,4 +1,11 @@
-import type { Candidate } from '@/api/types'
+import type { Candidate, TVShow } from '@/api/types'
+
+export function directWriteLabel(labels: Record<string, string>, show?: TVShow) {
+  if (!show) return labels.nfoDirectMovie || 'Write 1 movie NFO now'
+  // The catalog counts episode files, including one file per multi-episode range.
+  const count = 1 + show.seasonCount + show.episodeCount
+  return (labels.nfoDirectShow || 'Full show · Write {count} NFOs now').replace('{count}', String(count))
+}
 
 function normalizeTitle(value: string): string {
   return value

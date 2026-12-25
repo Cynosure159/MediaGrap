@@ -85,6 +85,14 @@ const selectedUnitSeasonEpisodes = computed(() =>
   props.selection?.kind === 'season' ? (seasonsMap.value.get(props.selection.seasonNumber) ?? []) : []
 )
 
+const directWrite = computed(() => {
+  if (props.selection?.kind === 'episode') return props.labels.nfoDirectEpisode
+  if (props.selection?.kind === 'season') {
+    return props.labels.nfoDirectSeason.replace('{count}', String(1 + selectedUnitSeasonEpisodes.value.length))
+  }
+  return ''
+})
+
 const seasonName = (number: number) => (props.labels.seasonFormat || 'Season {n}').replace('{n}', String(number))
 const { draft, draftIsDirty, resetDraft, refreshDraft, markSaved } = useTVEditDraft(() => props.selection, () => detail.value, seasonName)
 const nfoWarning = computed(() => {
@@ -699,7 +707,10 @@ const canWrite = computed(() => Boolean(detail.value?.writable && !mutationsBloc
               <button v-if="isEditing" class="tv-edit-action btn btn-primary" :disabled="isSaving || !canSave" @click="submitEdit('save')">{{ labels.saveToLibrary }}</button>
               <button v-if="isEditing" class="tv-edit-action btn btn-outline" :disabled="isSaving || !canSave || !canWrite" @click="submitEdit('preview')">{{ labels.previewTvNfo }}</button>
               <button v-if="isEditing" class="tv-edit-action btn btn-outline" :disabled="isSaving" @click="cancelEditing">{{ labels.cancel }}</button>
-              <button :class="['btn', isEditing || seasonPanelOpen || !primaryHeroAction ? 'btn-outline' : 'btn-primary']" :disabled="isSaving || !canWrite" @click="handleScrape()">{{ labels.scrape }}</button>
+              <button :class="['btn', isEditing || seasonPanelOpen || !primaryHeroAction ? 'btn-outline' : 'btn-primary', { 'direct-scrape': directWrite }]" :disabled="isSaving || !canWrite" @click="handleScrape()">
+                <span>{{ labels.scrape }}</span>
+                <small v-if="directWrite">{{ directWrite }}</small>
+              </button>
               <button v-if="!isEditing" class="btn btn-outline" :disabled="isSaving || mutationsBlocked" @click="startEditing">{{ labels.edit }}</button>
               <button v-if="!isEditing" class="btn btn-outline" :aria-pressed="isLocked" :title="labels.temporaryMetadataMarkerHelp" @click="isLocked = !isLocked">{{ labels.temporaryMetadataMarker }}</button>
               <button v-if="selection?.kind === 'season'" class="btn btn-outline" aria-controls="season-jobs" :aria-expanded="seasonPanelOpen" @click="seasonPanelOpen = !seasonPanelOpen">{{ labels.tvJobTitle }}</button>
@@ -806,7 +817,7 @@ const canWrite = computed(() => Boolean(detail.value?.writable && !mutationsBloc
       :item-title="detail.metadata.title || detail.show.titleHint"
       :item-year="detail.metadata.year ?? detail.show.yearHint"
       :labels="labels"
-      media-type="tv"
+      :show="detail.show"
       :disabled="!canWrite || isSaving"
       @close="showScraperModal = false"
       @select="handleScrape"
@@ -905,7 +916,9 @@ const canWrite = computed(() => Boolean(detail.value?.writable && !mutationsBloc
   to { transform: rotate(360deg); }
 }
 
- .tv-hero-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.tv-hero-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.direct-scrape { flex-direction: column; gap: 1px; min-height: 44px; }
+.direct-scrape small { font-weight: 500; }
 .tv-back { display: none; }
 @media (max-width: 760px) { .tv-edit-action { display: none; } .tv-back { display: inline-flex; align-self: flex-start; } }
 

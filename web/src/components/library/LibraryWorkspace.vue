@@ -6,6 +6,8 @@ import MovieInspector from './MovieInspector.vue'
 import TVShowCatalog from './TVShowCatalog.vue'
 import TVShowInspector from './TVShowInspector.vue'
 import ScraperModal from './ScraperModal.vue'
+import NfoWriteStatus from './NfoWriteStatus.vue'
+import { nfoMessage, nfoResult, useNfoWrite } from '@/composables/useNfoWrite'
 import { pickConfidentCandidate } from '@/composables/autoScrapeMatch'
 import * as api from '@/api/library'
 import type { Candidate, MediaItem, TVSelection, TVShow, CatalogOptions } from '@/api/library'
@@ -32,15 +34,11 @@ const emit = defineEmits<{
 const catalogExpanded = shallowRef(false)
 const query = shallowRef('')
 const submittingScans = shallowRef(false)
-const statusNotice = shallowRef<string | null>(null)
 const catalogRevision = shallowRef(0)
-const contextScraper = shallowRef<{
-  mediaType: 'movie' | 'tv'
-  itemId: number
-  itemTitle: string
-  itemYear?: number | null
-  initialCandidates?: Candidate[]
-} | null>(null)
+type CatalogItem = MediaItem | TVShow
+const contextScraper = shallowRef<{ item: CatalogItem; initialCandidates?: Candidate[] } | null>(null)
+const { outcome, retryFile } = useNfoWrite(() => props.csrfToken)
+const writeTarget = shallowRef<{ item: CatalogItem; title: string } | null>(null)
 const applyingCandidate = shallowRef(false)
 let scrapeGeneration = 0
 onBeforeUnmount(() => { scrapeGeneration++ })
@@ -51,7 +49,12 @@ const selectedTvSelection = computed(() => props.selectedTvSelection ?? null)
 const activeTab = computed(() => props.activeTab ?? 'overview')
 const hasSelection = computed(() => props.mediaKind === 'shows' ? selectedTvSelection.value !== null : selectedMovieId.value !== null)
 
-watch([selectedMovieId, selectedTvSelection], () => { catalogExpanded.value = false })
+watch([() => props.mediaKind, selectedMovieId, selectedTvSelection], () => {
+  catalogExpanded.value = false
+  // A delayed search must not initiate a write after navigation.
+  scrapeGeneration++
+  contextScraper.value = null
+})
 
 const { scanning, scanRevision, sourceItems, mediaItems, mediaTotal, mediaLoading, mediaError, mediaHasMore, loadMoreMedia, refreshMedia, refreshTVShows, tvShowItems, jobItems, error, sourcesLoaded, sourcesError, hasSources, refresh, scan: queueScan } = useLibrary(() => props.csrfToken)
 const activeJobs = computed(() => jobItems.value.filter(job => job.state === 'queued' || job.state === 'running'))
@@ -101,7 +104,7 @@ async function copyPath(path: string) {
 
 async function removeMovieRecord(id: number) {
   scrapeGeneration++
-  statusNotice.value = null
+  if (writeTarget.value?.item.id === id) outcome.value = null
   error.value = null
   try {
     await api.deleteMediaItem(props.csrfToken, id)
@@ -114,7 +117,7 @@ async function removeMovieRecord(id: number) {
 
 async function removeTvShowRecord(showId: number) {
   scrapeGeneration++
-  statusNotice.value = null
+  if (writeTarget.value?.item.id === showId) outcome.value = null
   error.value = null
   try {
     await api.deleteTVShow(props.csrfToken, showId)
@@ -127,7 +130,7 @@ async function removeTvShowRecord(showId: number) {
 
 async function removeTvEpisodeRecord(episodeId: number, showId: number) {
   scrapeGeneration++
-  statusNotice.value = null
+  if (writeTarget.value?.item.id === showId) outcome.value = null
   error.value = null
   try {
     await api.deleteMediaItem(props.csrfToken, episodeId)
@@ -145,71 +148,79 @@ async function removeTvEpisodeRecord(episodeId: number, showId: number) {
   }
 }
 
-type ScrapeType = 'movie' | 'tv'
-
-function scrapeBlocked(mediaType: ScrapeType, id: number) {
+function scrapeBlocked(item: CatalogItem) {
   if (applyingCandidate.value) return true
-  if (mediaType === 'movie') return selectedMovieId.value === id && movieInspector.value?.scrapeBlocked
-  return selectedTvSelection.value?.showId === id && tvInspector.value?.scrapeBlocked
+  if ('seasonCount' in item) return selectedTvSelection.value?.showId === item.id && tvInspector.value?.scrapeBlocked
+  return selectedMovieId.value === item.id && movieInspector.value?.scrapeBlocked
 }
 
-function openScraper(mediaType: ScrapeType, item: MediaItem | TVShow, initialCandidates?: Candidate[]) {
-  if (scrapeBlocked(mediaType, item.id)) return
+function openScraper(item: CatalogItem, initialCandidates?: Candidate[]) {
+  if (scrapeBlocked(item)) return
   scrapeGeneration++
-  contextScraper.value = {
-    mediaType,
-    itemId: item.id,
-    itemTitle: item.title || item.titleHint,
-    itemYear: item.year ?? item.yearHint,
-    initialCandidates,
+  contextScraper.value = { item, initialCandidates }
+}
+
+async function refreshWrittenItem(item: CatalogItem) {
+  if ('seasonCount' in item) {
+    await refreshTVShows(query.value)
+    if (selectedTvSelection.value?.showId === item.id) catalogRevision.value++
+  } else {
+    await refreshMedia(query.value)
+    if (selectedMovieId.value === item.id) catalogRevision.value++
   }
 }
 
-async function applyScrapedCandidate(mediaType: ScrapeType, itemId: number, candidate: Candidate, autoMatched = false) {
-  if (scrapeBlocked(mediaType, itemId)) return
+async function applyScrapedCandidate(item: CatalogItem, candidate: Candidate, autoMatched = false) {
+  if (scrapeBlocked(item)) return
+  scrapeGeneration++
   applyingCandidate.value = true
   const modal = contextScraper.value
   error.value = null
-  statusNotice.value = null
+  outcome.value = null
   try {
-    if (mediaType === 'tv') {
-      await api.selectTVShowCandidate(props.csrfToken, itemId, candidate.id)
-      await refreshTVShows(query.value)
-      if (selectedTvSelection.value?.showId === itemId) catalogRevision.value += 1
-    } else {
-      await api.selectCandidate(props.csrfToken, itemId, candidate.id)
-      await refreshMedia(query.value)
-      if (selectedMovieId.value === itemId) catalogRevision.value += 1
-    }
-    if (autoMatched) {
-      const yearLabel = candidate.year ? ` (${candidate.year})` : ''
-      statusNotice.value = `${props.labels.autoScrapeMatched || 'Auto-matched'}: ${candidate.title}${yearLabel}`
-    }
+    const select = 'seasonCount' in item ? api.selectTVShowCandidate : api.selectCandidate
+    const result = await nfoResult(select(props.csrfToken, item.id, candidate.id))
+    const match = autoMatched ? props.labels.autoScrapeMatched + ' · ' : ''
+    const year = candidate.year ? ` (${candidate.year})` : ''
+    writeTarget.value = { item, title: `${match}${candidate.title}${year} · ${item.relativePath}` }
+    outcome.value = result
+    await refreshWrittenItem(item)
   } catch (caught) {
-    error.value = caught instanceof Error ? caught.message : 'Unable to scrape item'
+    error.value = nfoMessage(caught, props.labels)
   } finally {
     applyingCandidate.value = false
     if (contextScraper.value === modal) contextScraper.value = null
   }
 }
 
-async function autoScrape(mediaType: ScrapeType, item: MediaItem | TVShow) {
-  if (scrapeBlocked(mediaType, item.id)) return
+async function retryWrite(file: api.NfoResult) {
+  const item = writeTarget.value?.item
+  if (!item || scrapeBlocked(item)) return
+  scrapeGeneration++
+  applyingCandidate.value = true
+  try {
+    if (await retryFile(file)) await refreshWrittenItem(item)
+  } finally {
+    applyingCandidate.value = false
+  }
+}
+
+async function autoScrape(item: CatalogItem) {
+  if (scrapeBlocked(item)) return
   const generation = ++scrapeGeneration
   error.value = null
-  statusNotice.value = null
   try {
     const title = item.title || item.titleHint
     const year = item.year ?? item.yearHint
-    const searchCandidates = mediaType === 'movie' ? api.candidates : api.tvShowCandidates
+    const searchCandidates = 'seasonCount' in item ? api.tvShowCandidates : api.candidates
     const res = await searchCandidates(item.id, title)
     if (generation !== scrapeGeneration) return
     const list = res.items || []
     const match = pickConfidentCandidate(list, title, year)
     if (match) {
-      await applyScrapedCandidate(mediaType, item.id, match, true)
+      await applyScrapedCandidate(item, match, true)
     } else {
-      openScraper(mediaType, item, list)
+      openScraper(item, list)
     }
   } catch (caught) {
     if (generation === scrapeGeneration) error.value = caught instanceof Error ? caught.message : 'Unable to search candidates'
@@ -224,7 +235,8 @@ onMounted(async () => {
 <template>
   <div class="workspace-shell">
     <p v-if="error" class="workspace-alert" role="alert">{{ error }}</p>
-    <p v-else-if="statusNotice" class="workspace-notice" role="status">{{ statusNotice }}</p>
+    <NfoWriteStatus v-if="outcome && writeTarget" :outcome="outcome" :title="writeTarget.title"
+      :labels="labels" :disabled="!!scrapeBlocked(writeTarget.item)" @retry="retryWrite" @dismiss="outcome = null" />
     <!-- Sources are still loading or failed to load: never show onboarding. -->
     <div v-if="!sourcesLoaded && !hasSources && !hasSelection" class="source-onboarding" role="status">
       <div v-if="sourcesError" class="onboarding-card source-load-state">
@@ -270,8 +282,8 @@ onMounted(async () => {
           @search="search"
           @select="emit('selectMovie', $event)"
           @open-tab="(id, tab) => emit('selectMovie', id, tab)"
-          @scrape="openScraper('movie', $event)"
-          @auto-scrape="autoScrape('movie', $event)"
+          @scrape="openScraper"
+          @auto-scrape="autoScrape"
           @delete="removeMovieRecord"
           @copy-path="copyPath"
           @scan="scanSources"
@@ -303,8 +315,8 @@ onMounted(async () => {
           @search="search"
           @select="emit('selectTvSelection', $event)"
           @open-tab="(selection, tab) => emit('selectTvSelection', selection, tab)"
-          @scrape-show="openScraper('tv', $event)"
-          @auto-scrape-show="autoScrape('tv', $event)"
+          @scrape-show="openScraper"
+          @auto-scrape-show="autoScrape"
           @delete-show="removeTvShowRecord"
           @delete-episode="removeTvEpisodeRecord"
           @copy-path="copyPath"
@@ -327,15 +339,15 @@ onMounted(async () => {
 
     <ScraperModal
       v-if="contextScraper"
-      :key="`${contextScraper.mediaType}-${contextScraper.itemId}`"
-      :item-id="contextScraper.itemId"
-      :item-title="contextScraper.itemTitle"
-      :item-year="contextScraper.itemYear"
-      :disabled="!!scrapeBlocked(contextScraper.mediaType, contextScraper.itemId)"
+      :key="contextScraper.item.id"
+      :item-id="contextScraper.item.id"
+      :item-title="contextScraper.item.title || contextScraper.item.titleHint"
+      :item-year="contextScraper.item.year ?? contextScraper.item.yearHint"
+      :disabled="!!scrapeBlocked(contextScraper.item)"
       :initial-candidates="contextScraper.initialCandidates"
-      :media-type="contextScraper.mediaType"
+      :show="'seasonCount' in contextScraper.item ? contextScraper.item : undefined"
       :labels="labels"
-      @select="applyScrapedCandidate(contextScraper.mediaType, contextScraper.itemId, $event)"
+      @select="applyScrapedCandidate(contextScraper.item, $event)"
       @close="contextScraper = null"
     />
   </div>
@@ -361,16 +373,6 @@ onMounted(async () => {
   overflow-wrap: anywhere;
   color: var(--error, #ffb4ab);
   background: var(--surface-container, #191f31);
-}
-
-.workspace-notice {
-  flex: none;
-  margin: 0;
-  padding: 8px 12px;
-  font-size: 12px;
-  color: var(--secondary, #4edea3);
-  background: var(--surface-container, #191f31);
-  border-bottom: 1px solid var(--outline-variant, #2e3447);
 }
 
 .split-pane-layout {

@@ -4,6 +4,7 @@ import * as api from '@/api/library'
 import type { Job, TVSelection, TVShow, TVShowDetail } from '@/api/library'
 import TVShowTreeItem from './TVShowTreeItem.vue'
 import { useDismissiblePopover } from '@/composables/useDismissiblePopover'
+import { directWriteLabel } from '@/composables/autoScrapeMatch'
 import { useCatalogSort, showSorts } from '@/composables/catalogSort'
 import SearchBar from '@/components/common/SearchBar.vue'
 import CatalogContextMenu, { type ContextMenuItem } from './CatalogContextMenu.vue'
@@ -179,7 +180,7 @@ const contextMenuItems = computed<ContextMenuItem[]>(() => {
   if (target.kind === 'show') {
     const isExpanded = expandedShowIds.has(target.show.id)
     return [
-      { id: 'autoScrapeShow', label: props.labels.contextAutoScrape || 'Auto-scrape' },
+      { id: 'autoScrapeShow', label: props.labels.contextAutoScrape || 'Auto-scrape', hint: directWriteLabel(props.labels, target.show) },
       { id: 'scrapeShow', label: props.labels.contextScrape || 'Scrape' },
       { id: 'overview', label: props.labels.contextOpenOverview || 'Open overview', dividerBefore: true },
       { id: 'toggle', label: isExpanded ? (props.labels.contextCollapseSeasons || 'Collapse seasons') : (props.labels.contextExpandSeasons || 'Expand seasons') },

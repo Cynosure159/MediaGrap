@@ -26,7 +26,9 @@ export const inspectorStubs = {
 }
 
 export function heroButton(wrapper: VueWrapper, label: string) {
-  const button = wrapper.get('.inspector-hero').findAll('button').find(button => button.text() === label)
+  const button = wrapper.get('.inspector-hero').findAll('button').find(button =>
+    button.text() === label || button.element.querySelector('span')?.textContent === label,
+  )
   if (!button) throw new Error(`Missing Hero button: ${label}`)
   return button
 }

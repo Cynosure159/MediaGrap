@@ -2,6 +2,7 @@
 import { computed, shallowRef, watch, onMounted, onBeforeUnmount, nextTick } from 'vue'
 import type { Job, MediaItem, CatalogOptions } from '@/api/library'
 import { useDismissiblePopover } from '@/composables/useDismissiblePopover'
+import { directWriteLabel } from '@/composables/autoScrapeMatch'
 import { useCatalogSort, movieSorts } from '@/composables/catalogSort'
 import SearchBar from '@/components/common/SearchBar.vue'
 import CatalogContextMenu, { type ContextMenuItem } from './CatalogContextMenu.vue'
@@ -172,7 +173,7 @@ const contextMenu = shallowRef<{ x: number; y: number; item: MediaItem } | null>
 const contextMenuItems = computed<ContextMenuItem[]>(() => {
   if (!contextMenu.value) return []
   return [
-    { id: 'autoScrape', label: props.labels.contextAutoScrape || 'Auto-scrape' },
+    { id: 'autoScrape', label: props.labels.contextAutoScrape || 'Auto-scrape', hint: directWriteLabel(props.labels) },
     { id: 'scrape', label: props.labels.contextScrape || 'Scrape' },
     { id: 'overview', label: props.labels.contextOpenOverview || 'Open overview', dividerBefore: true },
     { id: 'artwork', label: props.labels.contextOpenArtwork || 'Artwork' },
