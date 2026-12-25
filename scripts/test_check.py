@@ -202,7 +202,9 @@ class CheckTests(unittest.TestCase):
         workflow = (ROOT / ".github/workflows/ci.yml").read_text()
         verify = workflow.split("  verify:\n", 1)[1].split("\n  docker:\n", 1)[0]
         runs = [line.strip() for line in verify.splitlines() if line.strip().startswith("run:")]
-        self.assertEqual(runs, ["run: npm --prefix web ci", "run: make check"])
+        self.assertEqual(runs, ["run: npm --prefix web ci", "run: make check", "run: |"])
+        self.assertIn("web/node_modules/.bin/playwright install --with-deps --only-shell chromium", verify)
+        self.assertIn("make build\n          npm --prefix web run test:tv-edit", verify)
         self.assertIn("name: Go and web checks", verify)
         self.assertIn('node-version: "24.15.0"', verify)
         self.assertIn("go-version-file: go.mod", verify)

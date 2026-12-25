@@ -28,8 +28,15 @@ type TVRecord struct {
 	Status        string             `json:"status"`
 	Network       string             `json:"network"`
 	Cast          []Person           `json:"cast"`
+	Seasons       []TVSeasonDetails  `json:"seasons"`
 	Episodes      []TVEpisodeDetails `json:"episodes"`
 	UpdatedAt     string             `json:"updatedAt"`
+}
+
+type TVSeasonDetails struct {
+	SeasonNumber int    `json:"seasonNumber"`
+	Title        string `json:"title"`
+	Overview     string `json:"overview"`
 }
 
 func (s *Service) SearchTV(ctx context.Context, query string, year *int) ([]Candidate, error) {
@@ -81,11 +88,14 @@ func (s *Service) SelectTV(ctx context.Context, showID int64, providerID string,
 // one atomic Kodi NFO write for every supplied show, season, and episode target.
 // Image files are deliberately outside this operation.
 func (s *Service) SelectTVAndWrite(ctx context.Context, showID int64, providerID string, seasons []int, inputs []TVNFOInput, writable bool, allowed func(string) bool) (TVRecord, error) {
+	if !writable {
+		return TVRecord{}, errors.New("the media source is read-only")
+	}
 	record, err := s.SelectTV(ctx, showID, providerID, seasons)
 	if err != nil {
 		return TVRecord{}, err
 	}
-	plans, err := s.PreviewTVNFO(ctx, record, inputs, writable)
+	plans, err := s.previewTVNFO(ctx, record, inputs, nil)
 	if err != nil {
 		return TVRecord{}, err
 	}
@@ -101,12 +111,15 @@ func (s *Service) SelectTVAndWrite(ctx context.Context, showID int64, providerID
 // ScrapeTVSeasonAndWrite refreshes only one indexed season. It retains show and
 // other-season metadata, then writes only that season's NFO and episode NFOs.
 func (s *Service) ScrapeTVSeasonAndWrite(ctx context.Context, showID int64, seasonNumber int, inputs []TVNFOInput, writable bool, allowed func(string) bool) (TVRecord, error) {
+	if !writable {
+		return TVRecord{}, errors.New("the media source is read-only")
+	}
 	s.logger.Info("TMDb TV season scrape started", "show_id", showID, "season_number", seasonNumber)
 	saved, err := s.ScrapeTVMetadata(ctx, showID, seasonNumber, nil)
 	if err != nil {
 		return TVRecord{}, err
 	}
-	plans, err := s.PreviewTVNFO(ctx, saved, inputs, writable)
+	plans, err := s.previewTVNFO(ctx, saved, inputs, nil)
 	if err != nil {
 		return TVRecord{}, err
 	}
@@ -122,11 +135,14 @@ func (s *Service) ScrapeTVSeasonAndWrite(ctx context.Context, showID int64, seas
 // ScrapeTVEpisodeAndWrite refreshes a single indexed episode without changing
 // the rest of the show. The owning show must already be matched to TMDb.
 func (s *Service) ScrapeTVEpisodeAndWrite(ctx context.Context, showID int64, seasonNumber int, episodeNumber int, input TVNFOInput, writable bool, allowed func(string) bool) (TVRecord, error) {
+	if !writable {
+		return TVRecord{}, errors.New("the media source is read-only")
+	}
 	saved, err := s.ScrapeTVMetadata(ctx, showID, seasonNumber, &episodeNumber)
 	if err != nil {
 		return TVRecord{}, err
 	}
-	plans, err := s.PreviewTVNFO(ctx, saved, []TVNFOInput{input}, writable)
+	plans, err := s.previewTVNFO(ctx, saved, []TVNFOInput{input}, nil)
 	if err != nil {
 		return TVRecord{}, err
 	}
@@ -141,48 +157,88 @@ func (s *Service) TVRecord(ctx context.Context, showID int64) (TVRecord, error) 
 	return s.repo.GetTVRecord(ctx, showID)
 }
 
-// ReadExistingTVNFO reads existing Kodi show and episode NFOs without
-// persisting or changing them. It is used only when no selected draft exists.
-func (s *Service) ReadExistingTVNFO(showID int64, inputs []TVNFOInput) (TVRecord, bool, error) {
-	record := normalizedTV(TVRecord{ShowID: showID, Provider: "nfo"})
+type TVNFOWarning struct {
+	Kind         string `json:"kind"`
+	SeasonNumber int    `json:"seasonNumber"`
+	MediaItemID  int64  `json:"mediaItemId"`
+}
+
+// ReadExistingTVNFO fills unsaved scopes independently. A broken sidecar must
+// not prevent opening the rest of the show.
+func (s *Service) ReadExistingTVNFO(record TVRecord, inputs []TVNFOInput) (TVRecord, bool, []TVNFOWarning) {
+	seenSeasons := make(map[int]bool)
+	for _, season := range record.Seasons {
+		seenSeasons[season.SeasonNumber] = true
+	}
 	seenEpisodes := make(map[[2]int]bool)
+	for _, episode := range record.Episodes {
+		seenEpisodes[[2]int{episode.SeasonNumber, episode.EpisodeNumber}] = true
+	}
+	var warnings []TVNFOWarning
 	found := false
 	for _, input := range inputs {
-		contents, exists, err := readRegularNFO(input.TargetPath)
-		if err != nil {
-			return TVRecord{}, false, err
-		}
-		if !exists {
+		key := [2]int{input.SeasonNumber, input.EpisodeNumber}
+		if input.Kind == "show" && record.Title != "" ||
+			input.Kind == "season" && seenSeasons[input.SeasonNumber] ||
+			input.Kind == "episode" && seenEpisodes[key] {
 			continue
 		}
-		switch input.Kind {
-		case "show":
-			show, err := nfo.ParseTVShow(contents)
-			if err != nil {
-				return TVRecord{}, false, fmt.Errorf("parse existing TV show NFO: %w", err)
-			}
-			if strings.TrimSpace(show.Title) == "" {
-				continue
-			}
-			record.Title, record.OriginalTitle, record.Year, record.Overview = show.Title, show.OriginalTitle, show.Year, show.Plot
-			record.ProviderID, record.TVDBID, record.Genres, record.PosterURL, record.BackdropURL = show.TMDbID, show.TVDBID, show.Genres, show.PosterURL, show.BackdropURL
-			record.Rating, record.Votes, record.Status, record.Network, record.Cast = show.Rating, show.Votes, show.Status, show.Network, metadataPeople(show.Cast)
+		loaded, err := readTVSidecar(&record, input)
+		if err != nil {
+			s.logger.Warn("TV NFO unavailable", "show_id", record.ShowID, "kind", input.Kind, "media_item_id", input.MediaItemID, "error", err)
+			warnings = append(warnings, TVNFOWarning{Kind: input.Kind, SeasonNumber: input.SeasonNumber, MediaItemID: input.MediaItemID})
+			continue
+		}
+		if loaded {
 			found = true
-		case "episode":
-			episode, err := nfo.ParseEpisode(contents)
-			if err != nil {
-				return TVRecord{}, false, fmt.Errorf("parse existing episode NFO: %w", err)
+			switch input.Kind {
+			case "season":
+				seenSeasons[input.SeasonNumber] = true
+			case "episode":
+				seenEpisodes[key] = true
 			}
-			key := [2]int{episode.Season, episode.Episode}
-			if seenEpisodes[key] {
-				continue
-			}
-			seenEpisodes[key] = true
-			record.Episodes = append(record.Episodes, TVEpisodeDetails{SeasonNumber: episode.Season, EpisodeNumber: episode.Episode, Title: episode.Title, Overview: episode.Plot, AirDate: episode.AirDate, RuntimeMinutes: episode.Runtime, StillURL: episode.StillURL})
-			found = true
 		}
 	}
-	return record, found, nil
+	return normalizedTV(record), found, warnings
+}
+
+func readTVSidecar(record *TVRecord, input TVNFOInput) (bool, error) {
+	contents, exists, err := readRegularNFO(input.TargetPath)
+	if err != nil || !exists || len(contents) == 0 {
+		return false, err
+	}
+	switch input.Kind {
+	case "show":
+		show, err := nfo.ParseTVShow(contents)
+		if err != nil {
+			return false, fmt.Errorf("parse existing TV show NFO: %w", err)
+		}
+		record.Title, record.OriginalTitle, record.Year, record.Overview = show.Title, show.OriginalTitle, show.Year, show.Plot
+		record.Provider = "nfo"
+		record.ProviderID, record.TVDBID, record.Genres, record.PosterURL, record.BackdropURL = show.TMDbID, show.TVDBID, show.Genres, show.PosterURL, show.BackdropURL
+		record.Rating, record.Votes, record.Status, record.Network, record.Cast = show.Rating, show.Votes, show.Status, show.Network, metadataPeople(show.Cast)
+	case "season":
+		season, err := nfo.ParseSeason(contents)
+		if err != nil {
+			return false, fmt.Errorf("parse existing season NFO: %w", err)
+		}
+		if season.Season != input.SeasonNumber {
+			return false, errors.New("existing NFO belongs to another season")
+		}
+		record.Seasons = append(record.Seasons, TVSeasonDetails{SeasonNumber: season.Season, Title: season.Title, Overview: season.Plot})
+	case "episode":
+		episode, err := nfo.ParseEpisode(contents)
+		if err != nil {
+			return false, fmt.Errorf("parse existing episode NFO: %w", err)
+		}
+		if episode.Season != input.SeasonNumber || episode.Episode != input.EpisodeNumber {
+			return false, errors.New("existing NFO belongs to another episode")
+		}
+		record.Episodes = append(record.Episodes, TVEpisodeDetails{SeasonNumber: episode.Season, EpisodeNumber: episode.Episode, Title: episode.Title, Overview: episode.Plot, AirDate: episode.AirDate, RuntimeMinutes: episode.Runtime, StillURL: episode.StillURL})
+	default:
+		return false, errors.New("unknown TV NFO kind")
+	}
+	return true, nil
 }
 
 func readRegularNFO(path string) ([]byte, bool, error) {
@@ -217,6 +273,9 @@ func (s *Service) SaveTV(ctx context.Context, record TVRecord) (TVRecord, error)
 }
 
 func normalizedTV(record TVRecord) TVRecord {
+	if record.Seasons == nil {
+		record.Seasons = []TVSeasonDetails{}
+	}
 	if record.Genres == nil {
 		record.Genres = []string{}
 	}

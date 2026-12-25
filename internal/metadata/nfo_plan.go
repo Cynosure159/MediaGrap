@@ -2,6 +2,7 @@ package metadata
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -15,14 +16,15 @@ import (
 )
 
 type WritePlan struct {
-	ID          string `json:"id"`
-	MediaItemID int64  `json:"mediaItemId"`
-	TargetPath  string `json:"targetPath"`
-	Content     string `json:"content"`
-	State       string `json:"state"`
-	CreatedAt   string `json:"createdAt"`
-	Conflict    bool   `json:"conflict"`
-	WillReplace bool   `json:"willReplace"`
+	TVEdit      *TVEdit `json:"tvEdit,omitempty"`
+	ID          string  `json:"id"`
+	MediaItemID int64   `json:"mediaItemId"`
+	TargetPath  string  `json:"targetPath"`
+	Content     string  `json:"content"`
+	State       string  `json:"state"`
+	CreatedAt   string  `json:"createdAt"`
+	Conflict    bool    `json:"conflict"`
+	WillReplace bool    `json:"willReplace"`
 }
 
 type TVNFOInput struct {
@@ -33,41 +35,57 @@ type TVNFOInput struct {
 	EpisodeNumber int
 }
 
-// PreviewTVNFO creates reviewable, independent write plans for a selected TV
-// show. It does not write any media-side file; callers must apply each plan.
-func (s *Service) PreviewTVNFO(ctx context.Context, record TVRecord, inputs []TVNFOInput, writable bool) ([]WritePlan, error) {
-	if !writable {
-		return nil, errors.New("the media source is read-only")
+func (s *Service) PreviewTVEdit(ctx context.Context, edit TVEdit, input TVNFOInput) ([]WritePlan, error) {
+	record, err := s.tvEditRecord(ctx, edit, input, false)
+	if err != nil {
+		return nil, err
 	}
-	if strings.TrimSpace(record.Title) == "" {
+	return s.previewTVNFO(ctx, record, []TVNFOInput{input}, &edit)
+}
+
+func (s *Service) previewTVNFO(ctx context.Context, record TVRecord, inputs []TVNFOInput, edit *TVEdit) ([]WritePlan, error) {
+	var draft *string
+	if edit != nil {
+		encoded, err := json.Marshal(edit)
+		if err != nil {
+			return nil, err
+		}
+		draft = new(string(encoded))
+	} else if strings.TrimSpace(record.Title) == "" {
 		return nil, errors.New("select TV metadata before creating NFO plans")
 	}
 	plans := make([]WritePlan, 0, len(inputs))
+	targets := make(map[string]bool)
+	for _, input := range inputs {
+		if input.MediaItemID < 1 || strings.TrimSpace(input.TargetPath) == "" {
+			return nil, errors.New("TV NFO target is invalid")
+		}
+		if targets[input.TargetPath] {
+			return nil, errors.New("multiple TV entries share this NFO target")
+		}
+		targets[input.TargetPath] = true
+		content, willReplace, err := tvPlanContent(record, input, edit)
+		if err != nil {
+			return nil, err
+		}
+		if len(content) > tvNFOLimit {
+			return nil, errors.New("TV NFO exceeds the 1 MiB safety limit")
+		}
+		plan := WritePlan{TVEdit: edit, ID: uuid.NewString(), MediaItemID: input.MediaItemID, TargetPath: input.TargetPath, Content: string(content), State: "previewed", CreatedAt: time.Now().UTC().Format(time.RFC3339), WillReplace: willReplace}
+		plans = append(plans, plan)
+	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, err
 	}
 	defer tx.Rollback()
-	for _, input := range inputs {
-		if input.MediaItemID < 1 || strings.TrimSpace(input.TargetPath) == "" {
-			return nil, errors.New("TV NFO target is invalid")
-		}
-		content, buildErr := tvNFOContent(record, input)
-		if buildErr != nil {
-			return nil, buildErr
-		}
-		willReplace, inspectErr := inspectNFOReplacement(input.TargetPath)
-		if inspectErr != nil {
-			return nil, inspectErr
-		}
-		plan := WritePlan{ID: uuid.NewString(), MediaItemID: input.MediaItemID, TargetPath: input.TargetPath, Content: string(content), State: "previewed", CreatedAt: time.Now().UTC().Format(time.RFC3339), WillReplace: willReplace}
-		if _, err := tx.ExecContext(ctx, `INSERT INTO write_plans(id,media_item_id,target_path,content,state) VALUES(?,?,?,?,?)`, plan.ID, plan.MediaItemID, plan.TargetPath, plan.Content, plan.State); err != nil {
+	for _, plan := range plans {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO write_plans(id,media_item_id,target_path,content,state,tv_edit_json) VALUES(?,?,?,?,?,?)`, plan.ID, plan.MediaItemID, plan.TargetPath, plan.Content, plan.State, draft); err != nil {
 			return nil, err
 		}
-		if _, err := tx.ExecContext(ctx, `INSERT INTO audit_entries(action,media_item_id,target_path,detail) VALUES('tv.nfo.preview',?,?,?)`, plan.MediaItemID, plan.TargetPath, "TV NFO save plan created"); err != nil {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO audit_entries(action,show_id,media_item_id,target_path,detail) VALUES('tv.nfo.preview',?,?,?,?)`, record.ShowID, plan.MediaItemID, plan.TargetPath, "TV NFO save plan created"); err != nil {
 			return nil, err
 		}
-		plans = append(plans, plan)
 	}
 	if err := tx.Commit(); err != nil {
 		return nil, err
@@ -76,12 +94,39 @@ func (s *Service) PreviewTVNFO(ctx context.Context, record TVRecord, inputs []TV
 	return plans, nil
 }
 
+func tvPlanContent(record TVRecord, input TVNFOInput, edit *TVEdit) ([]byte, bool, error) {
+	var exists bool
+	var err error
+	if edit != nil {
+		var original []byte
+		original, exists, err = readRegularNFO(input.TargetPath)
+		if err == nil && len(original) != 0 {
+			content, err := nfo.EditTVText(original, nfo.TVTextEdit{Kind: input.Kind, Season: input.SeasonNumber, Episode: input.EpisodeNumber, Title: edit.Title, Plot: edit.Overview})
+			return content, true, err
+		}
+	} else {
+		exists, err = inspectNFOReplacement(input.TargetPath)
+	}
+	if err != nil {
+		return nil, false, err
+	}
+	content, err := tvNFOContent(record, input)
+	return content, exists, err
+}
+
 func tvNFOContent(record TVRecord, input TVNFOInput) ([]byte, error) {
 	switch input.Kind {
 	case "show":
 		return nfo.WriteTVShow(nfo.TVShow{Title: record.Title, OriginalTitle: record.OriginalTitle, Year: record.Year, Plot: record.Overview, Genres: record.Genres, TMDbID: record.ProviderID, TVDBID: record.TVDBID, PosterURL: record.PosterURL, BackdropURL: record.BackdropURL, Rating: record.Rating, Votes: record.Votes, Status: record.Status, Network: record.Network, Cast: kodiPeople(record.Cast)})
 	case "season":
-		return nfo.WriteSeason(fmt.Sprintf("Season %d", input.SeasonNumber), input.SeasonNumber)
+		season := nfo.Season{Title: fmt.Sprintf("Season %d", input.SeasonNumber), Season: input.SeasonNumber}
+		for _, saved := range record.Seasons {
+			if saved.SeasonNumber == input.SeasonNumber {
+				season.Title, season.Plot = saved.Title, saved.Overview
+				break
+			}
+		}
+		return nfo.WriteSeason(season)
 	case "episode":
 		for _, episode := range record.Episodes {
 			if episode.SeasonNumber == input.SeasonNumber && episode.EpisodeNumber == input.EpisodeNumber {
@@ -144,6 +189,10 @@ func (s *Service) Plan(ctx context.Context, id string) (WritePlan, error) {
 	return s.repo.GetWritePlan(ctx, id)
 }
 func (s *Service) Apply(ctx context.Context, id string, allowed func(string) bool) (WritePlan, error) {
+	return s.ApplyBrowserPlan(ctx, id, allowed, nil)
+}
+
+func (s *Service) ApplyBrowserPlan(ctx context.Context, id string, allowed func(string) bool, resolveTV func(context.Context, TVEdit) (TVNFOInput, error)) (WritePlan, error) {
 	release, lockErr := files.LockMutation(ctx)
 	if lockErr != nil {
 		return WritePlan{}, lockErr
@@ -163,7 +212,25 @@ func (s *Service) Apply(ctx context.Context, id string, allowed func(string) boo
 		_ = s.repo.UpdateWritePlanState(ctx, id, "conflicted")
 		return WritePlan{}, errors.New("target NFO is not a regular file and cannot be replaced")
 	}
+	if plan.TVEdit != nil {
+		if resolveTV == nil {
+			return WritePlan{}, errors.New("TV edit confirmation required")
+		}
+		input, err := resolveTV(ctx, *plan.TVEdit)
+		if err != nil {
+			return WritePlan{}, err
+		}
+		if input.MediaItemID != plan.MediaItemID || input.TargetPath != plan.TargetPath || input.EpisodeNumber != plan.TVEdit.EpisodeNumber {
+			return WritePlan{}, errors.New("TV selection changed. Preview again")
+		}
+		if err := s.SaveTVEdit(ctx, *plan.TVEdit, input); err != nil {
+			return WritePlan{}, err
+		}
+	}
 	if err := files.AtomicWriteFile(plan.TargetPath, []byte(plan.Content)); err != nil {
+		if plan.TVEdit != nil {
+			return WritePlan{}, fmt.Errorf("TV metadata saved, NFO write failed: %w", err)
+		}
 		return WritePlan{}, fmt.Errorf("write NFO: %w", err)
 	}
 	if err = s.repo.UpdateWritePlanState(ctx, id, "applied"); err != nil {
@@ -173,7 +240,10 @@ func (s *Service) Apply(ctx context.Context, id string, allowed func(string) boo
 	if plan.WillReplace {
 		detail = "Existing NFO replaced atomically"
 	}
-	_ = s.repo.InsertAuditEntry(ctx, "nfo.apply", plan.MediaItemID, plan.TargetPath, detail)
+	if err = s.repo.InsertAuditEntry(ctx, "nfo.apply", plan.MediaItemID, plan.TargetPath, detail); err != nil {
+		return WritePlan{}, fmt.Errorf("NFO written but audit failed: %w", err)
+	}
+	s.logger.Info("NFO applied", "plan_id", id, "media_item_id", plan.MediaItemID, "replaced", plan.WillReplace)
 	return s.Plan(ctx, id)
 }
 

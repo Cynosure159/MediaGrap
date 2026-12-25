@@ -69,30 +69,26 @@ func (s *server) getTVShow(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "internal_error", "Unable to load TV metadata draft")
 		return
 	}
+	root, err := s.tvSourceRoot(r.Context(), result.Show.SourceID)
+	if err != nil {
+		writeError(w, http.StatusNotFound, "source_not_found", "TV source not found")
+		return
+	}
 	origin := "draft"
-	if metadata.Title == "" {
-		root, rootErr := s.tvSourceRoot(r.Context(), result.Show.SourceID)
-		if rootErr != nil {
-			writeError(w, http.StatusNotFound, "source_not_found", "TV source not found")
-			return
-		}
-		fromNFO, found, readErr := s.metadata.ReadExistingTVNFO(id, tvNFOInputs(root, result))
+	noShow := metadata.Title == ""
+	metadata, found, warnings := s.metadata.ReadExistingTVNFO(metadata, tvNFOInputs(root, result))
+	if noShow {
 		origin = "empty"
-		if readErr != nil {
-			writeError(w, http.StatusBadRequest, "nfo_read_failed", readErr.Error())
-			return
-		}
 		if found {
 			origin = "nfo"
-			metadata = fromNFO
-			if strings.TrimSpace(fromNFO.Title) != "" {
-				if saved, err := s.metadata.SaveTV(r.Context(), fromNFO); err != nil {
-					s.logger.Warn("Unable to cache local TV metadata", "show_id", id, "error", err)
-				} else {
-					metadata = saved
-					if saved.Provider != "nfo" {
-						origin = "draft"
-					}
+		}
+		if metadata.Title != "" {
+			if saved, err := s.metadata.SaveTV(r.Context(), metadata); err != nil {
+				s.logger.Warn("Unable to cache local TV metadata", "show_id", id, "error", err)
+			} else {
+				metadata = saved
+				if saved.Provider != "nfo" {
+					origin = "draft"
 				}
 			}
 		}
@@ -105,7 +101,7 @@ func (s *server) getTVShow(w http.ResponseWriter, r *http.Request) {
 			metadata.BackdropURL = tvArtworkURL(id, asset.ID)
 		}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"show": result.Show, "episodes": result.Episodes, "artwork": result.Artwork, "writable": result.Writable, "metadata": metadata, "metadataOrigin": origin})
+	writeJSON(w, http.StatusOK, map[string]any{"show": result.Show, "episodes": result.Episodes, "artwork": result.Artwork, "writable": result.Writable, "metadata": metadata, "metadataOrigin": origin, "nfoWarnings": warnings})
 }
 
 func tvArtworkURL(showID int64, assetID string) string {
@@ -562,44 +558,6 @@ func seasonsFromEpisodes(episodes []library.TVEpisode) []int {
 		seasons = append(seasons, episode.SeasonNumber)
 	}
 	return seasons
-}
-
-func (s *server) previewTVNFOPlans(w http.ResponseWriter, r *http.Request) {
-	if _, ok := s.requireSession(w, r, true); !ok {
-		return
-	}
-	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
-	if err != nil || id < 1 {
-		writeError(w, http.StatusBadRequest, "invalid_show", "Invalid TV show id")
-		return
-	}
-	detail, err := s.library.TVShow(r.Context(), id)
-	if err != nil {
-		writeError(w, http.StatusNotFound, "show_not_found", "TV show not found")
-		return
-	}
-	metadata, err := s.metadata.TVRecord(r.Context(), id)
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "internal_error", "Unable to load TV metadata")
-		return
-	}
-	root, err := s.tvSourceRoot(r.Context(), detail.Show.SourceID)
-	if err != nil {
-		writeError(w, http.StatusNotFound, "source_not_found", "TV source not found")
-		return
-	}
-	if len(detail.Episodes) == 0 {
-		writeError(w, http.StatusBadRequest, "no_episodes", "No TV episodes are indexed")
-		return
-	}
-	inputs := tvNFOInputs(root, detail)
-	plans, err := s.metadata.PreviewTVNFO(r.Context(), metadata, inputs, detail.Writable)
-	if err != nil {
-		s.logger.Warn("TV NFO preview failed", "show_id", id, "error", err)
-		writeError(w, http.StatusBadRequest, "write_preview_failed", err.Error())
-		return
-	}
-	writeJSON(w, http.StatusCreated, map[string]any{"items": plans})
 }
 
 func tvNFOInputs(root string, detail library.TVShowDetail) []metadata.TVNFOInput {

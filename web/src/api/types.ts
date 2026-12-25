@@ -164,6 +164,7 @@ export interface TVShowDetail {
   writable: boolean;
   metadata: TVMetadata;
   metadataOrigin: "draft" | "nfo" | "empty";
+  nfoWarnings?: { kind: TVSelection["kind"]; seasonNumber: number; mediaItemId: number }[] | null;
 }
 
 export interface TVArtwork {
@@ -171,6 +172,13 @@ export interface TVArtwork {
   kind: "poster" | "fanart" | "image";
   relativePath: string;
 }
+
+export interface TVEditFields {
+  title: string;
+  overview: string;
+}
+
+export type TVEdit = TVSelection & TVEditFields;
 
 export interface TVMetadata {
   showId: number;
@@ -190,6 +198,7 @@ export interface TVMetadata {
   status: string;
   network: string;
   cast: CastMember[];
+  seasons?: (TVEditFields & { seasonNumber: number })[];
   episodes: TVEpisodeMetadata[];
   updatedAt?: string;
 }
@@ -347,6 +356,7 @@ export interface Candidate {
 }
 
 export interface WritePlan {
+  tvEdit?: TVEdit;
   id: string;
   mediaItemId: number;
   targetPath: string;

@@ -28,6 +28,7 @@ const seasons = computed(() => {
   return Array.from(grouped, ([seasonNumber, episodes]) => ({
     seasonNumber,
     episodes,
+    title: props.detail?.metadata.seasons?.find(item => item.seasonNumber === seasonNumber)?.title,
     missingEpisodes: findMissingAiredEpisodes(seasonNumber, episodes, metadata),
   }))
 })
@@ -125,7 +126,7 @@ function isEpisodeActive(seasonNumber: number, episodeId: number): boolean {
       <!-- Seasons & Episodes List -->
       <template v-else>
         <div
-          v-for="{ seasonNumber, episodes, missingEpisodes } in seasons"
+          v-for="{ seasonNumber, title, episodes, missingEpisodes } in seasons"
           :key="seasonNumber"
           class="season-group"
         >
@@ -135,8 +136,8 @@ function isEpisodeActive(seasonNumber: number, episodeId: number): boolean {
             :class="{ 'season-row--active': isSeasonActive(seasonNumber) }"
             @click="emit('select', { kind: 'season', showId: show.id, seasonNumber })"
           >
-            <span class="season-name font-code">
-              {{ (labels.seasonFormat || 'Season {n}').replace('{n}', String(seasonNumber)) }}
+            <span class="season-name font-code" :title="title">
+              {{ (labels.seasonFormat || 'Season {n}').replace('{n}', String(seasonNumber)) }}<template v-if="title && title !== labels.seasonFormat?.replace('{n}', String(seasonNumber))"> · {{ title }}</template>
             </span>
             <span class="season-counts">
               <span
@@ -391,6 +392,9 @@ button.title-primary { padding: 0; max-width: 100%; }
 }
 
 .season-name {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
   font-size: 11px;
   font-weight: 700;
   color: var(--on-surface, #dce1fb);

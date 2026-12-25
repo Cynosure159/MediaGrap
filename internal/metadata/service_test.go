@@ -200,9 +200,9 @@ func TestReadExistingTVNFOUsesShowAndEpisodeSidecars(t *testing.T) {
 	if err := os.WriteFile(episodeNFO, []byte("<episodedetails><title>Local Pilot</title><season>1</season><episode>1</episode></episodedetails>"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	record, found, err := NewService(nil, nil).ReadExistingTVNFO(7, []TVNFOInput{{Kind: "show", TargetPath: showNFO}, {Kind: "episode", TargetPath: episodeNFO}, {Kind: "episode", TargetPath: episodeNFO}})
-	if err != nil || !found || record.Title != "Local Show" || len(record.Episodes) != 1 || record.Episodes[0].Title != "Local Pilot" {
-		t.Fatalf("unexpected record: %#v found=%t err=%v", record, found, err)
+	record, found, warnings := NewService(nil, nil).ReadExistingTVNFO(TVRecord{ShowID: 7}, []TVNFOInput{{Kind: "show", TargetPath: showNFO}, {Kind: "episode", SeasonNumber: 1, EpisodeNumber: 1, TargetPath: episodeNFO}, {Kind: "episode", SeasonNumber: 1, EpisodeNumber: 1, TargetPath: episodeNFO}})
+	if len(warnings) > 0 || !found || record.Title != "Local Show" || len(record.Episodes) != 1 || record.Episodes[0].Title != "Local Pilot" {
+		t.Fatalf("unexpected record: %#v found=%t warnings=%v", record, found, warnings)
 	}
 }
 

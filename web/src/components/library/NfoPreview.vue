@@ -1,13 +1,40 @@
 <script setup lang="ts">
+import { onMounted, onUnmounted, useTemplateRef } from 'vue'
 import type { WritePlan } from '@/api/library'
 
-defineProps<{ plan: WritePlan | null; applying: boolean; labels: Record<string, string> }>()
+const props = defineProps<{
+  plan: WritePlan | null
+  applying: boolean
+  labels: Record<string, string>
+  scope?: string
+  disabled?: boolean
+  returnFocus?: HTMLElement | null
+}>()
+const dialog = useTemplateRef<HTMLElement>('dialog')
 const emit = defineEmits<{ apply: []; close: [] }>()
+let opener: HTMLElement | null = null
+onMounted(() => {
+  opener = props.returnFocus ?? (document.activeElement instanceof HTMLElement ? document.activeElement : null)
+  dialog.value?.focus()
+})
+onUnmounted(() => opener?.focus())
+
+function cycleFocus(event: KeyboardEvent) {
+  const buttons = dialog.value?.querySelectorAll<HTMLButtonElement>('button:enabled')
+  if (!buttons?.length) return
+  const first = buttons[0]
+  const last = buttons[buttons.length - 1]
+  if (event.target === dialog.value || event.target === (event.shiftKey ? first : last)) {
+    event.preventDefault()
+    if (event.shiftKey) last?.focus()
+    else first?.focus()
+  }
+}
 </script>
 
 <template>
   <div v-if="plan" class="backdrop" @click.self="emit('close')">
-    <section class="dialog card" role="dialog" aria-modal="true" aria-labelledby="nfo-preview-title">
+    <section ref="dialog" tabindex="-1" @keydown.tab="cycleFocus" @keydown.esc.stop="emit('close')" class="dialog card" role="dialog" aria-modal="true" aria-labelledby="nfo-preview-title">
       <header class="dialog-header">
         <div class="header-info">
           <div class="header-badges">
@@ -23,7 +50,7 @@ const emit = defineEmits<{ apply: []; close: [] }>()
               <span class="status-dot status-dot--ok"></span> {{ labels.newFile }}
             </span>
           </div>
-          <h3 id="nfo-preview-title" class="dialog-title">{{ labels.nfoPreview }}</h3>
+          <h3 id="nfo-preview-title" class="dialog-title">{{ labels.nfoPreview }}<template v-if="scope"> · {{ scope }}</template></h3>
         </div>
         <button
           type="button"
@@ -67,10 +94,10 @@ const emit = defineEmits<{ apply: []; close: [] }>()
         <button
           type="button"
           class="btn btn-primary"
-          :disabled="plan.conflict || applying"
+          :disabled="plan.conflict || applying || disabled"
           @click="emit('apply')"
         >
-          {{ applying ? labels.saving : labels.apply }}
+          {{ applying ? labels.saving : scope ? labels.confirmTvNfo : labels.apply }}
         </button>
       </footer>
     </section>
@@ -81,7 +108,8 @@ const emit = defineEmits<{ apply: []; close: [] }>()
 .backdrop {
   position: fixed;
   inset: 0;
-  z-index: 100;
+  z-index: 210;
+  grid-template-columns: minmax(0, 1fr);
   display: grid;
   place-items: end center;
   padding: 1rem;
@@ -133,6 +161,7 @@ const emit = defineEmits<{ apply: []; close: [] }>()
 }
 
 .dialog-title {
+  overflow-wrap: anywhere;
   margin: 0;
   font-family: var(--font-display);
   font-size: 1.15rem;
@@ -162,6 +191,7 @@ const emit = defineEmits<{ apply: []; close: [] }>()
 }
 
 .target-path-display {
+  flex-shrink: 0;
   display: flex;
   align-items: baseline;
   gap: 0.6rem;
@@ -186,11 +216,7 @@ const emit = defineEmits<{ apply: []; close: [] }>()
   font-family: var(--font-data);
   font-size: 0.775rem;
   color: var(--text-muted);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  direction: rtl;
-  text-align: left;
+  overflow-wrap: anywhere;
 }
 
 .banner {
@@ -235,6 +261,7 @@ const emit = defineEmits<{ apply: []; close: [] }>()
 }
 
 .xml-section {
+  flex-shrink: 0;
   display: flex;
   flex-direction: column;
   border: 1px solid var(--border-subtle);
@@ -294,6 +321,7 @@ const emit = defineEmits<{ apply: []; close: [] }>()
 
 @media (max-width: 699px) {
   .backdrop { padding: 0; }
+  .dialog-footer button, .close-btn { min-height: 44px; min-width: 44px; }
   .dialog { max-height: 94dvh; border-radius: var(--radius-xl) var(--radius-xl) 0 0; padding-bottom: env(safe-area-inset-bottom); }
 }
 

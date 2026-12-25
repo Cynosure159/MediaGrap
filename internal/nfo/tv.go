@@ -189,11 +189,23 @@ func WriteEpisode(episode Episode) ([]byte, error) {
 	return writeXML(encoded)
 }
 
-func WriteSeason(title string, seasonNumber int) ([]byte, error) {
-	encoded := struct {
-		XMLName xml.Name `xml:"season"`
-		Title   string   `xml:"title"`
-		Season  int      `xml:"season"`
-	}{Title: strings.TrimSpace(title), Season: seasonNumber}
-	return writeXML(encoded)
+type Season struct {
+	XMLName xml.Name `xml:"season"`
+	Title   string   `xml:"title"`
+	Season  int      `xml:"season"`
+	Plot    string   `xml:"plot,omitempty"`
+}
+
+func ParseSeason(input []byte) (Season, error) {
+	var season Season
+	err := xml.Unmarshal(input, &season)
+	season.Title = strings.TrimSpace(season.Title)
+	season.Plot = strings.TrimSpace(season.Plot)
+	return season, err
+}
+
+func WriteSeason(season Season) ([]byte, error) {
+	season.Title = strings.TrimSpace(season.Title)
+	season.Plot = strings.TrimSpace(season.Plot)
+	return writeXML(season)
 }

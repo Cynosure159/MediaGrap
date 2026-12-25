@@ -15,6 +15,7 @@ vi.mock("@/api/library", () => ({
   saveMetadata: vi.fn(),
   previewNfo: vi.fn().mockResolvedValue({ id: "plan" }),
   applyNfo: vi.fn().mockResolvedValue(undefined),
+  saveTVMetadata: vi.fn(),
   previewTVNfoPlans: vi.fn(),
   scrapeTVEpisode: vi.fn(),
   scrapeTVSeason: vi.fn(),
@@ -92,7 +93,7 @@ describe.each(["movie", "TV"] as const)("%s scan refresh", (kind) => {
     expect(overview().props("draft").title).toBe("Unsaved title");
     expect(fetchDetail).toHaveBeenCalledTimes(3);
     fetchDetail.mockResolvedValue(record("Scanned") as never);
-    await wrapper.get(".mobile-save-bar .btn-outline").trigger("click");
+    await wrapper.get(".mobile-save-bar button:last-child").trigger("click");
     await flushPromises();
     expect(fetchDetail).toHaveBeenCalledTimes(4);
     expect(overview().props("draft").title).toBe("Scanned");
@@ -128,7 +129,7 @@ describe.each(["movie", "TV"] as const)("%s scan refresh", (kind) => {
     pending.resolve(record("Stale response") as never);
     await flushPromises();
     expect(overview().props("draft").title).toBe("Keep me");
-    await wrapper.get(".mobile-save-bar .btn-outline").trigger("click");
+    await wrapper.get(".mobile-save-bar button:last-child").trigger("click");
     await flushPromises();
     expect(fetchDetail).toHaveBeenCalledTimes(3);
     wrapper.unmount();
@@ -144,7 +145,7 @@ describe.each(["movie", "TV"] as const)("%s scan refresh", (kind) => {
       overview().props("draft").title = "Save draft";
       const save = deferred<never>();
       vi.mocked(
-        kind === "movie" ? api.saveMetadata : api.previewTVNfoPlans,
+        kind === "movie" ? api.saveMetadata : api.saveTVMetadata,
       ).mockReturnValueOnce(save.promise);
       await wrapper.get(".mobile-save-bar .btn-primary").trigger("click");
       await flushPromises();
@@ -229,6 +230,7 @@ describe.each(["movie", "TV"] as const)("%s scan refresh", (kind) => {
       await flushPromises();
       expect(wrapper.findComponent({ name: "ScraperModal" }).exists()).toBe(false);
       expect(api.saveMetadata).not.toHaveBeenCalled();
+      expect(api.saveTVMetadata).not.toHaveBeenCalled();
       expect(api.previewTVNfoPlans).not.toHaveBeenCalled();
       await wrapper.get("[role=alert] button").trigger("click");
       await flushPromises();
@@ -374,7 +376,8 @@ describe("TVShowInspector first-load selection ownership", () => {
               await settleFirst();
             }
             expect(overview().exists()).toBe(true);
-            expect(overview().props("draft").title).toBe("Current show");
+            expect(wrapper.get(".unit-path").text()).toContain("Current show");
+            expect(overview().props("draft").title).toBe(kind === "episode" ? "Show.8.mkv" : "Season 2");
             expect(wrapper.text()).not.toContain("Obsolete first load");
             expect(wrapper.getComponent({ name: "InspectorToolbar" }).props("hasDetail")).toBe(true);
             expect(heroButton(wrapper, labels.scrape).element.disabled).toBe(false);
@@ -387,7 +390,7 @@ describe("TVShowInspector first-load selection ownership", () => {
             );
             await wrapper.setProps({ scanRevision: 1 });
             await flushPromises();
-            expect(overview().props("draft").title).toBe("Later detail");
+            expect(wrapper.get(".unit-path").text()).toContain("Later detail");
           } finally {
             wrapper.unmount();
           }
@@ -410,7 +413,8 @@ describe("TVShowInspector first-load selection ownership", () => {
       await wrapper.get("[role=alert] button").trigger("click");
       await flushPromises();
       expect(overview().exists()).toBe(true);
-      expect(overview().props("draft").title).toBe("Current show");
+      expect(wrapper.get(".unit-path").text()).toContain("Current show");
+      expect(overview().props("draft").title).toBe("Show.8.mkv");
       expect(overview().props("selectedUnitPath")).toBe("Show.8.mkv");
       expect(wrapper.text()).not.toContain("Initial detail failed");
       expect(heroButton(wrapper, labels.scrape).element.disabled).toBe(false);
@@ -420,6 +424,9 @@ describe("TVShowInspector first-load selection ownership", () => {
       await flushPromises();
       overview().props("draft").title = "Real unsaved draft";
       await wrapper.setProps({ selection: episode(7), scanRevision: 1 });
+      await flushPromises();
+      expect(overview().props("draft").title).toBe("Show.7.mkv");
+      await wrapper.setProps({ selection: { kind: "show", showId: 1 } });
       await flushPromises();
       expect(overview().props("draft").title).toBe("Real unsaved draft");
     } finally {
@@ -521,7 +528,7 @@ describe("same-show selection lifecycle", () => {
 
   it("does not apply mutation detail data after same-show navigation", async () => {
     const { wrapper, draft } = await setup();
-    vi.mocked(api.previewTVNfoPlans).mockResolvedValue({} as never);
+    vi.mocked(api.saveTVMetadata).mockResolvedValue({} as never);
     const detail = deferred<never>();
     vi.mocked(api.tvShowDetail).mockReturnValueOnce(detail.promise);
     await wrapper.get(".mobile-save-bar .btn-primary").trigger("click");
@@ -535,14 +542,14 @@ describe("same-show selection lifecycle", () => {
     await flushPromises();
     expect(draft.title).toBe("Keep same-show draft");
     expect(wrapper.find(".mobile-save-bar .btn-outline:disabled").exists()).toBe(false);
-    expect(wrapper.emitted("metadataSaved")).toBeUndefined();
+    expect(wrapper.emitted("metadataSaved")).toHaveLength(1);
     wrapper.unmount();
   });
 
   it("ignores a pending mutation on disposal", async () => {
     const { wrapper } = await setup();
     const mutation = deferred<never>();
-    vi.mocked(api.previewTVNfoPlans).mockReturnValueOnce(mutation.promise);
+    vi.mocked(api.saveTVMetadata).mockReturnValueOnce(mutation.promise);
     await wrapper.get(".mobile-save-bar .btn-primary").trigger("click");
     await flushPromises();
     wrapper.unmount();
@@ -583,7 +590,7 @@ describe("same-show selection lifecycle", () => {
         }
         const mutate = vi.mocked(
           operation === "save"
-            ? api.previewTVNfoPlans
+            ? api.saveTVMetadata
             : operation === "episode scrape"
               ? api.scrapeTVEpisode
               : operation === "season scrape"
@@ -610,17 +617,17 @@ describe("same-show selection lifecycle", () => {
         expect(wrapper.get(".mobile-save-bar .btn-primary").attributes("disabled")).toBeDefined();
         wrapper.getComponent({ name: "MobileEditActions" }).vm.$emit("save");
         await flushPromises();
-        expect(api.previewTVNfoPlans).toHaveBeenCalledTimes(
+        expect(api.saveTVMetadata).toHaveBeenCalledTimes(
           operation === "save" ? 1 : 0,
         );
         if (fails) old.reject(new Error("old mutation failed"));
         else old.resolve({} as never);
         await flushPromises();
         expect(wrapper.find(".mobile-save-bar .btn-outline:disabled").exists()).toBe(false);
-        expect(wrapper.emitted("metadataSaved")).toBeUndefined();
+        expect(wrapper.emitted("metadataSaved") ?? []).toHaveLength(fails ? 0 : 1);
         expect(wrapper.text()).not.toContain("old mutation failed");
         const newer = deferred<never>();
-        vi.mocked(api.previewTVNfoPlans).mockReturnValueOnce(newer.promise);
+        vi.mocked(api.saveTVMetadata).mockReturnValueOnce(newer.promise);
         await wrapper.get(".mobile-save-bar .btn-primary").trigger("click");
         await flushPromises();
         expect(wrapper.find(".mobile-save-bar .btn-outline:disabled").exists()).toBe(true);
@@ -630,7 +637,7 @@ describe("same-show selection lifecycle", () => {
         newer.resolve({} as never);
         await flushPromises();
         expect(wrapper.find(".mobile-save-bar .btn-outline:disabled").exists()).toBe(false);
-        expect(wrapper.emitted("metadataSaved")).toHaveLength(1);
+        expect(wrapper.emitted("metadataSaved")).toHaveLength(fails ? 1 : 2);
         wrapper.unmount();
       }
     },

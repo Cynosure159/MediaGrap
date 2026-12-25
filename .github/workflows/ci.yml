@@ -39,6 +39,11 @@ jobs:
         run: npm --prefix web ci
       - name: Run shared checks
         run: make check
+      - name: Verify TV edits through the embedded web app
+        run: |
+          web/node_modules/.bin/playwright install --with-deps --only-shell chromium
+          make build
+          npm --prefix web run test:tv-edit
 
   docker:
     name: Docker (${{ matrix.arch }})

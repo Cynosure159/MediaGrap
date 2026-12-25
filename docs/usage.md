@@ -43,6 +43,17 @@ Select any movie or show/season/episode to open the 5 workshop tabs: **Overview*
 - **Safe file writes**: NFO writes validate path boundaries and conflicts, stage to a temporary file in the same directory, preserve existing file permissions (or use `0644` for new files so Kodi/Jellyfin can read them), and atomically replace the target.
 - **No automatic backup or global rollback**: Metadata saves and file writes are separate steps. If a file write fails after saving metadata, the UI reports it clearly and keeps your saved metadata.
 
+### Edit one show, season, or episode
+
+Select the exact row in the TV tree, then open **Overview → Edit**. Enter a title and an optional plot. Clearing the plot clears it for this row. Changing the show title leaves season and episode titles alone.
+
+- **Save to library only** updates SQLite and works on a read-only media mount. Reload the selection to see the saved values. Media files and sidecars stay untouched.
+- **Preview write** shows the selected scope, one destination and the proposed XML. Closing the preview leaves the library and media unchanged and keeps the draft. **Save and write NFO** saves that scope and writes the reviewed content. If writing fails after the save, check the file before trying again.
+- The targets are `tvshow.nfo`, `season.nfo`, or the episode video's same-basename `.nfo`. Manual edits to an existing NFO preserve the other XML, including IDs, credits and additional `episodedetails` entries. A multi-episode file edits the first indexed episode number. A new or empty NFO uses the Kodi writer.
+- Check the affected sidecar if the inspector reports an unreadable or mismatched NFO. Other scopes remain available. Resolve duplicate files with the same show, season and starting episode number before editing either version. Two seasons sharing one `season.nfo` cannot write it independently.
+
+The browser sends a session and `X-CSRF-Token` with each POST. Both `/api/v1/tv/shows/{id}/metadata` (library only) and `/api/v1/tv/shows/{id}/nfo-plans` (preview) take `title`, `overview` and a scope. Use `kind: "show"` for a series, `kind: "season"` with `seasonNumber` for a season, or `kind: "episode"` with `seasonNumber` and `episodeId` for an episode. Season zero is valid. `episodeId` is the indexed media ID from the show detail. To confirm, POST to `/api/v1/write-plans/{planId}/apply` with the ID from the preview's single `items` entry.
+
 ### Movie field locks
 
 In a movie's **Overview → Edit**, toggle lock icons on title, original title, year, plot, genres, directors, writers, or studios, then click **Save & write NFO**:

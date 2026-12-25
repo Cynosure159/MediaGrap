@@ -88,20 +88,152 @@ describe('TVShowInspector background season jobs', () => {
   })
 
   it('keeps the draft and offers retry and cancel in the Hero after a save failure', async () => {
-    const save = vi.spyOn(api, 'previewTVNfoPlans').mockRejectedValue(new Error('Save failed'))
+    const save = vi.spyOn(api, 'saveTVMetadata').mockRejectedValue(new Error('Save failed'))
     await open()
     await heroButton(wrapper, labels.edit).trigger('click')
     await wrapper.get('.edit-title-input').setValue('Unsaved title')
-    await heroButton(wrapper, labels.save).trigger('click')
+    await heroButton(wrapper, labels.saveToLibrary).trigger('click')
     await flushPromises()
-    expect(save).toHaveBeenCalledExactlyOnceWith('csrf', 1)
+    expect(save).toHaveBeenCalledExactlyOnceWith('csrf', { kind: 'season', showId: 1, seasonNumber: 0, title: 'Unsaved title', overview: '' })
     expect(wrapper.text()).toContain('Save failed')
     expect(wrapper.get<HTMLInputElement>('.edit-title-input').element.value).toBe('Unsaved title')
-    expect(heroButton(wrapper, labels.save).element.disabled).toBe(false)
-    expect(wrapper.get('.mobile-save-bar .btn-primary').text()).toBe(labels.save)
+    expect(heroButton(wrapper, labels.saveToLibrary).element.disabled).toBe(false)
+    expect(wrapper.get('.mobile-save-bar .btn-primary').text()).toBe(labels.saveToLibrary)
     await heroButton(wrapper, labels.cancel).trigger('click')
     expect(wrapper.find('.mobile-save-bar').exists()).toBe(false)
-    expect(wrapper.getComponent(TVOverviewTab).props('draft').title).toBe('Saved show')
+    expect(wrapper.getComponent(TVOverviewTab).props('draft').title).toBe('Season 0')
+  })
+
+  it('keeps scoped title and overview after closing a preview or failing to apply it', async () => {
+    const edit: api.TVEdit = { kind: 'season', seasonNumber: 0, showId: 1, title: 'Specials', overview: 'One & two' }
+    const plan: api.WritePlan = { id: 'season-only', tvEdit: edit, mediaItemId: 3, targetPath: 'Synthetic/season.nfo',
+      content: '<season><plot>One &amp; two</plot></season>', state: 'previewed', conflict: false, willReplace: true }
+    const preview = vi.spyOn(api, 'previewTVNfoPlans').mockResolvedValue({ items: [plan] })
+    const save = vi.spyOn(api, 'saveTVMetadata')
+    const apply = vi.spyOn(api, 'applyNfo').mockRejectedValue(new Error('Target changed'))
+    await open()
+    await heroButton(wrapper, labels.edit).trigger('click')
+    expect(wrapper.findAll('input')).toHaveLength(1)
+    await wrapper.get('.edit-title-input').setValue(edit.title)
+    await wrapper.get('.plot-textarea').setValue(edit.overview)
+    await heroButton(wrapper, labels.previewTvNfo).trigger('click')
+    await flushPromises()
+    expect(preview).toHaveBeenCalledExactlyOnceWith('csrf', edit)
+    expect(wrapper.get('[role=dialog]').text()).toContain('Season 0')
+    expect(wrapper.get('[role=dialog] code').text()).toBe(plan.content)
+    expect(wrapper.get('.target-path').text()).toBe(plan.targetPath)
+    await wrapper.get('[role=dialog]').trigger('keydown', { key: 'Escape' })
+    expect(wrapper.find('[role=dialog]').exists()).toBe(false)
+    expect(apply).not.toHaveBeenCalled()
+    expect(save).not.toHaveBeenCalled()
+    await heroButton(wrapper, labels.previewTvNfo).trigger('click')
+    await flushPromises()
+    await wrapper.get('[role=dialog] .btn-primary').trigger('click')
+    await flushPromises()
+    expect(apply).toHaveBeenCalledExactlyOnceWith('csrf', 'season-only')
+    expect(wrapper.get('[role=alert]').text()).toBe('Target changed')
+    expect(wrapper.get<HTMLInputElement>('.edit-title-input').element.value).toBe(edit.title)
+    expect(wrapper.get<HTMLTextAreaElement>('.plot-textarea').element.value).toBe(edit.overview)
+    expect(wrapper.emitted('metadataSaved')).toBeUndefined()
+  })
+
+  it('drops a late preview and restores each draft only on its own selection', async () => {
+    const edit: api.TVEdit = { kind: 'season', showId: 1, seasonNumber: 0, title: 'Pending season', overview: '' }
+    const plan: api.WritePlan = { id: 'old', mediaItemId: 3, tvEdit: edit, targetPath: 'season.nfo', content: 'old preview',
+      state: 'previewed', conflict: false, willReplace: false }
+    let finish!: (result: { items: api.WritePlan[] }) => void
+    vi.spyOn(api, 'previewTVNfoPlans').mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+    const apply = vi.spyOn(api, 'applyNfo')
+    await open()
+    await heroButton(wrapper, labels.edit).trigger('click')
+    await wrapper.get('.edit-title-input').setValue(edit.title)
+    await heroButton(wrapper, labels.previewTvNfo).trigger('click')
+    await wrapper.setProps({ selection: { kind: 'show', showId: 1 } })
+    finish({ items: [plan] })
+    await flushPromises()
+    expect(wrapper.find('[role=dialog]').exists()).toBe(false)
+    expect(wrapper.get<HTMLInputElement>('.edit-title-input').element.value).toBe('Saved show')
+    await wrapper.get('.edit-title-input').setValue('Pending show')
+    await wrapper.setProps({ selection: { kind: 'season', showId: 1, seasonNumber: 0 } })
+    await flushPromises()
+    expect(wrapper.get<HTMLInputElement>('.edit-title-input').element.value).toBe(edit.title)
+    expect(apply).not.toHaveBeenCalled()
+  })
+
+  it('blocks apply when an availability refresh loses the selected target', async () => {
+    const edit: api.TVEdit = { kind: 'season', showId: 1, seasonNumber: 0, title: 'Season 0', overview: '' }
+    vi.spyOn(api, 'previewTVNfoPlans').mockResolvedValue({ items: [{
+      id: 'unverified', mediaItemId: 3, tvEdit: edit, targetPath: 'season.nfo', content: '<season/>',
+      state: 'previewed', conflict: false, willReplace: false,
+    }] })
+    const apply = vi.spyOn(api, 'applyNfo')
+    await open()
+    await heroButton(wrapper, labels.edit).trigger('click')
+    await heroButton(wrapper, labels.previewTvNfo).trigger('click')
+    await flushPromises()
+    vi.mocked(api.tvShowDetail).mockResolvedValue({ ...detail, episodes: [] })
+    await wrapper.setProps({ scanRevision: 1 })
+    await flushPromises()
+    expect(wrapper.get<HTMLButtonElement>('[role=dialog] .btn-primary').element.disabled).toBe(true)
+    await wrapper.get('[role=dialog] .btn-primary').trigger('click')
+    expect(apply).not.toHaveBeenCalled()
+  })
+
+  it('initializes the next scope from fresh details and preserves only edited fields when returning', async () => {
+    const episode = { kind: 'episode', showId: 1, seasonNumber: 0, episodeId: 3 }
+    const updated = structuredClone(detail)
+    updated.metadata.episodes.push({ seasonNumber: 0, episodeNumber: 1, title: 'Fresh episode', overview: 'Updated by job', airDate: '', runtimeMinutes: null, stillUrl: '' })
+    updated.metadata.seasons = [{ seasonNumber: 0, title: 'Specials', overview: 'Updated season' }]
+    const save = vi.spyOn(api, 'saveTVMetadata').mockRejectedValue(new Error('Retry later'))
+    await open()
+    await heroButton(wrapper, labels.edit).trigger('click')
+    await wrapper.get('.edit-title-input').setValue('Unsaved season')
+    let finish!: (result: api.TVShowDetail) => void
+    vi.mocked(api.tvShowDetail).mockReturnValueOnce(new Promise(resolve => { finish = resolve })).mockResolvedValue(updated)
+    await wrapper.setProps({ selection: episode })
+    expect(heroButton(wrapper, labels.saveToLibrary).element.disabled).toBe(true)
+    expect(heroButton(wrapper, labels.previewTvNfo).element.disabled).toBe(true)
+    finish(updated)
+    await flushPromises()
+    expect(wrapper.get<HTMLInputElement>('.edit-title-input').element.value).toBe('Fresh episode')
+    await wrapper.get('.edit-title-input').setValue('Title only')
+    await heroButton(wrapper, labels.saveToLibrary).trigger('click')
+    await flushPromises()
+    expect(save).toHaveBeenCalledExactlyOnceWith('csrf', { ...episode, title: 'Title only', overview: 'Updated by job' })
+    await wrapper.setProps({ selection: { kind: 'season', showId: 1, seasonNumber: 0 } })
+    await flushPromises()
+    expect(wrapper.get<HTMLInputElement>('.edit-title-input').element.value).toBe('Unsaved season')
+    expect(wrapper.get<HTMLTextAreaElement>('.plot-textarea').element.value).toBe('Updated season')
+  })
+
+  it('warns only for the affected sidecar and leaves other scopes editable', async () => {
+    vi.mocked(api.tvShowDetail).mockResolvedValue({ ...detail, nfoWarnings: [{ kind: 'season', seasonNumber: 0, mediaItemId: 3 }] })
+    await open()
+    expect(wrapper.text()).toContain(labels.tvNfoUnreadable)
+    await heroButton(wrapper, labels.edit).trigger('click')
+    expect(heroButton(wrapper, labels.previewTvNfo).element.disabled).toBe(true)
+    await wrapper.setProps({ selection: { kind: 'show', showId: 1 } })
+    await flushPromises()
+    expect(wrapper.text()).not.toContain(labels.tvNfoUnreadable)
+    expect(heroButton(wrapper, labels.previewTvNfo).element.disabled).toBe(false)
+  })
+
+  it('keeps a draft visibly in edit mode only on its own show after switching shows', async () => {
+    await open()
+    await heroButton(wrapper, labels.edit).trigger('click')
+    await wrapper.get('.edit-title-input').setValue('Unpublished season')
+    const other = structuredClone(detail)
+    other.show.id = 2
+    other.metadata.showId = 2
+    other.metadata.title = 'Other show'
+    vi.mocked(api.tvShowDetail).mockResolvedValueOnce(other)
+    await wrapper.setProps({ selection: { kind: 'show', showId: 2 } })
+    await flushPromises()
+    expect(wrapper.get('h1.main-title').text()).toBe('Other show')
+    expect(wrapper.find('.edit-title-input').exists()).toBe(false)
+    await wrapper.setProps({ selection: { kind: 'season', showId: 1, seasonNumber: 0 } })
+    await flushPromises()
+    expect(wrapper.get<HTMLInputElement>('.edit-title-input').element.value).toBe('Unpublished season')
   })
 
   it('blocks background writes for a bookmarked season absent from initial details', async () => {
@@ -144,7 +276,7 @@ describe('TVShowInspector background season jobs', () => {
     vi.mocked(api.tvSeasonJob).mockResolvedValue({ ...running, job: { ...running.job, state: 'succeeded' } })
     vi.mocked(api.tvShowDetail).mockResolvedValue({ ...detail, metadata: { ...detail.metadata, title: 'Refreshed show' } })
     wrapper.findComponent(TVSeasonJobPanel).vm.$emit('refresh'); await flushPromises()
-    expect(wrapper.findComponent(TVOverviewTab).props('draft').title).toBe('Refreshed show')
+    expect(wrapper.get('.unit-path').text()).toContain('Refreshed show')
   })
 
   it('shows a localized heading and a show-level Logo status, with the image in Artwork', async () => {

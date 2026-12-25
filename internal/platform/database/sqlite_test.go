@@ -121,8 +121,20 @@ func TestScanFingerprintMigrationPreservesLegacyRows(t *testing.T) {
 	if _, err := db.Exec(`INSERT INTO sources(id,name,root_path) VALUES(1,'legacy','/fixture'); INSERT INTO media_items(id,source_id,relative_path,title_hint,file_size,modified_at,last_seen_at) VALUES(1,1,'Movie.mkv','Legacy',7,'old','old'); INSERT INTO media_metadata(media_item_id,provider,title) VALUES(1,'nfo','Saved title')`); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := db.Exec(`
+		INSERT INTO tv_shows(id,source_id,relative_path,title_hint) VALUES(2,1,'Show','Show');
+		INSERT INTO tv_seasons(id,show_id,season_number) VALUES(3,2,0);
+		INSERT INTO write_plans(id,media_item_id,target_path,content,state) VALUES('old',1,'Movie.nfo','existing','previewed');
+	`); err != nil {
+		t.Fatal(err)
+	}
 	if err := Migrate(t.Context(), db); err != nil {
 		t.Fatal(err)
+	}
+	var preserved bool
+	if err := db.QueryRow(`SELECT EXISTS(SELECT 1 FROM tv_seasons WHERE id=3 AND show_id=2 AND season_number=0 AND title='' AND overview='')
+		AND EXISTS(SELECT 1 FROM write_plans WHERE id='old' AND content='existing' AND state='previewed' AND tv_edit_json IS NULL)`).Scan(&preserved); err != nil || !preserved {
+		t.Fatalf("legacy season or write plan changed: %v", err)
 	}
 	var title, fingerprint, nfoFingerprint, seen string
 	if err := db.QueryRow(`SELECT meta.title,m.scan_fingerprint,m.nfo_fingerprint,m.last_seen_at FROM media_items m JOIN media_metadata meta ON meta.media_item_id=m.id WHERE m.id=1`).Scan(&title, &fingerprint, &nfoFingerprint, &seen); err != nil || title != "Saved title" || fingerprint != "" || nfoFingerprint != "" || seen != "old" {

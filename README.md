@@ -86,6 +86,7 @@ Open <http://127.0.0.1:8080> to create your admin account. If you deploy behind 
 1. Go to **Settings → Library Sources** and add the container path `/media` (not the host path `/srv/media`).
 2. Click **Scan** to index your library. Scans only update the database—they never modify files or call external scrapers.
 3. Browse **Movies** or **TV shows** to inspect Overview, Artwork, Cast, NFO Raw, and File Audit.
+   - For a TV show, season or episode, use **Overview → Edit** to change its title and plot. Choose **Save to library only** or **Preview write** to review one NFO before confirming.
 4. Add your TMDb (and optional Fanart.tv) API key in **Settings → Metadata Providers** when ready to scrape.
    - **Heads up:** Selecting a TMDb match candidate immediately saves the metadata and writes the NFO file (after path/conflict validation). Do not click a candidate during read-only evaluation.
 5. For manual NFO/artwork writes and file renames, review the preview plan before confirming, and check **Jobs** / **Audit** afterward.

@@ -2,13 +2,12 @@
 import { computed } from 'vue'
 import InspectorHero from './InspectorHero.vue'
 import TechSpecGrid from './TechSpecGrid.vue'
-import type { TVDraft } from './TVOverviewTab.vue'
 import type { MediaInspection, TVEpisode, TVSelection, TVShowDetail } from '@/api/types'
 
 const props = withDefaults(defineProps<{
   selection: TVSelection | null
   detail: TVShowDetail
-  draft: TVDraft
+  saving: boolean
   backdropUrl?: string
   isEditing: boolean
   resolvedPosterUrl: string
@@ -24,6 +23,9 @@ const props = withDefaults(defineProps<{
   inspectionLoading: false,
   inspectionError: null,
 })
+
+const title = defineModel<string>('title', { required: true })
+const metadata = computed(() => props.detail.metadata)
 
 function formatEpisodeCode(ep: TVEpisode): string {
   const s = String(ep.seasonNumber).padStart(2, '0')
@@ -49,7 +51,7 @@ const techSpecs = computed(() => {
 
 const episodeMetadata = computed(() => {
   const episode = props.selectedUnitEpisode
-  return episode && props.draft.episodes.find(item =>
+  return episode && metadata.value.episodes.find(item =>
     item.seasonNumber === episode.seasonNumber && item.episodeNumber === episode.episodeStart)
 })
 </script>
@@ -59,40 +61,39 @@ const episodeMetadata = computed(() => {
     <div class="hero-main-group">
       <slot name="back" />
       <p v-if="selection && selection.kind !== 'show'" class="unit-path">
-        {{ draft.title || detail.show.titleHint }} / {{ seasonName(selection.seasonNumber) }}<template v-if="selectedUnitEpisode"> / {{ formatEpisodeCode(selectedUnitEpisode) }}</template>
+        {{ metadata.title || detail.show.titleHint }} / {{ seasonName(selection.seasonNumber) }}<template v-if="selectedUnitEpisode"> / {{ formatEpisodeCode(selectedUnitEpisode) }}</template>
       </p>
       <div class="title-cluster">
         <template v-if="!isEditing">
           <h1 class="main-title">{{ selectedUnitTitle }}</h1>
-          <p v-if="!selectedUnitEpisode && draft.originalTitle && draft.originalTitle !== (draft.title || detail.show.titleHint) && draft.originalTitle !== selectedUnitTitle" class="sub-title">
-            {{ draft.originalTitle }}
+          <p v-if="selection?.kind === 'show' && metadata.originalTitle && metadata.originalTitle !== (metadata.title || detail.show.titleHint) && metadata.originalTitle !== selectedUnitTitle" class="sub-title">
+            {{ metadata.originalTitle }}
           </p>
         </template>
         <template v-else>
-          <input v-model="draft.title" type="text" class="edit-title-input" :aria-label="labels.titlePlaceholder" :placeholder="labels.titlePlaceholder || '电视剧名称'" />
-          <input v-model="draft.originalTitle" type="text" class="edit-subtitle-input" :aria-label="labels.movieOriginalTitle" :placeholder="labels.origTitlePlaceholder || '原始片名 / 英文名'" />
+          <input v-model="title" type="text" class="edit-title-input" :disabled="saving" :aria-label="labels.titlePlaceholder" :placeholder="labels.titlePlaceholder" required />
         </template>
       </div>
 
       <div class="meta-strip">
         <div class="meta-left-group">
-          <span class="meta-item font-code">{{ selectedUnitEpisode ? formatEpisodeCode(selectedUnitEpisode) : (draft.year ?? detail.show.yearHint ?? labels.tvSeries) }}</span>
+          <span class="meta-item font-code">{{ selectedUnitEpisode ? formatEpisodeCode(selectedUnitEpisode) : (metadata.year ?? detail.show.yearHint ?? labels.tvSeries) }}</span>
           <span class="meta-dot"></span>
           <span v-if="selection?.kind === 'show'" class="spec-pill font-code">{{ detail.show.seasonCount }} {{ labels.seasons }}</span>
           <span v-if="!selectedUnitEpisode" class="spec-pill font-code">{{ selection?.kind === 'season' ? selectedUnitSeasonEpisodes.length : detail.show.episodeCount }} {{ labels.episodes }}</span>
 
           <span v-if="episodeMetadata?.airDate" class="spec-pill font-code">{{ episodeMetadata.airDate }}</span>
           <span v-if="episodeMetadata?.runtimeMinutes" class="spec-pill font-code">{{ episodeMetadata.runtimeMinutes }} {{ labels.runtimeMinutes }}</span>
-          <template v-if="draft.status && !selectedUnitEpisode">
+          <template v-if="metadata.status && !selectedUnitEpisode">
             <span class="meta-dot"></span>
-            <span class="spec-pill font-code">{{ draft.status }}</span>
+            <span class="spec-pill font-code">{{ metadata.status }}</span>
           </template>
         </div>
 
-        <div v-if="draft.rating !== null && !selectedUnitEpisode" class="rating-badge">
-          <span class="star-score">★ {{ typeof draft.rating === 'number' ? draft.rating.toFixed(1) : draft.rating }}</span>
+        <div v-if="metadata.rating != null && !selectedUnitEpisode" class="rating-badge">
+          <span class="star-score">★ {{ typeof metadata.rating === 'number' ? metadata.rating.toFixed(1) : metadata.rating }}</span>
           <span class="score-denom">/10</span>
-          <span v-if="draft.votes !== null" class="vote-count">({{ draft.votes }})</span>
+          <span v-if="metadata.votes != null" class="vote-count">({{ metadata.votes }})</span>
           <span class="provider-tag">TMDb</span>
         </div>
       </div>
@@ -146,6 +147,7 @@ const episodeMetadata = computed(() => {
 }
 
 .edit-title-input {
+  box-sizing: border-box;
   font-size: 20px;
   font-weight: 700;
   background: var(--surface-container-lowest, #070d1f);
@@ -153,16 +155,6 @@ const episodeMetadata = computed(() => {
   border-radius: var(--radius-sm, 0.25rem);
   color: var(--on-surface, #dce1fb);
   padding: 6px 10px;
-  width: 100%;
-}
-
-.edit-subtitle-input {
-  font-size: 14px;
-  background: var(--surface-container-lowest, #070d1f);
-  border: 1px solid var(--outline-variant, #2e3447);
-  border-radius: var(--radius-sm, 0.25rem);
-  color: var(--on-surface-variant, #c7c4d7);
-  padding: 4px 10px;
   width: 100%;
 }
 

@@ -79,9 +79,9 @@ func TestScanSpecialsBelongToParentShow(t *testing.T) {
 				if err != nil || string(contents) != nfoBody {
 					t.Fatalf("NFO changed: %q %v", contents, err)
 				}
-				record, found, err := metadata.NewService(s.db, nil).ReadExistingTVNFO(showID, []metadata.TVNFOInput{{Kind: "episode", TargetPath: filepath.Join(root, nfoRelative)}})
-				if err != nil || !found || len(record.Episodes) != 1 || record.Episodes[0].SeasonNumber != 0 || record.Episodes[0].EpisodeNumber != 2 || record.Episodes[0].Title != "Local Special" {
-					t.Fatalf("NFO identity=%+v found=%t err=%v", record, found, err)
+				record, found, warnings := metadata.NewService(s.db, nil).ReadExistingTVNFO(metadata.TVRecord{ShowID: showID}, []metadata.TVNFOInput{{Kind: "episode", SeasonNumber: 0, EpisodeNumber: 2, TargetPath: filepath.Join(root, nfoRelative)}})
+				if len(warnings) > 0 || !found || len(record.Episodes) != 1 || record.Episodes[0].SeasonNumber != 0 || record.Episodes[0].EpisodeNumber != 2 || record.Episodes[0].Title != "Local Special" {
+					t.Fatalf("NFO identity=%+v found=%t warnings=%v", record, found, warnings)
 				}
 			})
 		}

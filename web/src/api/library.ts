@@ -9,6 +9,7 @@ import type {
   TVShowDetail,
   TVMetadata,
   TVSelection,
+  TVEdit,
   TVJobResult,
   TVJobSummary,
   Job,
@@ -310,11 +311,18 @@ export const scrapeTVEpisode = (
     },
   );
 
-export const previewTVNfoPlans = (csrf: string, id: number) =>
-  request<{ items: WritePlan[] }>(`/api/v1/tv/shows/${id}/nfo-plans`, {
+const postTVEdit = <T>(csrf: string, action: string, { showId, ...edit }: TVEdit) =>
+  request<T>(`/api/v1/tv/shows/${showId}/${action}`, {
     method: "POST",
-    headers: { "X-CSRF-Token": csrf },
+    headers: { "Content-Type": "application/json", "X-CSRF-Token": csrf },
+    body: JSON.stringify(edit),
   });
+
+export const saveTVMetadata = (csrf: string, edit: TVEdit) =>
+  postTVEdit<TVEdit>(csrf, "metadata", edit);
+
+export const previewTVNfoPlans = (csrf: string, edit: TVEdit) =>
+  postTVEdit<{ items: WritePlan[] }>(csrf, "nfo-plans", edit);
 
 export const tvArtworkUrl = (showId: number, artworkId: string) =>
   `/api/v1/tv/shows/${showId}/artwork/${encodeURIComponent(artworkId)}`;

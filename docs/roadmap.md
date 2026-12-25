@@ -8,12 +8,15 @@ Product priorities: **Data safety → Low resource use → Smooth desktop & mobi
 
 - Movie and `Show → Season → Episode` library scanning (incremental & full) with local NFO/artwork discovery.
 - TMDb matching, manual editing, persisted movie field locks, Fanart.tv artwork, and cached `ffprobe` inspection.
+- Show, season and episode title and plot edits with library-only saves and single-file NFO preview and confirmation. Existing Kodi entries retain unrelated XML.
 - Previewable NFO/artwork write plans, movie/TV rename templates (including optional conditional affixes), and background execution.
 - Background TV season scrape-and-write jobs with per-target status, cancellation, and failed-only retry.
 - Persisted job queue with SSE updates, scheduled scans, outbound proxies, Webhooks, and source-scoped MCP automation with browser approval for movie file plans.
 - Bilingual UI (English/Chinese), dark/light/system themes, responsive PWA, non-root single Docker image, and AGPL-3.0-only source delivery.
 
 ## Highest priority
+
+- Compare original and proposed NFO content in movie and TV previews. Detect outdated plans before applying them and separate library saves from file retries.
 
 - **First-admin setup protection**: Add a one-time bootstrap token or setup gate so an uninitialized instance cannot be claimed by the first visitor on a shared network.
 - **Built-in backup & restore**: Add explicit plan/apply backup and restore for `/config` (including SQLite WAL and Webhook keys), plus pre-migration safety checks.

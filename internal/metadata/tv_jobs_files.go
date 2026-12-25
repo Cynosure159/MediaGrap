@@ -287,7 +287,17 @@ func (s *TVJobService) executeTarget(ctx context.Context, job jobs.Job, b tvJobS
 	if t.Kind == "episode" && !found {
 		return fail("episode_unavailable")
 	}
-	content, err := tvNFOContent(TVRecord{Episodes: []TVEpisodeDetails{ep}}, TVNFOInput{Kind: t.Kind, SeasonNumber: b.Season, EpisodeNumber: t.EpisodeNumber})
+	record := TVRecord{Episodes: []TVEpisodeDetails{ep}}
+	if t.Kind == "season" {
+		season := TVSeasonDetails{SeasonNumber: b.Season}
+		if err := s.db.QueryRowContext(ctx, `SELECT title,overview FROM tv_seasons WHERE show_id=? AND season_number=?`, b.ShowID, b.Season).Scan(&season.Title, &season.Overview); err != nil {
+			return fail("season_unavailable")
+		}
+		if season.Title != "" {
+			record.Seasons = []TVSeasonDetails{season}
+		}
+	}
+	content, err := tvNFOContent(record, TVNFOInput{Kind: t.Kind, SeasonNumber: b.Season, EpisodeNumber: t.EpisodeNumber})
 	if err != nil || len(content) > tvNFOLimit {
 		return fail("nfo_invalid")
 	}

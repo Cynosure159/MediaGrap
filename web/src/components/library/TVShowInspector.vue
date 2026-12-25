@@ -1,7 +1,9 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, reactive, shallowRef, watch } from 'vue'
+import { computed, onBeforeUnmount, shallowRef, watch } from 'vue'
 import * as api from '@/api/library'
 import { RequestError } from '@/api/client'
+import { tvScopeKey, useTVEditDraft } from '@/composables/useTVEditDraft'
+import NfoPreview from './NfoPreview.vue'
 import MobileEditActions from './inspector/MobileEditActions.vue'
 import InspectorToolbar from './inspector/InspectorToolbar.vue'
 import type { InspectorTab } from '@/router'
@@ -42,14 +44,18 @@ const showScraperModal = shallowRef(false)
 const selectedEpisodeId = shallowRef<number | null>(null)
 const isEditing = shallowRef(false)
 const isSaving = shallowRef(false)
+const writePlan = shallowRef<api.WritePlan | null>(null)
+const previewOpener = shallowRef<HTMLElement | null>(null)
+const savedMessage = shallowRef('')
 const isLoading = shallowRef(false)
 const error = shallowRef<string | null>(null)
 const isLocked = shallowRef(false)
 const availability = shallowRef<'ready' | 'checking' | 'missing' | 'uncertain'>('ready')
 const mutationsBlocked = computed(() => availability.value !== 'ready' || seasonJob.busy.value ||
   (props.selection?.kind === 'season' && (!seasonJob.verified.value || seasonJob.hasActive.value)))
-defineExpose({ scrapeBlocked: computed(() => mutationsBlocked.value || isSaving.value || isLoading.value) })
+defineExpose({ scrapeBlocked: computed(() => mutationsBlocked.value || isSaving.value || isLoading.value || !!writePlan.value || !detail.value?.writable) })
 let selectionGeneration = 0
+let initializingScope = false
 let mutationSequence = 0
 let disposed = false
 onBeforeUnmount(() => { disposed = true; selectionGeneration++ })
@@ -69,22 +75,28 @@ const {
 const selectedUnitEpisode = computed(() => {
   const selection = props.selection
   if (selection?.kind !== 'episode') return null
-  return detail.value?.episodes.find(item => item.id === selection.episodeId) ?? null
+  return detail.value?.episodes.find(item => item.id === selection.episodeId && item.seasonNumber === selection.seasonNumber) ?? null
 })
 
 const selectedUnitSeasonEpisodes = computed(() =>
   props.selection?.kind === 'season' ? (seasonsMap.value.get(props.selection.seasonNumber) ?? []) : []
 )
 
-const selectedUnitTitle = computed(() => {
-  if (props.selection?.kind === 'season') return (props.labels.seasonFormat || 'Season {n}').replace('{n}', String(props.selection.seasonNumber))
-  if (selectedUnitEpisode.value) return `${formatEpisodeCode(selectedUnitEpisode.value)} · ${episodeTitle(selectedUnitEpisode.value)}`
-  return draft.title || detail.value?.show.titleHint || ''
+const seasonName = (number: number) => (props.labels.seasonFormat || 'Season {n}').replace('{n}', String(number))
+const { draft, draftIsDirty, resetDraft, refreshDraft, markSaved } = useTVEditDraft(() => props.selection, () => detail.value, seasonName)
+const nfoWarning = computed(() => {
+  const selection = props.selection
+  return selection && detail.value?.nfoWarnings?.some(item => item.kind === selection.kind &&
+    (selection.kind === 'show' || (selection.seasonNumber === item.seasonNumber &&
+      (selection.kind === 'season' || selection.episodeId === item.mediaItemId))))
 })
-
-const selectedUnitOverview = computed(() =>
-  selectedUnitEpisode.value ? (remoteEpisode(selectedUnitEpisode.value)?.overview || props.labels.noOverview || '') : draft.overview
+const selectedUnitTitle = computed(() =>
+  selectedUnitEpisode.value ? `${formatEpisodeCode(selectedUnitEpisode.value)} · ${draft.value.title}` : draft.value.title,
 )
+const scopeLabel = computed(() => {
+  if (selectedUnitEpisode.value) return formatEpisodeCode(selectedUnitEpisode.value)
+  return props.selection?.kind === 'season' ? seasonName(props.selection.seasonNumber) : props.labels.tvSeries
+})
 
 const selectedUnitPath = computed(() =>
   selectedUnitEpisode.value?.relativePath || detail.value?.show.relativePath || ''
@@ -164,9 +176,9 @@ function findTVArtworkUrl(keywords: string[]): string | undefined {
   return undefined
 }
 
-const resolvedPosterUrl = computed(() => findTVArtworkUrl(['poster', 'cover', 'folder']) || draft.posterUrl || '')
+const resolvedPosterUrl = computed(() => findTVArtworkUrl(['poster', 'cover', 'folder']) || detail.value?.metadata.posterUrl || '')
 const localBackdropUrl = computed(() => findTVArtworkUrl(['fanart', 'backdrop', 'background', 'keyart']) || '')
-const resolvedBackdropUrl = computed(() => localBackdropUrl.value || draft.backdropUrl || '')
+const resolvedBackdropUrl = computed(() => localBackdropUrl.value || detail.value?.metadata.backdropUrl || '')
 const resolvedLogoUrl = computed(() => {
   if (!detail.value) return ''
   const { show, artwork } = detail.value
@@ -261,35 +273,8 @@ const currentContextBannerUrl = computed(() => {
 
 const nfoRaw = shallowRef({ exists: false, targetPath: '', content: '' })
 
-const draft = reactive({
-  title: '',
-  originalTitle: '',
-  year: null as number | null,
-  overview: '',
-  genres: [] as string[],
-  posterUrl: '',
-  backdropUrl: '',
-  network: '',
-  status: '',
-  rating: null as number | null,
-  votes: null as number | null,
-  cast: [] as api.CastMember[],
-  episodes: [] as {
-    seasonNumber: number
-    episodeNumber: number
-    title: string
-    overview: string
-    airDate: string
-    runtimeMinutes?: number | null
-    stillUrl: string
-  }[],
-})
-
-const cleanDraft = shallowRef(JSON.stringify(draft))
-const draftIsDirty = computed(() => JSON.stringify(draft) !== cleanDraft.value)
-
 const castList = computed<DisplayCastMember[]>(() =>
-  draft.cast.map((person, index) => ({
+  (detail.value?.metadata.cast ?? []).map((person, index) => ({
     id: `cast-${index}-${person.name}`,
     name: person.name,
     role: person.role,
@@ -327,29 +312,10 @@ function formatEpisodeCode(ep: api.TVEpisode): string {
   return `S${s}E${e}`
 }
 
-const nfoXmlContent = computed(() => {
-  const genresXml = draft.genres.map(g => `    <genre>${g}</genre>`).join('\n')
-  return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<tvshow>
-    <title>${draft.title}</title>
-    <originaltitle>${draft.originalTitle}</originaltitle>
-    <year>${draft.year ?? ''}</year>
-    <rating>${draft.rating ?? ''}</rating>
-    <votes>${draft.votes ?? ''}</votes>
-    <plot>${draft.overview}</plot>
-    <status>${draft.status}</status>
-    <studio>${draft.network}</studio>
-    <uniqueid type="tmdb" default="true">${detail.value?.metadata.providerId || ''}</uniqueid>
-${genresXml}
-</tvshow>`
-})
-
 async function loadNfoRaw(selection = props.selection) {
   const requestSequence = ++nfoRequestSequence
-  if (!selection) {
-    nfoRaw.value = { exists: false, targetPath: '', content: '' }
-    return
-  }
+  nfoRaw.value = { exists: false, targetPath: '', content: '' }
+  if (!selection) return
   try {
     const result = await api.tvNfoRaw(selection.showId, selection)
     if (requestSequence === nfoRequestSequence) nfoRaw.value = result
@@ -360,32 +326,15 @@ async function loadNfoRaw(selection = props.selection) {
   }
 }
 
-function applyMetadataToDraft(meta: Partial<api.TVMetadata>, fallbackTitle = '', fallbackYear: number | null = null) {
-  draft.title = meta.title || fallbackTitle
-  draft.originalTitle = meta.originalTitle || fallbackTitle
-  draft.year = meta.year ?? fallbackYear
-  draft.overview = meta.overview || ''
-  draft.genres = [...(meta.genres || [])]
-  draft.posterUrl = meta.posterUrl || ''
-  draft.backdropUrl = meta.backdropUrl || ''
-  draft.network = meta.network || ''
-  draft.status = meta.status || ''
-  draft.rating = meta.rating ?? null
-  draft.votes = meta.votes ?? null
-  draft.cast = [...(meta.cast || [])]
-  draft.episodes = (meta.episodes || []).map(ep => ({
-    seasonNumber: ep.seasonNumber,
-    episodeNumber: ep.episodeNumber,
-    title: ep.title,
-    overview: ep.overview,
-    airDate: ep.airDate,
-    runtimeMinutes: ep.runtimeMinutes,
-    stillUrl: ep.stillUrl,
-  }))
-  cleanDraft.value = JSON.stringify(draft)
+function hasTarget(result: api.TVShowDetail, selection: api.TVSelection) {
+  if (selection.kind === 'show') return true
+  return result.episodes.some(episode =>
+    episode.seasonNumber === selection.seasonNumber &&
+    (selection.kind === 'season' || episode.id === selection.episodeId),
+  )
 }
 
-async function loadDetail(id: number) {
+async function loadDetail(id: number, preserveDraft = false) {
   const generation = selectionGeneration
   const requestSequence = ++detailRequestSequence
   isLoading.value = true
@@ -394,11 +343,13 @@ async function loadDetail(id: number) {
     const result = await api.tvShowDetail(id)
     if (disposed || generation !== selectionGeneration || requestSequence !== detailRequestSequence || props.selection?.showId !== id) return
     const selection = props.selection
-    availability.value = selection?.kind === 'season' && !result.episodes.some(episode => episode.seasonNumber === selection.seasonNumber)
-      ? 'missing' : selection?.kind === 'episode' && !result.episodes.some(episode => episode.id === selection.episodeId)
-        ? 'missing' : 'ready'
+    availability.value = hasTarget(result, selection) ? 'ready' : 'missing'
     detail.value = result
-    applyMetadataToDraft(result.metadata, result.show.titleHint, result.show.yearHint)
+    initializingScope = false
+    if (preserveDraft) {
+      refreshDraft()
+      if (draftIsDirty.value) isEditing.value = true
+    } else resetDraft()
     if (result.episodes.length) {
       selectedEpisodeId.value = result.episodes[0].id
     }
@@ -415,38 +366,49 @@ const { retry: retryScanRefresh } = useInspectorScanRefresh(
   () => props.scanRevision,
   // Artwork/file workshops own preview and mutation state: defer until leaving them.
   () => isEditing.value || draftIsDirty.value || isSaving.value || isLoading.value ||
-    showScraperModal.value || activeTab.value === 'artwork' || activeTab.value === 'files',
+    showScraperModal.value || !!writePlan.value || activeTab.value === 'artwork' || activeTab.value === 'files',
   async (canApply, signal, isCurrent) => {
     const id = showId.value
     const selection = props.selection
     const generation = selectionGeneration
-    if (!id) return
+    if (!id || !selection) return
     const sequence = detailRequestSequence
     availability.value = 'checking'
     try {
       const result = await api.tvShowDetail(id, signal)
       if (!isCurrent() || signal.aborted || sequence !== detailRequestSequence || showId.value !== id) return
       if (generation !== selectionGeneration) return
-      const missing = selection?.kind === 'episode'
-        ? !result.episodes.some(episode => episode.id === selection.episodeId)
-        : selection?.kind === 'season' && !result.episodes.some(episode => episode.seasonNumber === selection.seasonNumber)
+      const missing = !hasTarget(result, selection)
       availability.value = missing ? 'missing' : 'ready'
-      if (!canApply()) return
+      if (initializingScope && !missing) {
+        initializingScope = false
+        detail.value = result
+        refreshDraft()
+        if (draftIsDirty.value) isEditing.value = true
+        error.value = null
+        return
+      }
+      if (!canApply()) {
+        if (detail.value) {
+          detail.value = { ...detail.value, writable: result.writable, nfoWarnings: result.nfoWarnings }
+        }
+        return
+      }
       if (missing) {
         detail.value = null
-        applyMetadataToDraft({})
+        resetDraft()
         return
       }
       detail.value = result
       error.value = null
-      applyMetadataToDraft(result.metadata, result.show.titleHint, result.show.yearHint)
+      resetDraft()
       void loadNfoRaw()
     } catch (caught) {
       if (!isCurrent() || generation !== selectionGeneration || sequence !== detailRequestSequence || showId.value !== id) return
       availability.value = caught instanceof RequestError && caught.status === 404 ? 'missing' : 'uncertain'
       if (!canApply() || availability.value !== 'missing') return
       detail.value = null
-      applyMetadataToDraft({})
+      resetDraft()
       error.value = caught instanceof Error ? caught.message : 'Unable to refresh details'
     }
   },
@@ -468,12 +430,17 @@ watch([
 ], (_, previous) => {
   const selection = props.selection
   seasonPanelOpen.value = false
+  showScraperModal.value = false
+  writePlan.value = null
+  savedMessage.value = ''
+  error.value = null
   selectionGeneration++
   if (selection?.kind === 'episode') selectedEpisodeId.value = selection.episodeId
   void loadNfoRaw()
-  if (previous.length) {
+  if (previous.length && previous[0] === selection?.showId) {
     // The inspector stays mounted across same-show navigation. Invalidate both
     // successful and failed old checks and queue one check for the new target.
+    initializingScope = true
     availability.value = 'checking'
     retryScanRefresh()
   }
@@ -481,11 +448,12 @@ watch([
 
 watch(showId, id => {
   selectionGeneration++
-  availability.value = 'ready'
+  initializingScope = false
+  availability.value = id ? 'checking' : 'ready'
   isEditing.value = false
   if (id) {
     if (props.activeTab === undefined) localActiveTab.value = 'overview'
-    loadDetail(id)
+    loadDetail(id, true)
   } else {
     detailRequestSequence += 1
     isLoading.value = false
@@ -499,30 +467,29 @@ function selectTab(tab: InspectorTab) {
 }
 
 function cancelEditing() {
-  if (detail.value) {
-    applyMetadataToDraft(detail.value.metadata, detail.value.show.titleHint, detail.value.show.yearHint)
-  }
+  if (isSaving.value) return
+  resetDraft()
+  error.value = null
   isEditing.value = false
 }
 
 async function handleCandidateSelect(candidate: api.Candidate) {
-  if (mutationsBlocked.value || isSaving.value) return
+  if (!canWrite.value || isSaving.value || writePlan.value) return
   if (!showId.value) return
   const generation = selectionGeneration
   const current = () => !disposed && generation === selectionGeneration
   const operation = ++mutationSequence
   isSaving.value = true
   try {
-    const newMeta = await api.selectTVShowCandidate(props.csrfToken, showId.value, candidate.id)
+    await api.selectTVShowCandidate(props.csrfToken, showId.value, candidate.id)
+    if (!disposed) emit('metadataSaved')
     if (!current()) return
-    applyMetadataToDraft(newMeta)
     await loadDetail(showId.value)
     if (!current()) return
     await loadNfoRaw()
     if (!current()) return
     isEditing.value = false
     showScraperModal.value = false
-    emit('metadataSaved')
   } catch (caught) {
     if (!current()) return
     error.value = caught instanceof Error ? caught.message : props.labels.errorApplyCandidate
@@ -533,7 +500,7 @@ async function handleCandidateSelect(candidate: api.Candidate) {
 }
 
 async function handleScrape() {
-  if (mutationsBlocked.value || isSaving.value) return
+  if (!canWrite.value || isSaving.value || writePlan.value) return
   if (!props.selection || !showId.value) return
   if (props.selection.kind === 'show') {
     showScraperModal.value = true
@@ -547,16 +514,14 @@ async function handleScrape() {
   try {
     if (props.selection.kind === 'season') {
       await api.scrapeTVSeason(props.csrfToken, showId.value, props.selection.seasonNumber)
-    if (!current()) return
     } else {
       await api.scrapeTVEpisode(props.csrfToken, showId.value, props.selection.seasonNumber, props.selection.episodeId)
-    if (!current()) return
     }
+    if (!disposed) emit('metadataSaved')
+    if (!current()) return
     await loadDetail(showId.value)
     if (!current()) return
     await loadNfoRaw()
-    if (!current()) return
-    emit('metadataSaved')
   } catch (caught) {
     if (!current()) return
     error.value = caught instanceof Error ? caught.message : props.labels.errorApplyCandidate
@@ -565,28 +530,67 @@ async function handleScrape() {
   }
 }
 
-async function handleSaveAndWrite() {
-  if (mutationsBlocked.value || isSaving.value) return
-  if (!showId.value || !detail.value) return
+function startEditing() {
+  savedMessage.value = ''
+  isEditing.value = true
+  if (activeTab.value !== 'overview') selectTab('overview')
+}
+
+function closePreview() {
+  if (!isSaving.value) writePlan.value = null
+}
+
+watch([() => draft.value.title, () => draft.value.overview], () => {
+  writePlan.value = null
+}, { flush: 'sync' })
+
+async function submitEdit(action: 'save' | 'preview' | 'apply') {
+  const selection = props.selection
+  if (!selection || !detail.value || isSaving.value || !canSave.value) return
+  if (action !== 'save' && !canWrite.value) return
+  const plan = writePlan.value
+  if ((action === 'apply') !== !!plan) return
+  const edit: api.TVEdit = { ...selection, title: draft.value.title.trim(), overview: draft.value.overview.trim() }
   const generation = selectionGeneration
   const current = () => !disposed && generation === selectionGeneration
   const operation = ++mutationSequence
   isSaving.value = true
   error.value = null
+  savedMessage.value = ''
   try {
-    await api.previewTVNfoPlans(props.csrfToken, showId.value)
-    if (!current()) return
-    await loadDetail(showId.value)
-    if (!current()) return
-    isEditing.value = false
+    if (action === 'preview') {
+      previewOpener.value = document.activeElement instanceof HTMLElement ? document.activeElement : null
+      const { items } = await api.previewTVNfoPlans(props.csrfToken, edit)
+      if (!current()) return
+      const preview = items[0]
+      if (items.length !== 1 || !preview?.tvEdit || tvScopeKey(preview.tvEdit) !== tvScopeKey(edit)
+        || preview.tvEdit.title !== edit.title || preview.tvEdit.overview !== edit.overview) {
+        throw new Error(props.labels.tvPlanMismatch)
+      }
+      writePlan.value = preview
+      return
+    }
+    if (plan) await api.applyNfo(props.csrfToken, plan.id)
+    else await api.saveTVMetadata(props.csrfToken, edit)
+    if (disposed) return
+    markSaved(selection)
     emit('metadataSaved')
+    if (!current()) return
+    writePlan.value = null
+    if (plan) void loadNfoRaw()
+    await loadDetail(selection.showId)
+    if (!current()) return
+    if (!error.value) isEditing.value = false
+    savedMessage.value = plan ? props.labels.tvNfoSaved : props.labels.tvLibrarySaved
   } catch (caught) {
     if (!current()) return
+    writePlan.value = null
     error.value = caught instanceof Error ? caught.message : props.labels.errorSaveMetadata
   } finally {
     if (!disposed && operation === mutationSequence) isSaving.value = false
   }
 }
+
 const seasonPanelProps = computed(() => {
   const selection = props.selection
   if (selection?.kind !== 'season') return null
@@ -625,6 +629,7 @@ const heroAssets = computed(() => {
   return items
 })
 const headerVisible = computed(() => Boolean(detail.value && !isLoading.value && detail.value.show.id === showId.value))
+const canSave = computed(() => !mutationsBlocked.value && !nfoWarning.value && !!draft.value.title.trim())
 const canWrite = computed(() => Boolean(detail.value?.writable && !mutationsBlocked.value))
 </script>
 
@@ -640,12 +645,14 @@ const canWrite = computed(() => Boolean(detail.value?.writable && !mutationsBloc
       <button v-if="availability !== 'checking'" class="btn btn-outline" type="button" @click="retryScanRefresh">{{ labels.retry || 'Retry' }}</button>
     </div>
 
-    <div v-if="error" class="inspector-error">
+    <div v-if="savedMessage" role="status" class="saved-message">{{ savedMessage }}</div>
+    <div v-if="nfoWarning" role="alert" class="read-only-banner">{{ labels.tvNfoUnreadable }}</div>
+    <div v-if="error" role="alert" class="inspector-error">
       {{ error }}
     </div>
 
     <div v-if="detail && !detail.writable" class="read-only-banner">
-      {{ labels.readOnly }}
+      {{ labels.tvReadOnly }}
     </div>
 
     <div v-if="!showId" class="no-selection-state">
@@ -677,7 +684,8 @@ const canWrite = computed(() => Boolean(detail.value?.writable && !mutationsBloc
         <TVInspectorHero
           :selection="selection"
           :detail="detail"
-          :draft="draft"
+          v-model:title="draft.title"
+          :saving="isSaving"
           :is-editing="isEditing"
           :resolved-poster-url="currentContextPosterUrl"
           :backdrop-url="currentContextBackdropUrl || resolvedBackdropUrl || currentContextBannerUrl"
@@ -690,12 +698,14 @@ const canWrite = computed(() => Boolean(detail.value?.writable && !mutationsBloc
           :labels="labels"
         >
           <template #actions>
+            <span v-if="isEditing && !draft.title.trim()" role="alert">{{ labels.tvTitleRequired }}</span>
             <div class="tv-hero-actions">
-              <button v-if="isEditing" :class="['tv-edit-action btn', primaryHeroAction ? 'btn-primary' : 'btn-outline']" :disabled="isSaving || !canWrite" @click="handleSaveAndWrite">{{ labels.save }}</button>
+              <button v-if="isEditing" class="tv-edit-action btn btn-primary" :disabled="isSaving || !canSave" @click="submitEdit('save')">{{ labels.saveToLibrary }}</button>
+              <button v-if="isEditing" class="tv-edit-action btn btn-outline" :disabled="isSaving || !canSave || !canWrite" @click="submitEdit('preview')">{{ labels.previewTvNfo }}</button>
               <button v-if="isEditing" class="tv-edit-action btn btn-outline" :disabled="isSaving" @click="cancelEditing">{{ labels.cancel }}</button>
-              <button :class="['btn', isEditing || seasonPanelOpen || !primaryHeroAction ? 'btn-outline' : 'btn-primary']" :disabled="isSaving || mutationsBlocked" @click="handleScrape">{{ labels.scrape }}</button>
-              <button v-if="!isEditing && canWrite" class="btn btn-outline" @click="isEditing = true">{{ labels.edit }}</button>
-              <button class="btn btn-outline" :aria-pressed="isLocked" :title="labels.temporaryMetadataMarkerHelp" @click="isLocked = !isLocked">{{ labels.temporaryMetadataMarker }}</button>
+              <button :class="['btn', isEditing || seasonPanelOpen || !primaryHeroAction ? 'btn-outline' : 'btn-primary']" :disabled="isSaving || !canWrite" @click="handleScrape">{{ labels.scrape }}</button>
+              <button v-if="!isEditing" class="btn btn-outline" :disabled="isSaving || mutationsBlocked" @click="startEditing">{{ labels.edit }}</button>
+              <button v-if="!isEditing" class="btn btn-outline" :aria-pressed="isLocked" :title="labels.temporaryMetadataMarkerHelp" @click="isLocked = !isLocked">{{ labels.temporaryMetadataMarker }}</button>
               <button v-if="selection?.kind === 'season'" class="btn btn-outline" aria-controls="season-jobs" :aria-expanded="seasonPanelOpen" @click="seasonPanelOpen = !seasonPanelOpen">{{ labels.tvJobTitle }}</button>
             </div>
           </template>
@@ -718,7 +728,8 @@ const canWrite = computed(() => Boolean(detail.value?.writable && !mutationsBloc
             :is-editing="isEditing"
             :selected-unit-episode="selectedUnitEpisode"
             :selected-unit-season-episodes="selectedUnitSeasonEpisodes"
-            :selected-unit-overview="selectedUnitOverview"
+            :saving="isSaving"
+            @update:overview="draft.overview = $event"
             :selected-unit-path="selectedUnitPath"
             :selected-unit-size="selectedUnitSize"
             :seasons-map="seasonsMap"
@@ -746,7 +757,7 @@ const canWrite = computed(() => Boolean(detail.value?.writable && !mutationsBloc
             :writable="detail.writable && !mutationsBlocked"
             :labels="labels"
             :episode-title-text="selectedUnitEpisode ? `${formatEpisodeCode(selectedUnitEpisode)} - ${episodeTitle(selectedUnitEpisode)}` : ''"
-            @applied="loadDetail(detail.show.id)"
+            @applied="retryScanRefresh"
           />
 
           <MovieCastTab
@@ -758,13 +769,13 @@ const canWrite = computed(() => Boolean(detail.value?.writable && !mutationsBloc
           <MovieNfoTab
             :inert="mutationsBlocked"
             v-else-if="activeTab === 'nfo'"
-            :content="nfoRaw.content || nfoXmlContent"
+            :content="nfoRaw.content"
             :labels="labels"
-            :filename="selection?.kind === 'episode' ? 'episode.nfo' : selection?.kind === 'season' ? 'season.nfo' : 'tvshow.nfo'"
-            :header-label="labels.nfoXmlEditor || 'Kodi TV NFO Raw XML'"
-            :action-label="labels.saveToNfo || 'Save to tvshow.nfo'"
-            :read-only="!detail.writable"
-            @save-to-nfo="handleSaveAndWrite"
+            :filename="nfoRaw.targetPath.split('/').pop() || labels.nfo"
+            :header-label="nfoRaw.exists ? labels.nfoRaw : labels.nfoMissing"
+            :action-label="labels.previewTvNfo"
+            :read-only="!canWrite || !canSave || isSaving || isEditing"
+            @save-to-nfo="submitEdit('preview')"
           />
 
           <TVFileAuditTab
@@ -784,16 +795,21 @@ const canWrite = computed(() => Boolean(detail.value?.writable && !mutationsBloc
     </div>
 
     <MobileEditActions v-if="headerVisible && isEditing"
-      :save-label="isSaving ? labels.saving : labels.save"
-      :cancel-label="labels.cancel" :writable="canWrite" :saving="isSaving"
-      @save="handleSaveAndWrite" @cancel="cancelEditing"
+      :save-label="isSaving ? labels.saving : labels.saveToLibrary"
+      :preview-label="labels.previewTvNfo" :preview-disabled="!canWrite"
+      :cancel-label="labels.cancel" :writable="canSave" :saving="isSaving"
+      @save="submitEdit('save')" @preview="submitEdit('preview')" @cancel="cancelEditing"
     />
+
+    <NfoPreview v-if="writePlan" :plan="writePlan" :labels="labels" :applying="isSaving"
+      :return-focus="previewOpener"
+      :scope="scopeLabel" :disabled="!canSave || !canWrite" @apply="submitEdit('apply')" @close="closePreview" />
 
     <ScraperModal
       v-if="showScraperModal && showId && detail"
       :item-id="showId"
-      :item-title="draft.title || detail.show.titleHint"
-      :item-year="draft.year ?? detail.show.yearHint"
+      :item-title="detail.metadata.title || detail.show.titleHint"
+      :item-year="detail.metadata.year ?? detail.show.yearHint"
       :labels="labels"
       media-type="tv"
       :disabled="mutationsBlocked"
@@ -827,6 +843,12 @@ const canWrite = computed(() => Boolean(detail.value?.writable && !mutationsBloc
   max-width: 100%;
   box-sizing: border-box;
   container: inspector / inline-size;
+}
+
+.saved-message {
+  padding: 8px 16px;
+  font-size: 13px;
+  color: var(--success);
 }
 
 .inspector-error {

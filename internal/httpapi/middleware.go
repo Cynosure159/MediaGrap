@@ -4,6 +4,7 @@ import (
 	"context"
 	"log/slog"
 	"net/http"
+	"os"
 	"time"
 
 	"github.com/mediagrap/mediagrap/internal/auth"
@@ -21,6 +22,7 @@ type LibraryService interface {
 	ApplyRelocation(context.Context, int64, int64) (int64, error)
 	Relocation(context.Context, int64) (library.Relocation, error)
 	Allowed(path string) bool
+	OpenTVJobRoot(path string) (*os.Root, error)
 	ListSources(ctx context.Context) ([]library.Source, error)
 	CreateSource(ctx context.Context, name, rootPath string) (library.Source, error)
 	DeleteSource(ctx context.Context, id int64) error
@@ -59,7 +61,7 @@ type MetadataService interface {
 	SelectAndWrite(ctx context.Context, itemID int64, providerID, mediaPath string, writable bool, allowed func(string) bool) (metadata.Record, error)
 	Preview(ctx context.Context, record metadata.Record, mediaPath string, writable bool) (metadata.WritePlan, error)
 	Plan(ctx context.Context, id string) (metadata.WritePlan, error)
-	Apply(ctx context.Context, id string, allowed func(string) bool) (metadata.WritePlan, error)
+	ApplyBrowserPlan(ctx context.Context, id string, allowed func(string) bool, resolveTV func(context.Context, metadata.TVEdit) (metadata.TVNFOInput, error)) (metadata.WritePlan, error)
 	PreviewArtwork(ctx context.Context, record metadata.Record, mediaPath string, writable bool) (metadata.ArtworkPlan, error)
 	ArtworkPlan(ctx context.Context, id string) (metadata.ArtworkPlan, error)
 	ApplyArtwork(ctx context.Context, id string, allowed func(string) bool) (metadata.ArtworkPlan, error)
@@ -76,13 +78,14 @@ type MetadataService interface {
 	QueueTVArtwork(ctx context.Context, id string, allowed func(string) bool) (metadata.TVArtworkPlan, error)
 	SearchTV(ctx context.Context, query string, year *int) ([]metadata.Candidate, error)
 	TVRecord(ctx context.Context, showID int64) (metadata.TVRecord, error)
+	SaveTVEdit(ctx context.Context, edit metadata.TVEdit, input metadata.TVNFOInput) error
 	SaveTV(ctx context.Context, record metadata.TVRecord) (metadata.TVRecord, error)
 	SelectTVAndWrite(ctx context.Context, showID int64, providerID string, seasons []int, inputs []metadata.TVNFOInput, writable bool, allowed func(string) bool) (metadata.TVRecord, error)
 	ScrapeTVSeasonAndWrite(ctx context.Context, showID int64, seasonNumber int, inputs []metadata.TVNFOInput, writable bool, allowed func(string) bool) (metadata.TVRecord, error)
 	ScrapeTVEpisodeAndWrite(ctx context.Context, showID int64, seasonNumber, episodeNumber int, input metadata.TVNFOInput, writable bool, allowed func(string) bool) (metadata.TVRecord, error)
-	PreviewTVNFO(ctx context.Context, record metadata.TVRecord, inputs []metadata.TVNFOInput, writable bool) ([]metadata.WritePlan, error)
+	PreviewTVEdit(ctx context.Context, edit metadata.TVEdit, input metadata.TVNFOInput) ([]metadata.WritePlan, error)
 	ReadExistingNFO(mediaPath string, itemID int64) (metadata.Record, bool, error)
-	ReadExistingTVNFO(showID int64, inputs []metadata.TVNFOInput) (metadata.TVRecord, bool, error)
+	ReadExistingTVNFO(record metadata.TVRecord, inputs []metadata.TVNFOInput) (metadata.TVRecord, bool, []metadata.TVNFOWarning)
 	HydrateExistingNFO(ctx context.Context, itemID int64, mediaPath string) error
 }
 

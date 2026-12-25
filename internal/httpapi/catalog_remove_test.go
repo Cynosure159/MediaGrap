@@ -112,5 +112,12 @@ func TestTVShowDetailSurvivesNFOCacheFailure(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "tvshow.nfo"), []byte("<tvshow>"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	tvJobHTTP(t, tc, http.MethodGet, "/api/v1/tv/shows/1", "", true, false, http.StatusBadRequest)
+	res := tvJobHTTP(t, tc, http.MethodGet, "/api/v1/tv/shows/1", "", true, false, http.StatusOK)
+	var detail struct {
+		Metadata    metadata.TVRecord
+		NFOWarnings []metadata.TVNFOWarning
+	}
+	if err := json.Unmarshal(res.Body.Bytes(), &detail); err != nil || len(detail.NFOWarnings) != 1 || detail.NFOWarnings[0].Kind != "show" || len(detail.Metadata.Episodes) != 1 || detail.Metadata.Episodes[0].Title != "Pilot" {
+		t.Fatalf("broken show NFO should warn without hiding the episode: %s", res.Body)
+	}
 }

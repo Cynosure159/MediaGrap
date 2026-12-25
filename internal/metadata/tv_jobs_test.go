@@ -146,6 +146,7 @@ func (f *tvJobFixture) run(t *testing.T, id int64, progress func(int, string)) e
 }
 func TestTVSeasonJobPublicationAndDurableRunner(t *testing.T) {
 	f := newTVJobFixture(t, 2)
+	f.exec(t, `UPDATE tv_seasons SET title='Winter',overview='Snow' WHERE show_id=1 AND season_number=1`)
 	r := f.enqueue(t)
 	if len(r.Targets) != 3 || r.Targets[0].Kind != "season" {
 		t.Fatalf("targets: %+v", r)
@@ -179,7 +180,7 @@ func TestTVSeasonJobPublicationAndDurableRunner(t *testing.T) {
 			if err != nil || ep.Title != fmt.Sprintf("Remote %d", target.EpisodeNumber) || ep.Season != 1 || ep.Episode != target.EpisodeNumber {
 				t.Fatalf("episode round trip: %+v %v", ep, err)
 			}
-		} else if !strings.Contains(string(data), "<season>1</season>") {
+		} else if season, err := nfo.ParseSeason(data); err != nil || season.Season != 1 || season.Title != "Winter" || season.Plot != "Snow" {
 			t.Fatalf("not season NFO: %s", data)
 		}
 		if !target.NFOWritten || target.MetadataSaved != (target.Kind == "episode") {

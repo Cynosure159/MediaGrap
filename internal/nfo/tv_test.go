@@ -63,12 +63,16 @@ func TestTVShowAndEpisodeRoundTrip(t *testing.T) {
 	}
 
 	// Season
-	seasonXML, err := WriteSeason("Season 1", 1)
+	seasonXML, err := WriteSeason(Season{Title: "Season 1", Season: 1, Plot: "Winter & snow"})
 	if err != nil {
 		t.Fatalf("WriteSeason: %v", err)
 	}
 	if !strings.Contains(string(seasonXML), "<title>Season 1</title>") || !strings.Contains(string(seasonXML), "<season>1</season>") {
 		t.Fatalf("season xml mismatch: %s", string(seasonXML))
+	}
+	parsedSeason, err := ParseSeason(seasonXML)
+	if err != nil || parsedSeason.Title != "Season 1" || parsedSeason.Season != 1 || parsedSeason.Plot != "Winter & snow" {
+		t.Fatalf("season round trip: %+v %v", parsedSeason, err)
 	}
 }
 

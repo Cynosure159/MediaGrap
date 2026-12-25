@@ -17,6 +17,7 @@ type Repository interface {
 	ReplaceMovieRecord(ctx context.Context, record Record) (Record, error)
 	HydrateRecord(ctx context.Context, record Record) (bool, error)
 	GetTVRecord(ctx context.Context, showID int64) (TVRecord, error)
+	SaveTVEdit(ctx context.Context, edit TVEdit, record TVRecord) error
 	SaveTVRecord(ctx context.Context, record TVRecord) error
 	ReplaceTVEpisodes(ctx context.Context, match TVRecord, season int, episode *int, episodes []TVEpisodeDetails) error
 	GetWritePlan(ctx context.Context, id string) (WritePlan, error)
@@ -140,9 +141,8 @@ func (r *sqliteRepository) GetTVRecord(ctx context.Context, showID int64) (TVRec
 	err := r.db.QueryRowContext(ctx, `SELECT show_id,provider,provider_id,tvdb_id,imdb_id,title,original_title,year,overview,genres_json,poster_url,backdrop_url,rating,votes,status,network,cast_json,updated_at FROM tv_metadata WHERE show_id=?`, showID).
 		Scan(&record.ShowID, &record.Provider, &record.ProviderID, &record.TVDBID, &record.IMDbID, &record.Title, &record.OriginalTitle, &year, &record.Overview, &genres, &record.PosterURL, &record.BackdropURL, &rating, &votes, &record.Status, &record.Network, &cast, &record.UpdatedAt)
 	if err == sql.ErrNoRows {
-		return normalizedTVRecord(TVRecord{ShowID: showID}), nil
-	}
-	if err != nil {
+		record.ShowID = showID
+	} else if err != nil {
 		return TVRecord{}, err
 	}
 	if year.Valid {
@@ -159,6 +159,21 @@ func (r *sqliteRepository) GetTVRecord(ctx context.Context, showID int64) (TVRec
 	_ = json.Unmarshal([]byte(genres), &record.Genres)
 	_ = json.Unmarshal([]byte(cast), &record.Cast)
 
+	rows, err := r.db.QueryContext(ctx, `SELECT season_number,title,overview FROM tv_seasons WHERE show_id=? AND title<>'' ORDER BY season_number`, showID)
+	if err != nil {
+		return TVRecord{}, err
+	}
+	for rows.Next() {
+		var season TVSeasonDetails
+		if err := rows.Scan(&season.SeasonNumber, &season.Title, &season.Overview); err != nil {
+			rows.Close()
+			return TVRecord{}, err
+		}
+		record.Seasons = append(record.Seasons, season)
+	}
+	if err := rows.Err(); err != nil {
+		return TVRecord{}, err
+	}
 	episodesRows, err := r.db.QueryContext(ctx, `SELECT season_number,episode_number,title,overview,air_date,runtime_minutes,still_url FROM tv_episode_metadata WHERE show_id=? ORDER BY season_number,episode_number`, showID)
 	if err != nil {
 		return TVRecord{}, err
@@ -181,11 +196,21 @@ func (r *sqliteRepository) GetTVRecord(ctx context.Context, showID int64) (TVRec
 	return normalizedTVRecord(record), episodesRows.Err()
 }
 
-func (r *sqliteRepository) SaveTVRecord(ctx context.Context, record TVRecord) error {
-	record = normalizedTVRecord(record)
+const insertTVShow = `INSERT INTO tv_metadata(show_id,provider,provider_id,tvdb_id,imdb_id,title,original_title,year,overview,genres_json,poster_url,backdrop_url,rating,votes,status,network,cast_json,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,datetime('now'))`
+
+func tvShowArgs(record TVRecord) []any {
+	record = normalizedTV(record)
 	genres, _ := json.Marshal(record.Genres)
 	cast, _ := json.Marshal(record.Cast)
+	return []any{
+		record.ShowID, record.Provider, record.ProviderID, strings.TrimSpace(record.TVDBID), strings.TrimSpace(record.IMDbID),
+		strings.TrimSpace(record.Title), strings.TrimSpace(record.OriginalTitle), record.Year, strings.TrimSpace(record.Overview),
+		string(genres), record.PosterURL, record.BackdropURL, record.Rating, record.Votes,
+		strings.TrimSpace(record.Status), strings.TrimSpace(record.Network), string(cast),
+	}
+}
 
+func (r *sqliteRepository) SaveTVRecord(ctx context.Context, record TVRecord) error {
 	tx, err := r.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -193,7 +218,7 @@ func (r *sqliteRepository) SaveTVRecord(ctx context.Context, record TVRecord) er
 	defer tx.Rollback()
 
 	// A show detail request can finish reading NFO after a user has saved a draft.
-	result, err := tx.ExecContext(ctx, `INSERT INTO tv_metadata(show_id,provider,provider_id,tvdb_id,imdb_id,title,original_title,year,overview,genres_json,poster_url,backdrop_url,rating,votes,status,network,cast_json,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,datetime('now')) ON CONFLICT(show_id) DO UPDATE SET provider=excluded.provider,provider_id=excluded.provider_id,tvdb_id=excluded.tvdb_id,imdb_id=excluded.imdb_id,title=excluded.title,original_title=excluded.original_title,year=excluded.year,overview=excluded.overview,genres_json=excluded.genres_json,poster_url=excluded.poster_url,backdrop_url=excluded.backdrop_url,rating=excluded.rating,votes=excluded.votes,status=excluded.status,network=excluded.network,cast_json=excluded.cast_json,updated_at=datetime('now') WHERE excluded.provider <> 'nfo' OR tv_metadata.title = ''`, record.ShowID, record.Provider, record.ProviderID, strings.TrimSpace(record.TVDBID), strings.TrimSpace(record.IMDbID), strings.TrimSpace(record.Title), strings.TrimSpace(record.OriginalTitle), record.Year, strings.TrimSpace(record.Overview), string(genres), record.PosterURL, record.BackdropURL, record.Rating, record.Votes, strings.TrimSpace(record.Status), strings.TrimSpace(record.Network), string(cast))
+	result, err := tx.ExecContext(ctx, insertTVShow+` ON CONFLICT(show_id) DO UPDATE SET provider=excluded.provider,provider_id=excluded.provider_id,tvdb_id=excluded.tvdb_id,imdb_id=excluded.imdb_id,title=excluded.title,original_title=excluded.original_title,year=excluded.year,overview=excluded.overview,genres_json=excluded.genres_json,poster_url=excluded.poster_url,backdrop_url=excluded.backdrop_url,rating=excluded.rating,votes=excluded.votes,status=excluded.status,network=excluded.network,cast_json=excluded.cast_json,updated_at=datetime('now') WHERE excluded.provider <> 'nfo' OR tv_metadata.title = ''`, tvShowArgs(record)...)
 	if err != nil {
 		return err
 	}
@@ -203,19 +228,35 @@ func (r *sqliteRepository) SaveTVRecord(ctx context.Context, record TVRecord) er
 		return err
 	}
 
-	if _, err = tx.ExecContext(ctx, `DELETE FROM tv_episode_metadata WHERE show_id=?`, record.ShowID); err != nil {
+	if record.Provider == "nfo" {
+		for _, season := range record.Seasons {
+			if _, err = tx.ExecContext(ctx, `UPDATE tv_seasons SET title=?, overview=? WHERE show_id=? AND season_number=? AND title=''`, season.Title, season.Overview, record.ShowID, season.SeasonNumber); err != nil {
+				return err
+			}
+		}
+	} else if _, err = tx.ExecContext(ctx, `DELETE FROM tv_episode_metadata WHERE show_id=?`, record.ShowID); err != nil {
 		return err
 	}
 
-	if err := insertTVEpisodes(ctx, tx, record.ShowID, record.Episodes); err != nil {
+	if err := insertTVEpisodes(ctx, tx, record.ShowID, record.Episodes, record.Provider == "nfo"); err != nil {
 		return err
 	}
 	return tx.Commit()
 }
 
-func insertTVEpisodes(ctx context.Context, tx *sql.Tx, showID int64, episodes []TVEpisodeDetails) error {
+const insertTVEpisode = `INSERT INTO tv_episode_metadata(show_id,season_number,episode_number,title,overview,air_date,runtime_minutes,still_url) VALUES(?,?,?,?,?,?,?,?)`
+
+func tvEpisodeArgs(showID int64, episode TVEpisodeDetails) []any {
+	return []any{showID, episode.SeasonNumber, episode.EpisodeNumber, strings.TrimSpace(episode.Title), strings.TrimSpace(episode.Overview), strings.TrimSpace(episode.AirDate), episode.RuntimeMinutes, episode.StillURL}
+}
+
+func insertTVEpisodes(ctx context.Context, tx *sql.Tx, showID int64, episodes []TVEpisodeDetails, fillMissing bool) error {
+	query := insertTVEpisode
+	if fillMissing {
+		query += ` ON CONFLICT(show_id,season_number,episode_number) DO NOTHING`
+	}
 	for _, episode := range episodes {
-		if _, err := tx.ExecContext(ctx, `INSERT INTO tv_episode_metadata(show_id,season_number,episode_number,title,overview,air_date,runtime_minutes,still_url) VALUES(?,?,?,?,?,?,?,?)`, showID, episode.SeasonNumber, episode.EpisodeNumber, strings.TrimSpace(episode.Title), strings.TrimSpace(episode.Overview), strings.TrimSpace(episode.AirDate), episode.RuntimeMinutes, episode.StillURL); err != nil {
+		if _, err := tx.ExecContext(ctx, query, tvEpisodeArgs(showID, episode)...); err != nil {
 			return err
 		}
 	}
@@ -239,7 +280,7 @@ func (r *sqliteRepository) ReplaceTVEpisodes(ctx context.Context, match TVRecord
 	if _, err := tx.ExecContext(ctx, `DELETE FROM tv_episode_metadata WHERE show_id=? AND season_number=? AND (? IS NULL OR episode_number=?)`, showID, season, episode, episode); err != nil {
 		return err
 	}
-	if err := insertTVEpisodes(ctx, tx, showID, episodes); err != nil {
+	if err := insertTVEpisodes(ctx, tx, showID, episodes, false); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -247,12 +288,21 @@ func (r *sqliteRepository) ReplaceTVEpisodes(ctx context.Context, match TVRecord
 
 func (r *sqliteRepository) GetWritePlan(ctx context.Context, id string) (WritePlan, error) {
 	var plan WritePlan
-	err := r.db.QueryRowContext(ctx, `SELECT id,media_item_id,target_path,content,state,created_at FROM write_plans WHERE id=?`, id).
-		Scan(&plan.ID, &plan.MediaItemID, &plan.TargetPath, &plan.Content, &plan.State, &plan.CreatedAt)
+	var draft sql.NullString
+	err := r.db.QueryRowContext(ctx, `SELECT id,media_item_id,target_path,content,state,created_at,tv_edit_json FROM write_plans WHERE id=?`, id).
+		Scan(&plan.ID, &plan.MediaItemID, &plan.TargetPath, &plan.Content, &plan.State, &plan.CreatedAt, &draft)
 	if err != nil {
 		return WritePlan{}, errors.New("write plan not found")
 	}
-	plan.WillReplace, plan.Conflict, _ = files.ValidateTarget(plan.TargetPath)
+	if draft.Valid {
+		if err := json.Unmarshal([]byte(draft.String), &plan.TVEdit); err != nil {
+			return WritePlan{}, err
+		}
+	}
+	plan.WillReplace, plan.Conflict, err = files.ValidateTarget(plan.TargetPath)
+	if err != nil {
+		return WritePlan{}, err
+	}
 	return plan, nil
 }
 
@@ -500,17 +550,8 @@ func (r *sqliteRepository) InsertTVAuditEntry(ctx context.Context, action string
 }
 
 func normalizedTVRecord(record TVRecord) TVRecord {
-	if record.Genres == nil {
-		record.Genres = []string{}
-	}
-	if record.Cast == nil {
-		record.Cast = []Person{}
-	}
-	if record.Episodes == nil {
-		record.Episodes = []TVEpisodeDetails{}
-	}
 	if record.UpdatedAt == "" {
 		record.UpdatedAt = time.Now().UTC().Format(time.RFC3339)
 	}
-	return record
+	return normalizedTV(record)
 }
