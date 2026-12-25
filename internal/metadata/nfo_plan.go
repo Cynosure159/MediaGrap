@@ -75,13 +75,18 @@ func newPlan(mediaID int64, mediaPath, target string) (WritePlan, error) {
 	return WritePlan{ID: uuid.NewString(), MediaItemID: mediaID, mediaPath: mediaPath, TargetPath: target, Original: string(original), WillReplace: exists, State: "previewed", CreatedAt: time.Now().UTC().Format(time.RFC3339)}, nil
 }
 
-func (s *Service) storePlans(ctx context.Context, plans []WritePlan) error {
-	if err := s.repo.SaveWritePlans(ctx, plans); err != nil {
+func (s *Service) logPlans(plans []WritePlan, err error) {
+	if err != nil {
 		s.logger.Warn("NFO preview failed", "plan_id", plans[0].ID, "media_item_id", plans[0].MediaItemID, "count", len(plans), "audit_failed", errors.Is(err, ErrNFOAudit))
-		return err
+		return
 	}
 	s.logger.Info("NFO plans created", "plan_id", plans[0].ID, "media_item_id", plans[0].MediaItemID, "count", len(plans))
-	return nil
+}
+
+func (s *Service) storePlans(ctx context.Context, plans []WritePlan) error {
+	err := s.repo.SaveWritePlans(ctx, plans)
+	s.logPlans(plans, err)
+	return err
 }
 
 // Resolve the indexed video again even for a shared movie.nfo or season.nfo

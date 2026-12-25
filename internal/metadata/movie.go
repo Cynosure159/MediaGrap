@@ -36,7 +36,8 @@ type Record struct {
 func (s *Service) Search(ctx context.Context, query string, year *int) ([]Candidate, error) {
 	return s.provider.SearchMovies(ctx, strings.TrimSpace(query), year)
 }
-func (s *Service) Select(ctx context.Context, itemID int64, providerID string) (Record, error) {
+
+func (s *Service) fetchMovie(ctx context.Context, itemID int64, providerID string) (Record, error) {
 	s.logger.Info("TMDb movie selection started", "media_item_id", itemID, "provider_id", providerID)
 	details, err := s.provider.Movie(ctx, providerID)
 	if err != nil {
@@ -44,6 +45,17 @@ func (s *Service) Select(ctx context.Context, itemID int64, providerID string) (
 		return Record{}, fmt.Errorf("%w: %w", ErrProvider, err)
 	}
 	record := Record{MediaItemID: itemID, Provider: "tmdb", ProviderID: details.ID, Title: details.Title, OriginalTitle: details.OriginalTitle, Year: details.Year, Overview: details.Overview, RuntimeMinutes: details.Runtime, Genres: details.Genres, PosterURL: details.PosterURL, BackdropURL: details.BackdropURL, Rating: details.Rating, Votes: details.Votes, ContentRating: details.ContentRating, Directors: details.Directors, Writers: details.Writers, Studios: details.Studios, Cast: details.Cast}
+	if strings.TrimSpace(record.Title) == "" {
+		return Record{}, errors.New("title is required")
+	}
+	return record, nil
+}
+
+func (s *Service) Select(ctx context.Context, itemID int64, providerID string) (Record, error) {
+	record, err := s.fetchMovie(ctx, itemID, providerID)
+	if err != nil {
+		return Record{}, err
+	}
 	saved, err := s.repo.ReplaceMovieRecord(ctx, record)
 	if err != nil {
 		s.logger.Warn("TMDb movie metadata save failed", "media_item_id", itemID, "error", err)
@@ -67,24 +79,31 @@ func (s *Service) SelectAndWrite(ctx context.Context, itemID int64, providerID, 
 	if err := files.CheckAllowed(plan.TargetPath, allowed); err != nil {
 		return Record{}, fmt.Errorf("%w: %w", ErrNFOConflict, err)
 	}
-	record, err := s.Select(ctx, itemID, providerID)
+	record, err := s.fetchMovie(ctx, itemID, providerID)
 	if err != nil {
 		return Record{}, err
 	}
-	plan.MetadataSaved = true
-	plan.baseline, err = snapshotJSON(record)
+	existing, err := s.Record(ctx, itemID)
 	if err != nil {
-		return record, &SelectionWriteError{Cause: err}
+		return Record{}, err
 	}
+	plan.baseline, err = snapshotJSON(existing)
+	if err != nil {
+		return Record{}, err
+	}
+	retainMovieLocks(&record, existing)
 	plan.Content, err = MovieNFO(record)
 	if err != nil {
-		return record, &SelectionWriteError{Cause: err}
+		return Record{}, fmt.Errorf("%w: %w", ErrNFOConflict, err)
 	}
-	if err := s.publishSelection(ctx, []WritePlan{plan}, allowed); err != nil {
-		return record, err
+	plan.MetadataSaved = true
+	plans := []WritePlan{plan}
+	saved, err := s.repo.SaveMovieSelection(ctx, record, plans)
+	s.logPlans(plans, err)
+	if err != nil {
+		return Record{}, err
 	}
-	s.logger.Info("TMDb movie selection NFO write completed", "media_item_id", itemID, "provider_id", providerID)
-	return record, nil
+	return saved, s.publishSelection(ctx, plans, allowed)
 }
 
 func (s *Service) Record(ctx context.Context, itemID int64) (Record, error) {

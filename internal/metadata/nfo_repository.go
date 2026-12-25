@@ -95,6 +95,12 @@ func auditWrite(ctx context.Context, tx *sql.Tx, plan WritePlan, action, outcome
 }
 
 func (r *sqliteRepository) SaveWritePlans(ctx context.Context, plans []WritePlan) error {
+	return r.saveWritePlans(ctx, plans, nil)
+}
+
+// The selection, its retryable file plans and their preview audits commit together.
+// The provider request, file reads and XML serialization have already finished.
+func (r *sqliteRepository) saveWritePlans(ctx context.Context, plans []WritePlan, saveSelection func(*sql.Tx) error) error {
 	type draft struct{ tv, movie, original *string }
 	drafts := make([]draft, len(plans))
 	for i, p := range plans {
@@ -121,6 +127,11 @@ func (r *sqliteRepository) SaveWritePlans(ctx context.Context, plans []WritePlan
 		return err
 	}
 	defer tx.Rollback()
+	if saveSelection != nil {
+		if err := saveSelection(tx); err != nil {
+			return err
+		}
+	}
 	for i, p := range plans {
 		d := drafts[i]
 		_, err := tx.ExecContext(ctx, `INSERT INTO write_plans(id,media_item_id,target_path,content,state,tv_edit_json,movie_edit_json,media_path,original,metadata_base,metadata_saved)
@@ -137,6 +148,78 @@ func (r *sqliteRepository) SaveWritePlans(ctx context.Context, plans []WritePlan
 		}
 	}
 	return tx.Commit()
+}
+
+func (r *sqliteRepository) SaveMovieSelection(ctx context.Context, record Record, plans []WritePlan) (Record, error) {
+	var saved Record
+	err := r.saveWritePlans(ctx, plans, func(tx *sql.Tx) error {
+		p := &plans[0]
+		// The NFO was rendered with the latest locks after the provider returned.
+		current, err := savedBaseline(ctx, tx, *p)
+		if err != nil {
+			return err
+		}
+		if current != p.baseline {
+			return ErrNFOStale
+		}
+		if _, err := saveRecord(ctx, tx, record, movieSaveProvider); err != nil {
+			return err
+		}
+		saved, err = getRecord(ctx, tx, record.MediaItemID)
+		if err != nil {
+			return err
+		}
+		p.baseline, err = snapshotJSON(saved)
+		return err
+	})
+	if err != nil {
+		return Record{}, err
+	}
+	return saved, nil
+}
+
+func (r *sqliteRepository) SaveTVSelection(ctx context.Context, record TVRecord, season, episode *int, plans []WritePlan) (TVRecord, error) {
+	var saved TVRecord
+	err := r.saveWritePlans(ctx, plans, func(tx *sql.Tx) error {
+		var err error
+		if season == nil {
+			err = saveTVRecord(ctx, tx, record)
+		} else {
+			err = replaceTVEpisodes(ctx, tx, record, *season, episode, record.Episodes)
+		}
+		if err != nil {
+			return err
+		}
+		saved, err = getTVRecord(ctx, tx, record.ShowID, nil)
+		if err != nil {
+			return err
+		}
+		for i := range plans {
+			p := &plans[i]
+			switch p.TVEdit.Kind {
+			case "show":
+				// The show's baseline includes the timestamp assigned by SQLite.
+				p.baseline, err = tvBaseline(saved, *p.TVEdit)
+				if err != nil {
+					return err
+				}
+			case "season":
+				// Season text is user-owned and is never replaced by the provider.
+				current, err := tvBaseline(saved, *p.TVEdit)
+				if err != nil {
+					return err
+				}
+				if current != p.baseline {
+					return ErrNFOStale
+				}
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return TVRecord{}, err
+	}
+	return saved, nil
 }
 
 // Claim and save together. If publication or its final audit is interrupted,

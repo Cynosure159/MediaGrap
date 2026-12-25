@@ -15,10 +15,12 @@ type Repository interface {
 	GetRecord(ctx context.Context, itemID int64) (Record, error)
 	SaveRecord(ctx context.Context, record Record) error
 	ReplaceMovieRecord(ctx context.Context, record Record) (Record, error)
+	SaveMovieSelection(ctx context.Context, record Record, plans []WritePlan) (Record, error)
 	HydrateRecord(ctx context.Context, record Record) (bool, error)
 	GetTVRecord(ctx context.Context, showID int64) (TVRecord, error)
 	SaveTVEdit(ctx context.Context, edit TVEdit, record TVRecord) error
 	SaveTVRecord(ctx context.Context, record TVRecord) error
+	SaveTVSelection(ctx context.Context, record TVRecord, season, episode *int, plans []WritePlan) (TVRecord, error)
 	ReplaceTVEpisodes(ctx context.Context, match TVRecord, season int, episode *int, episodes []TVEpisodeDetails) error
 	GetWritePlan(ctx context.Context, id string) (WritePlan, error)
 	SaveWritePlans(ctx context.Context, plans []WritePlan) error
@@ -249,7 +251,13 @@ func (r *sqliteRepository) SaveTVRecord(ctx context.Context, record TVRecord) er
 		return err
 	}
 	defer tx.Rollback()
+	if err := saveTVRecord(ctx, tx, record); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
 
+func saveTVRecord(ctx context.Context, tx *sql.Tx, record TVRecord) error {
 	// A show detail request can finish reading NFO after a user has saved a draft.
 	result, err := tx.ExecContext(ctx, insertTVShow+` ON CONFLICT(show_id) DO UPDATE SET provider=excluded.provider,provider_id=excluded.provider_id,tvdb_id=excluded.tvdb_id,imdb_id=excluded.imdb_id,title=excluded.title,original_title=excluded.original_title,year=excluded.year,overview=excluded.overview,genres_json=excluded.genres_json,poster_url=excluded.poster_url,backdrop_url=excluded.backdrop_url,rating=excluded.rating,votes=excluded.votes,status=excluded.status,network=excluded.network,cast_json=excluded.cast_json,updated_at=datetime('now') WHERE excluded.provider <> 'nfo' OR tv_metadata.title = ''`, tvShowArgs(record)...)
 	if err != nil {
@@ -271,10 +279,7 @@ func (r *sqliteRepository) SaveTVRecord(ctx context.Context, record TVRecord) er
 		return err
 	}
 
-	if err := insertTVEpisodes(ctx, tx, record.ShowID, record.Episodes, record.Provider == "nfo"); err != nil {
-		return err
-	}
-	return tx.Commit()
+	return insertTVEpisodes(ctx, tx, record.ShowID, record.Episodes, record.Provider == "nfo")
 }
 
 const insertTVEpisode = `INSERT INTO tv_episode_metadata(show_id,season_number,episode_number,title,overview,air_date,runtime_minutes,still_url) VALUES(?,?,?,?,?,?,?,?)`
@@ -302,8 +307,15 @@ func (r *sqliteRepository) ReplaceTVEpisodes(ctx context.Context, match TVRecord
 		return err
 	}
 	defer tx.Rollback()
+	if err := replaceTVEpisodes(ctx, tx, match, season, episode, episodes); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func replaceTVEpisodes(ctx context.Context, tx *sql.Tx, match TVRecord, season int, episode *int, episodes []TVEpisodeDetails) error {
 	var showID int64
-	err = tx.QueryRowContext(ctx, `UPDATE tv_metadata SET updated_at=datetime('now') WHERE show_id=? AND provider=? AND provider_id=? RETURNING show_id`, match.ShowID, match.Provider, match.ProviderID).Scan(&showID)
+	err := tx.QueryRowContext(ctx, `UPDATE tv_metadata SET updated_at=datetime('now') WHERE show_id=? AND provider=? AND provider_id=? RETURNING show_id`, match.ShowID, match.Provider, match.ProviderID).Scan(&showID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return errors.New("TV show match changed during scrape")
 	}
@@ -313,10 +325,7 @@ func (r *sqliteRepository) ReplaceTVEpisodes(ctx context.Context, match TVRecord
 	if _, err := tx.ExecContext(ctx, `DELETE FROM tv_episode_metadata WHERE show_id=? AND season_number=? AND (? IS NULL OR episode_number=?)`, showID, season, episode, episode); err != nil {
 		return err
 	}
-	if err := insertTVEpisodes(ctx, tx, showID, episodes, false); err != nil {
-		return err
-	}
-	return tx.Commit()
+	return insertTVEpisodes(ctx, tx, showID, episodes, false)
 }
 
 func (r *sqliteRepository) GetArtworkPlan(ctx context.Context, id string) (ArtworkPlan, error) {

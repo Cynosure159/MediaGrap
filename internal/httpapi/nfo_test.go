@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -201,5 +202,55 @@ func TestTVCandidateDistinguishesProviderAndLocalFailures(t *testing.T) {
 	failure = checkNFOFailure(t, tc, path, `{"candidateId":"99"}`, 400, "metadata_save_failed")
 	if failure.Write.MetadataSaved || failure.Write.NFOWritten || tvMetadata(t, tc).Title != before.Title {
 		t.Fatal("failed local save reported as successful")
+	}
+}
+
+func TestTVSelectionRejectsIncompletePlansBeforeReplacement(t *testing.T) {
+	for _, scope := range []struct{ name, path, body string }{
+		{"show", "/select", `{"candidateId":"99"}`},
+		{"season", "/seasons/1/scrape", ""},
+		{"episode", "/seasons/1/episodes/3/scrape", ""},
+	} {
+		for _, cause := range []string{"missing_episode", "audit"} {
+			t.Run(scope.name+"/"+cause, func(t *testing.T) {
+				tc := twoSeasonShow(t)
+				tvMetadata(t, tc)
+				if _, err := tc.db.Exec(`UPDATE tv_episode_metadata SET title='Manual title' WHERE show_id=1 AND season_number=1 AND episode_number=3`); err != nil {
+					t.Fatal(err)
+				}
+				wantStatus, wantCode := 500, "nfo_audit_failed"
+				if cause == "missing_episode" {
+					if _, err := tc.db.Exec(`UPDATE tv_episodes SET episode_start=4,episode_end=4 WHERE media_item_id=3;
+						UPDATE tv_episode_metadata SET episode_number=4 WHERE show_id=1 AND season_number=1 AND episode_number=3`); err != nil {
+						t.Fatal(err)
+					}
+					wantStatus, wantCode = 409, "tv_nfo_conflict"
+					if scope.name == "episode" {
+						wantStatus, wantCode = 502, "provider_unavailable"
+					}
+				} else if _, err := tc.db.Exec(`CREATE TRIGGER fail_preview BEFORE INSERT ON audit_entries
+					WHEN NEW.action='tv.nfo.preview' AND NEW.media_item_id=3 BEGIN SELECT RAISE(ABORT,'no preview audit'); END`); err != nil {
+					t.Fatal(err)
+				}
+				service := metadata.NewService(tc.db, nil)
+				before, err := service.TVRecord(t.Context(), 1)
+				if err != nil || len(before.Episodes) != 6 || before.Episodes[2].Title != "Manual title" {
+					t.Fatalf("saved manual metadata: %+v %v", before, err)
+				}
+				files := tvFiles(t, tc)
+				failure := checkNFOFailure(t, tc, tvShowURL+scope.path, scope.body, wantStatus, wantCode).Write
+				if failure.MetadataSaved || failure.NFOWritten || len(failure.Results) != 0 || failure.AuditFailed != (cause == "audit") {
+					t.Fatalf("unexpected write status: %+v", failure)
+				}
+				after, err := service.TVRecord(t.Context(), 1)
+				if err != nil || !reflect.DeepEqual(before, after) || !reflect.DeepEqual(files, tvFiles(t, tc)) {
+					t.Fatalf("selection changed the library: %+v %v", after, err)
+				}
+				var count int
+				if err := tc.db.QueryRow(`SELECT (SELECT count(*) FROM write_plans)+(SELECT count(*) FROM audit_entries WHERE action='tv.nfo.preview')`).Scan(&count); err != nil || count != 0 {
+					t.Fatalf("partial plans or audits: %d %v", count, err)
+				}
+			})
+		}
 	}
 }

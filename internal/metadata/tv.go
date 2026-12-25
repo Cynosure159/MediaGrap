@@ -48,7 +48,7 @@ func (s *Service) SearchTV(ctx context.Context, query string, year *int) ([]Cand
 	return provider.SearchTV(ctx, strings.TrimSpace(query), year)
 }
 
-func (s *Service) SelectTV(ctx context.Context, showID int64, providerID string, seasons []int) (TVRecord, error) {
+func (s *Service) fetchTVShow(ctx context.Context, showID int64, providerID string, seasons []int) (TVRecord, error) {
 	provider, ok := s.provider.(TVProvider)
 	if !ok {
 		return TVRecord{}, errors.New("TV metadata provider is unavailable")
@@ -58,6 +58,15 @@ func (s *Service) SelectTV(ctx context.Context, showID int64, providerID string,
 	if err != nil {
 		s.logger.Warn("TMDb TV metadata replacement failed", "show_id", showID, "provider_id", providerID, "error", err)
 		return TVRecord{}, fmt.Errorf("%w: %w", ErrProvider, err)
+	}
+	episodes := make([]TVEpisodeDetails, 0)
+	for _, season := range seasons {
+		remote, fetchErr := provider.TVSeason(ctx, providerID, season)
+		if fetchErr != nil {
+			s.logger.Warn("TMDb TV season lookup failed", "show_id", showID, "season_number", season, "error", fetchErr)
+			return TVRecord{}, fmt.Errorf("%w: %w", ErrProvider, fetchErr)
+		}
+		episodes = append(episodes, remote...)
 	}
 	existing, err := s.TVRecord(ctx, showID)
 	if err != nil {
@@ -69,23 +78,40 @@ func (s *Service) SelectTV(ctx context.Context, showID int64, providerID string,
 	if details.IMDbID == "" {
 		details.IMDbID = existing.IMDbID
 	}
-	episodes := make([]TVEpisodeDetails, 0)
-	for _, season := range seasons {
-		remote, fetchErr := provider.TVSeason(ctx, providerID, season)
-		if fetchErr != nil {
-			s.logger.Warn("TMDb TV season lookup failed", "show_id", showID, "season_number", season, "error", fetchErr)
-			return TVRecord{}, fmt.Errorf("%w: %w", ErrProvider, fetchErr)
-		}
-		episodes = append(episodes, remote...)
+	record := TVRecord{ShowID: showID, Provider: "tmdb", ProviderID: details.ID, TVDBID: details.TVDBID, IMDbID: details.IMDbID, Title: details.Title, OriginalTitle: details.OriginalTitle, Year: details.Year, Overview: details.Overview, Genres: details.Genres, PosterURL: details.PosterURL, BackdropURL: details.BackdropURL, Rating: details.Rating, Votes: details.Votes, Status: details.Status, Network: details.Network, Cast: details.Cast, Seasons: existing.Seasons, Episodes: episodes}
+	if showID < 1 || strings.TrimSpace(record.Title) == "" {
+		return TVRecord{}, errors.New("TV show title is required")
 	}
-	record := TVRecord{ShowID: showID, Provider: "tmdb", ProviderID: details.ID, TVDBID: details.TVDBID, IMDbID: details.IMDbID, Title: details.Title, OriginalTitle: details.OriginalTitle, Year: details.Year, Overview: details.Overview, Genres: details.Genres, PosterURL: details.PosterURL, BackdropURL: details.BackdropURL, Rating: details.Rating, Votes: details.Votes, Status: details.Status, Network: details.Network, Cast: details.Cast, Episodes: episodes}
-	saved, err := s.SaveTV(ctx, record)
+	return record, nil
+}
+
+func (s *Service) fetchTVEpisodes(ctx context.Context, showID int64, season int, episode *int) (TVRecord, error) {
+	provider, ok := s.provider.(TVProvider)
+	if !ok {
+		return TVRecord{}, errors.New("TV provider unavailable")
+	}
+	record, err := s.TVRecord(ctx, showID)
 	if err != nil {
-		s.logger.Warn("TMDb TV metadata replacement save failed", "show_id", showID, "error", err)
 		return TVRecord{}, err
 	}
-	s.logger.Info("TMDb TV metadata replacement completed", "show_id", showID, "episode_count", len(saved.Episodes), "cast_count", len(saved.Cast), "has_rating", saved.Rating != nil)
-	return saved, nil
+	if record.Title == "" || record.ProviderID == "" {
+		return TVRecord{}, errors.New("match TV show first")
+	}
+	remote, err := provider.TVSeason(ctx, record.ProviderID, season)
+	if err != nil {
+		return TVRecord{}, fmt.Errorf("%w: %w", ErrProvider, err)
+	}
+	var selected []TVEpisodeDetails
+	for _, item := range remote {
+		if item.SeasonNumber == season && (episode == nil || item.EpisodeNumber == *episode) {
+			selected = append(selected, item)
+		}
+	}
+	if episode != nil && len(selected) == 0 {
+		return TVRecord{}, fmt.Errorf("%w: TMDb episode S%02dE%02d is unavailable", ErrProvider, season, *episode)
+	}
+	record.Episodes = selected
+	return record, nil
 }
 
 // SelectTVAndWrite replaces a show's selected metadata and immediately applies
@@ -96,53 +122,35 @@ func (s *Service) SelectTVAndWrite(ctx context.Context, showID int64, providerID
 	if err != nil {
 		return TVRecord{}, err
 	}
-	record, err := s.SelectTV(ctx, showID, providerID, seasons)
+	record, err := s.fetchTVShow(ctx, showID, providerID, seasons)
 	if err != nil {
 		return TVRecord{}, err
 	}
-	if err := s.publishTVSelection(ctx, record, inputs, plans, allowed); err != nil {
-		return record, err
-	}
-	s.logger.Info("TMDb TV selection NFO writes completed", "show_id", showID, "provider_id", providerID, "plan_count", len(plans))
-	return record, nil
+	return s.saveTVSelection(ctx, record, nil, nil, inputs, plans, allowed)
 }
 
 // ScrapeTVSeasonAndWrite refreshes only one indexed season. It retains show and
 // other-season metadata, then writes only that season's NFO and episode NFOs.
 func (s *Service) ScrapeTVSeasonAndWrite(ctx context.Context, showID int64, seasonNumber int, inputs []TVNFOInput, writable bool, allowed func(string) bool) (TVRecord, error) {
-	plans, err := s.tvPlans(ctx, showID, inputs, writable, allowed)
-	if err != nil {
-		return TVRecord{}, err
-	}
-	s.logger.Info("TMDb TV season scrape started", "show_id", showID, "season_number", seasonNumber)
-	saved, err := s.ScrapeTVMetadata(ctx, showID, seasonNumber, nil)
-	if err != nil {
-		return TVRecord{}, err
-	}
-	if err := s.publishTVSelection(ctx, saved, inputs, plans, allowed); err != nil {
-		return saved, err
-	}
-	s.logger.Info("TMDb TV season scrape completed", "show_id", showID, "season_number", seasonNumber, "plan_count", len(plans))
-	return saved, nil
+	return s.scrapeTVAndWrite(ctx, showID, seasonNumber, nil, inputs, writable, allowed)
 }
 
 // ScrapeTVEpisodeAndWrite refreshes a single indexed episode without changing
 // the rest of the show. The owning show must already be matched to TMDb.
 func (s *Service) ScrapeTVEpisodeAndWrite(ctx context.Context, showID int64, seasonNumber int, episodeNumber int, input TVNFOInput, writable bool, allowed func(string) bool) (TVRecord, error) {
-	inputs := []TVNFOInput{input}
+	return s.scrapeTVAndWrite(ctx, showID, seasonNumber, &episodeNumber, []TVNFOInput{input}, writable, allowed)
+}
+
+func (s *Service) scrapeTVAndWrite(ctx context.Context, showID int64, season int, episode *int, inputs []TVNFOInput, writable bool, allowed func(string) bool) (TVRecord, error) {
 	plans, err := s.tvPlans(ctx, showID, inputs, writable, allowed)
 	if err != nil {
 		return TVRecord{}, err
 	}
-	saved, err := s.ScrapeTVMetadata(ctx, showID, seasonNumber, &episodeNumber)
+	record, err := s.fetchTVEpisodes(ctx, showID, season, episode)
 	if err != nil {
 		return TVRecord{}, err
 	}
-	if err := s.publishTVSelection(ctx, saved, inputs, plans, allowed); err != nil {
-		return saved, err
-	}
-	s.logger.Info("TMDb TV episode scrape completed", "show_id", showID, "season_number", seasonNumber, "episode_number", episodeNumber)
-	return saved, nil
+	return s.saveTVSelection(ctx, record, &season, episode, inputs, plans, allowed)
 }
 
 func (s *Service) TVRecord(ctx context.Context, showID int64) (TVRecord, error) {

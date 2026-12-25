@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"strings"
 )
 
 // A direct match has already committed its library changes. Report each file
@@ -35,9 +36,6 @@ func (e *SelectionWriteError) Error() string { return fmt.Sprintf("Metadata save
 func (e *SelectionWriteError) Unwrap() error { return e.Cause }
 
 func (s *Service) publishSelection(ctx context.Context, plans []WritePlan, allowed func(string) bool) error {
-	if err := s.storePlans(ctx, plans); err != nil {
-		return &SelectionWriteError{Cause: err}
-	}
 	var failed SelectionWriteError
 	for _, p := range plans {
 		result, err := s.Apply(ctx, p.ID, allowed)
@@ -55,21 +53,38 @@ func (s *Service) publishSelection(ctx context.Context, plans []WritePlan, allow
 	return nil
 }
 
-func (s *Service) publishTVSelection(ctx context.Context, record TVRecord, inputs []TVNFOInput, plans []WritePlan, allowed func(string) bool) error {
+func (s *Service) saveTVSelection(ctx context.Context, record TVRecord, season, episode *int, inputs []TVNFOInput, plans []WritePlan, allowed func(string) bool) (TVRecord, error) {
+	record.Title = strings.TrimSpace(record.Title)
+	record.OriginalTitle = strings.TrimSpace(record.OriginalTitle)
+	record.Overview = strings.TrimSpace(record.Overview)
+	record.TVDBID = strings.TrimSpace(record.TVDBID)
+	record.Status = strings.TrimSpace(record.Status)
+	record.Network = strings.TrimSpace(record.Network)
+	for i := range record.Episodes {
+		ep := &record.Episodes[i]
+		ep.Title = strings.TrimSpace(ep.Title)
+		ep.Overview = strings.TrimSpace(ep.Overview)
+		ep.AirDate = strings.TrimSpace(ep.AirDate)
+	}
 	for i, input := range inputs {
 		content, err := tvNFOContent(record, input)
 		if err != nil {
-			return &SelectionWriteError{Cause: err}
+			return TVRecord{}, fmt.Errorf("%w: %w", ErrTVNFOConflict, err)
 		}
 		if len(content) > tvNFOLimit {
-			return &SelectionWriteError{Cause: errors.New("TV NFO exceeds the 1 MiB safety limit")}
+			return TVRecord{}, fmt.Errorf("%w: TV NFO exceeds the 1 MiB safety limit", ErrTVNFOConflict)
 		}
 		plans[i].Content = string(content)
 		plans[i].MetadataSaved = true
 		plans[i].baseline, err = tvBaseline(record, *plans[i].TVEdit)
 		if err != nil {
-			return &SelectionWriteError{Cause: err}
+			return TVRecord{}, err
 		}
 	}
-	return s.publishSelection(ctx, plans, allowed)
+	saved, err := s.repo.SaveTVSelection(ctx, record, season, episode, plans)
+	s.logPlans(plans, err)
+	if err != nil {
+		return TVRecord{}, err
+	}
+	return saved, s.publishSelection(ctx, plans, allowed)
 }
