@@ -156,7 +156,7 @@ func (s *Service) Preview(ctx context.Context, p tokens.Token, kind string, in P
 		if err != nil {
 			return Plan{}, err
 		}
-		path, err := metadata.MovieNFOTarget(location.AbsolutePath)
+		path, err := s.metadata.MovieWriteTarget(ctx, in.MediaID, location.AbsolutePath)
 		if err != nil {
 			return Plan{}, err
 		}

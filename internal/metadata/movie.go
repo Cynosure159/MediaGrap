@@ -124,11 +124,7 @@ func (s *Service) ReadExistingNFO(mediaPath string, itemID int64) (record Record
 			err = fmt.Errorf("%w: %w", ErrExistingNFO, err)
 		}
 	}()
-	path, err := MovieNFOTarget(mediaPath)
-	if err != nil {
-		return Record{}, false, err
-	}
-	contents, exists, err := ReadNFO(path)
+	_, contents, exists, err := s.ReadMovieNFO(mediaPath)
 	if err != nil || !exists {
 		return Record{}, false, err
 	}

@@ -2,6 +2,7 @@ package httpapi_test
 
 import (
 	"encoding/json"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -10,7 +11,10 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/mediagrap/mediagrap/internal/httpapi"
+	"github.com/mediagrap/mediagrap/internal/library"
 	"github.com/mediagrap/mediagrap/internal/metadata"
+	"github.com/mediagrap/mediagrap/internal/settings"
 )
 
 type nfoFailure struct {
@@ -279,6 +283,119 @@ func TestTVSelectionRejectsIncompletePlansBeforeReplacement(t *testing.T) {
 					t.Fatalf("partial plans or audits: %d %v", count, err)
 				}
 			})
+		}
+	}
+}
+
+func movieNFOFixture(t *testing.T, root string) *testContext {
+	t.Helper()
+	tc := setupTestContext(t)
+	tc.createAdminSession(t)
+	if root != "" {
+		tc.mediaRoot = root
+		svc := library.NewService(tc.db, []string{root})
+		tc.server = httpapi.NewServer(slog.Default(), tc.db, httpapi.BuildInfo{}, tc.authService, svc, metadata.NewService(tc.db, nil), settings.NewService(tc.db, settings.Defaults{MediaRoots: []string{root}}))
+	}
+	if _, err := tc.db.Exec(`INSERT INTO sources(id,name,root_path) VALUES(1,'Films',?);
+        INSERT INTO media_items(id,source_id,relative_path,title_hint,file_size,modified_at) VALUES(1,1,'North.mkv','North',1,'now')`, tc.mediaRoot); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(tc.mediaRoot, "North.mkv"), []byte("x"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	return tc
+}
+
+const moviePreviewURL = "/api/v1/media/1/write-plans"
+const movieDraft = `{"title":"Updated"}`
+
+func previewMovieNFO(t *testing.T, tc *testContext) metadata.WritePlan {
+	t.Helper()
+	res := tc.doRequest(httptest.NewRequest(http.MethodPost, moviePreviewURL, strings.NewReader(movieDraft)), true, true)
+	var plan metadata.WritePlan
+	if err := json.Unmarshal(res.Body.Bytes(), &plan); err != nil || res.Code != 201 || plan.ID == "" || filepath.Dir(plan.TargetPath) != tc.mediaRoot {
+		t.Fatalf("preview: %v %s", err, res.Body)
+	}
+	return plan
+}
+
+func TestMovieNFOSharedOwners(t *testing.T) {
+	for _, c := range []struct{ target, other string }{
+		{"movie.nfo", "South.mp4"},
+		{"North.nfo", "North.mp4"},
+	} {
+		t.Run(c.target, func(t *testing.T) {
+			tc := movieNFOFixture(t, "")
+			path := filepath.Join(tc.mediaRoot, c.target)
+			const original = "<movie><title>Original</title></movie>"
+			if err := os.WriteFile(path, []byte(original), 0600); err != nil {
+				t.Fatal(err)
+			}
+			plan := previewMovieNFO(t, tc)
+			if err := os.WriteFile(filepath.Join(tc.mediaRoot, c.other), []byte("y"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := tc.db.Exec(`INSERT INTO media_items(id,source_id,relative_path,title_hint,file_size,modified_at) VALUES(2,1,?,'Other',1,'now')`, c.other); err != nil {
+				t.Fatal(err)
+			}
+			raw := tvJobHTTP(t, tc, http.MethodGet, "/api/v1/media/1/nfo", "", true, false, 200)
+			if !strings.Contains(raw.Body.String(), "Original") {
+				t.Fatal(raw.Body)
+			}
+			tvJobHTTP(t, tc, http.MethodPost, moviePreviewURL, movieDraft, true, true, 409)
+			checkNFOFailure(t, tc, "/api/v1/media/1/select", `{"candidateId":"42"}`, 409, "nfo_conflict")
+			checkNFOFailure(t, tc, "/api/v1/write-plans/"+plan.ID+"/apply", "", 409, "nfo_stale")
+			var count int
+			if err := tc.db.QueryRow("SELECT count(*) FROM media_metadata").Scan(&count); err != nil || count != 0 {
+				t.Fatalf("unexpected save: %d %v", count, err)
+			}
+			if data, err := os.ReadFile(path); err != nil || string(data) != original {
+				t.Fatalf("shared target changed: %s %v", data, err)
+			}
+			if c.target == "movie.nfo" {
+				if err := os.WriteFile(filepath.Join(tc.mediaRoot, "South.nfo"), []byte("<movie/>"), 0600); err != nil {
+					t.Fatal(err)
+				}
+			} else if _, err := tc.db.Exec("UPDATE media_items SET missing=1 WHERE id=2"); err != nil {
+				t.Fatal(err)
+			}
+			allowed := previewMovieNFO(t, tc)
+			tvEditHTTP(t, tc, "/api/v1/write-plans/"+allowed.ID+"/apply", "", 200)
+			if data, err := os.ReadFile(path); err != nil || string(data) != allowed.Content {
+				t.Fatalf("unshared target: %s %v", data, err)
+			}
+		})
+	}
+}
+
+func TestNFOStartupAliasCannotSwitchLibraries(t *testing.T) {
+	first, second := t.TempDir(), t.TempDir()
+	alias := filepath.Join(t.TempDir(), "media")
+	if err := os.Symlink(first, alias); err != nil {
+		t.Fatal(err)
+	}
+	tc := movieNFOFixture(t, alias)
+	for _, root := range []string{first, second} {
+		if err := os.WriteFile(filepath.Join(root, "North.nfo"), []byte("<movie/>"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Link(filepath.Join(first, "North.mkv"), filepath.Join(second, "North.mkv")); err != nil {
+		t.Fatal(err)
+	}
+	plan := previewMovieNFO(t, tc)
+	if err := os.Symlink(second, alias+".new"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(alias+".new", alias); err != nil {
+		t.Fatal(err)
+	}
+	tvJobHTTP(t, tc, http.MethodGet, "/api/v1/media/1/nfo", "", true, false, 400)
+	tvJobHTTP(t, tc, http.MethodPost, moviePreviewURL, movieDraft, true, true, 400)
+	checkNFOFailure(t, tc, "/api/v1/write-plans/"+plan.ID+"/apply", "", 409, "nfo_stale")
+	for _, root := range []string{first, second} {
+		if data, err := os.ReadFile(filepath.Join(root, "North.nfo")); err != nil || string(data) != "<movie/>" {
+			t.Fatalf("unexpected change: %s %v", data, err)
 		}
 	}
 }

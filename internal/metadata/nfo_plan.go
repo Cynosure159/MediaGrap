@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
 	"path/filepath"
 	"strings"
 	"time"
@@ -72,8 +71,23 @@ func (input TVNFOInput) checkTarget() error {
 	return nil
 }
 
-func newPlan(mediaID int64, video planVideo, target string) (WritePlan, error) {
-	original, exists, err := ReadNFO(target)
+func (s *Service) newPlan(ctx context.Context, mediaID int64, video planVideo, target string) (WritePlan, error) {
+	path := target
+	if path == "" {
+		path = video.path
+	}
+	dir, err := s.openNFOParent(path)
+	if err != nil {
+		return WritePlan{}, err
+	}
+	defer dir.Close()
+	if target == "" {
+		target, err = s.movieWriteTarget(ctx, dir, mediaID, video.path)
+		if err != nil {
+			return WritePlan{}, err
+		}
+	}
+	original, exists, err := readNFO(dir, target)
 	if err != nil {
 		return WritePlan{}, err
 	}
@@ -151,7 +165,12 @@ func (s *Service) indexedVideo(ctx context.Context, id int64, edit *TVEdit, targ
 			return planVideo{}, errors.New("invalid TV scope")
 		}
 	}
-	info, err := os.Lstat(path)
+	dir, err := s.openNFOParent(path)
+	if err != nil {
+		return planVideo{}, err
+	}
+	defer dir.Close()
+	info, err := dir.Lstat(filepath.Base(path))
 	if err != nil || !info.Mode().IsRegular() {
 		return planVideo{}, errors.New("media file unavailable")
 	}
@@ -191,7 +210,7 @@ func (s *Service) tvPlans(ctx context.Context, showID int64, inputs []TVNFOInput
 		if err != nil {
 			return nil, fmt.Errorf("%w: %w", ErrTVNFOConflict, err)
 		}
-		plan, err := newPlan(input.MediaItemID, video, input.TargetPath)
+		plan, err := s.newPlan(ctx, input.MediaItemID, video, input.TargetPath)
 		if err != nil {
 			return nil, fmt.Errorf("%w: %w", ErrTVNFOConflict, err)
 		}
@@ -209,7 +228,7 @@ func (s *Service) PreviewTVEdit(ctx context.Context, edit TVEdit, input TVNFOInp
 	if err != nil {
 		return nil, err
 	}
-	plan, err := newPlan(input.MediaItemID, video, input.TargetPath)
+	plan, err := s.newPlan(ctx, input.MediaItemID, video, input.TargetPath)
 	if err != nil {
 		return nil, err
 	}
@@ -297,11 +316,7 @@ func (s *Service) moviePlan(ctx context.Context, id int64, mediaPath string, wri
 	if video.path != mediaPath {
 		return WritePlan{}, ErrNFOStale
 	}
-	target, err := MovieNFOTarget(mediaPath)
-	if err != nil {
-		return WritePlan{}, err
-	}
-	return newPlan(id, video, target)
+	return s.newPlan(ctx, id, video, "")
 }
 
 func (s *Service) Preview(ctx context.Context, record Record, mediaPath string, writable bool) (WritePlan, error) {
@@ -325,17 +340,4 @@ func (s *Service) Preview(ctx context.Context, record Record, mediaPath string, 
 		return WritePlan{}, err
 	}
 	return plan, nil
-}
-
-func MovieNFOTarget(mediaPath string) (string, error) {
-	candidates := []string{strings.TrimSuffix(mediaPath, filepath.Ext(mediaPath)) + ".nfo", filepath.Join(filepath.Dir(mediaPath), "movie.nfo")}
-	for _, candidate := range candidates {
-		willReplace, _, err := files.ValidateTarget(candidate)
-		if err == nil && willReplace {
-			return candidate, nil
-		} else if err != nil {
-			return "", fmt.Errorf("inspect NFO target: %w", err)
-		}
-	}
-	return candidates[0], nil
 }

@@ -10,19 +10,6 @@ import (
 	"github.com/mediagrap/mediagrap/internal/metadata"
 )
 
-// Open the parent through the same startup-trusted roots as TV writes.
-func (s *server) nfoAllowed(path string) bool {
-	if !s.library.Allowed(path) {
-		return false
-	}
-	dir, err := s.library.OpenTVJobRoot(filepath.Dir(path))
-	if err != nil {
-		return false
-	}
-	dir.Close()
-	return true
-}
-
 func (s *server) getMovieNFORaw(w http.ResponseWriter, r *http.Request) {
 	if _, ok := s.requireSession(w, r, false); !ok {
 		return
@@ -33,20 +20,15 @@ func (s *server) getMovieNFORaw(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	location, err := s.library.LocateMedia(r.Context(), id)
-	if err != nil || !s.nfoAllowed(location.AbsolutePath) {
+	if err != nil || !s.library.Allowed(location.AbsolutePath) {
 		writeError(w, 404, "media_not_found", "Media item not found")
 		return
 	}
-	target, err := metadata.MovieNFOTarget(location.AbsolutePath)
-	if err != nil {
-		writeError(w, 400, "nfo_read_failed", "Unable to resolve movie NFO")
-		return
-	}
-	writeRawNFO(w, target, filepath.Join(filepath.Dir(location.Item.RelativePath), filepath.Base(target)))
+	target, data, exists, err := s.metadata.ReadMovieNFO(location.AbsolutePath)
+	writeRawNFO(w, filepath.Join(filepath.Dir(location.Item.RelativePath), filepath.Base(target)), data, exists, err)
 }
 
-func writeRawNFO(w http.ResponseWriter, target, relative string) {
-	data, exists, err := metadata.ReadNFO(target)
+func writeRawNFO(w http.ResponseWriter, relative string, data []byte, exists bool, err error) {
 	if err != nil {
 		writeError(w, 400, "nfo_read_failed", "Cannot read NFO. Check file type, permissions and the 1 MiB limit.")
 		return
@@ -55,6 +37,10 @@ func writeRawNFO(w http.ResponseWriter, target, relative string) {
 }
 
 func writePreviewError(w http.ResponseWriter, err error) {
+	if errors.Is(err, metadata.ErrSharedMovieNFO) {
+		writeError(w, 409, "nfo_conflict", metadata.ErrSharedMovieNFO.Error())
+		return
+	}
 	if errors.Is(err, metadata.ErrNFOAudit) {
 		writeError(w, 500, "nfo_audit_failed", "Unable to record preview audit")
 		return
@@ -86,6 +72,8 @@ func writeNFOError(w http.ResponseWriter, err error, plan metadata.WritePlan) {
 		code, message = "source_read_only", "The media source is read-only"
 	case errors.Is(err, metadata.ErrTVNFOConflict):
 		status, code, message = 409, "tv_nfo_conflict", err.Error()
+	case errors.Is(err, metadata.ErrSharedMovieNFO):
+		status, code, message = 409, "nfo_conflict", metadata.ErrSharedMovieNFO.Error()
 	case errors.Is(err, metadata.ErrNFOConflict):
 		status, code, message = 409, "nfo_conflict", metadata.ErrNFOConflict.Error()
 	case errors.Is(err, metadata.ErrProvider):

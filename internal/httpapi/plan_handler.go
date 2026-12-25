@@ -22,7 +22,7 @@ func (s *server) applyWritePlan(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := r.PathValue("id")
-	plan, err := s.metadata.ApplyBrowserPlan(r.Context(), id, s.nfoAllowed, s.resolveTVWriteTarget)
+	plan, err := s.metadata.ApplyBrowserPlan(r.Context(), id, s.library.Allowed, s.resolveTVWriteTarget)
 	if err != nil {
 		s.logger.Warn("NFO apply failed", "plan_id", id, "error", err)
 		writeNFOError(w, err, plan)

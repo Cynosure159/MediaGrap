@@ -341,7 +341,7 @@ func (s *server) selectMediaCandidate(w http.ResponseWriter, r *http.Request) {
 		writeNFOError(w, metadata.ErrReadOnly, metadata.WritePlan{})
 		return
 	}
-	record, err := s.metadata.SelectAndWrite(r.Context(), id, body.CandidateID, location.AbsolutePath, location.Writable, s.nfoAllowed)
+	record, err := s.metadata.SelectAndWrite(r.Context(), id, body.CandidateID, location.AbsolutePath, location.Writable, s.library.Allowed)
 	if err != nil {
 		writeNFOError(w, err, metadata.WritePlan{})
 		return
@@ -394,7 +394,7 @@ func (s *server) previewMediaWritePlan(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	body.MediaItemID = id
-	if !s.nfoAllowed(location.AbsolutePath) {
+	if !s.library.Allowed(location.AbsolutePath) {
 		writeError(w, 409, "nfo_conflict", "Movie directory is unavailable")
 		return
 	}

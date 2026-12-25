@@ -133,6 +133,18 @@ func (s *Service) runPlan(ctx context.Context, job jobs.Job, progress func(int, 
 	}
 	// Validate the complete frozen plan before the first mutation.
 	for _, op := range p.ops {
+		if op.Kind == "write" {
+			location, err := s.library.LocateMedia(ctx, p.MediaID)
+			if err != nil || !location.Writable || location.Item.SourceID != p.SourceID {
+				s.failPlan(ctx, p.ID, "conflicted")
+				return ErrConflict
+			}
+			target, err := s.metadata.MovieWriteTarget(ctx, p.MediaID, location.AbsolutePath)
+			if err != nil || target != filepath.Join(path, op.Target) {
+				s.failPlan(ctx, p.ID, "conflicted")
+				return ErrConflict
+			}
+		}
 		fp, err := inspect(root, op.Target, true)
 		if err != nil || fp != op.Before {
 			s.failPlan(ctx, p.ID, "conflicted")

@@ -50,6 +50,9 @@ type LibraryService interface {
 
 // MetadataService defines the subset of metadata methods needed by httpapi handlers.
 type MetadataService interface {
+	SetNFODirectory(func(string) (*os.Root, error))
+	ReadMovieNFO(string) (string, []byte, bool, error)
+	ReadTVNFO(string) ([]byte, bool, error)
 	ConfigureTMDb(apiKey, language, proxy string) error
 	ConfigureFanart(apiKey, language, proxy string) error
 	ConfigureProviders(apiKey, fanartAPIKey, fanartPersonalAPIKey, language, fallbackLanguage, proxy, noProxy string) error

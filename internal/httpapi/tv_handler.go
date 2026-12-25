@@ -290,7 +290,7 @@ func (s *server) selectTVShowCandidate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	seasons := seasonsFromEpisodes(show.Episodes)
-	record, err := s.metadata.SelectTVAndWrite(r.Context(), id, body.CandidateID, seasons, tvNFOInputs(root, show), show.Writable, s.nfoAllowed)
+	record, err := s.metadata.SelectTVAndWrite(r.Context(), id, body.CandidateID, seasons, tvNFOInputs(root, show), show.Writable, s.library.Allowed)
 	if err != nil {
 		writeNFOError(w, err, metadata.WritePlan{})
 		return
@@ -319,7 +319,7 @@ func (s *server) scrapeTVSeason(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "season_not_found", "TV season not found")
 		return
 	}
-	record, err := s.metadata.ScrapeTVSeasonAndWrite(r.Context(), showID, seasonNumber, inputs, detail.Writable, s.nfoAllowed)
+	record, err := s.metadata.ScrapeTVSeasonAndWrite(r.Context(), showID, seasonNumber, inputs, detail.Writable, s.library.Allowed)
 	if err != nil {
 		writeNFOError(w, err, metadata.WritePlan{})
 		return
@@ -344,7 +344,7 @@ func (s *server) scrapeTVEpisode(w http.ResponseWriter, r *http.Request) {
 		if input.Kind != "episode" || input.MediaItemID != episodeID || input.SeasonNumber != seasonNumber {
 			continue
 		}
-		record, scrapeErr := s.metadata.ScrapeTVEpisodeAndWrite(r.Context(), showID, seasonNumber, input.EpisodeNumber, input, detail.Writable, s.nfoAllowed)
+		record, scrapeErr := s.metadata.ScrapeTVEpisodeAndWrite(r.Context(), showID, seasonNumber, input.EpisodeNumber, input, detail.Writable, s.library.Allowed)
 		if scrapeErr != nil {
 			writeNFOError(w, scrapeErr, metadata.WritePlan{})
 			return
@@ -528,7 +528,7 @@ func (s *server) getTVNFORaw(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid_nfo_kind", "Invalid TV NFO kind")
 		return
 	}
-	if target == "" || !s.nfoAllowed(target) {
+	if target == "" || !s.library.Allowed(target) {
 		writeError(w, http.StatusNotFound, "nfo_not_found", "TV NFO not found")
 		return
 	}
@@ -537,7 +537,8 @@ func (s *server) getTVNFORaw(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "nfo_read_failed", "Invalid TV NFO target")
 		return
 	}
-	writeRawNFO(w, target, relativeTarget)
+	data, exists, err := s.metadata.ReadTVNFO(target)
+	writeRawNFO(w, relativeTarget, data, exists, err)
 }
 
 func (s *server) tvSourceRoot(ctx context.Context, sourceID int64) (string, error) {

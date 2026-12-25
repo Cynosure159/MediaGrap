@@ -6,6 +6,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"os"
 	"strings"
 	"sync"
 	"time"
@@ -17,6 +18,7 @@ import (
 type Service struct {
 	db            *sql.DB
 	repo          Repository
+	openNFODir    func(string) (*os.Root, error)
 	provider      Provider
 	artworkMu     sync.RWMutex
 	artworkClient *http.Client
@@ -40,7 +42,7 @@ type artworkJobQueue interface {
 }
 
 func NewService(db *sql.DB, provider Provider) *Service {
-	service := &Service{db: db, repo: NewRepository(db), provider: provider, artworkClient: http.DefaultClient, logger: slog.Default()}
+	service := &Service{db: db, openNFODir: os.OpenRoot, repo: NewRepository(db), provider: provider, artworkClient: http.DefaultClient, logger: slog.Default()}
 	if tmdb, ok := provider.(*TMDb); ok {
 		service.artworkClient = tmdb.HTTPClient()
 		service.logger = tmdb.Logger()

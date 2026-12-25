@@ -395,3 +395,23 @@ func TestArtworkPlanPublishesValidatedCandidate(t *testing.T) {
 		t.Fatalf("image %v %v", data, err)
 	}
 }
+
+func TestNFOApprovalCannotOverwriteNewSharedTarget(t *testing.T) {
+	s, p, root := fixture(t)
+	queued := approveAndQueue(t, s, p, preview(t, s, p))
+	if err := os.WriteFile(filepath.Join(root, "Other.mp4"), []byte("y"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Exec(`INSERT INTO media_items(id,source_id,relative_path,title_hint,file_size,modified_at) VALUES(2,1,'Other.mp4','Other',1,'now')`); err != nil {
+		t.Fatal(err)
+	}
+	if err := execute(t, s, queued); !errors.Is(err, ErrConflict) {
+		t.Fatalf("new owner: %v", err)
+	}
+	if _, err := s.Preview(t.Context(), p, "write", PreviewInput{MediaID: 1, IdempotencyKey: "shared-nfo"}); !errors.Is(err, metadata.ErrSharedMovieNFO) {
+		t.Fatalf("preview: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(root, "movie.nfo")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("shared file published: %v", err)
+	}
+}

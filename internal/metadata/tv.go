@@ -4,8 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
-	"os"
 	"strings"
 
 	"github.com/mediagrap/mediagrap/internal/nfo"
@@ -183,7 +181,7 @@ func (s *Service) ReadExistingTVNFO(record TVRecord, inputs []TVNFOInput) (TVRec
 			input.Kind == "episode" && seenEpisodes[key] {
 			continue
 		}
-		loaded, err := readTVSidecar(&record, input)
+		loaded, err := s.readTVSidecar(&record, input)
 		if err != nil {
 			s.logger.Warn("TV NFO unavailable", "show_id", record.ShowID, "kind", input.Kind, "media_item_id", input.MediaItemID, "error", err)
 			warnings = append(warnings, TVNFOWarning{Kind: input.Kind, SeasonNumber: input.SeasonNumber, MediaItemID: input.MediaItemID})
@@ -202,8 +200,8 @@ func (s *Service) ReadExistingTVNFO(record TVRecord, inputs []TVNFOInput) (TVRec
 	return normalizedTV(record), found, warnings
 }
 
-func readTVSidecar(record *TVRecord, input TVNFOInput) (bool, error) {
-	contents, exists, err := ReadNFO(input.TargetPath)
+func (s *Service) readTVSidecar(record *TVRecord, input TVNFOInput) (bool, error) {
+	contents, exists, err := s.ReadTVNFO(input.TargetPath)
 	if err != nil || !exists || len(contents) == 0 {
 		return false, err
 	}
@@ -243,35 +241,6 @@ func readTVSidecar(record *TVRecord, input TVNFOInput) (bool, error) {
 		return false, errors.New("unknown TV NFO kind")
 	}
 	return true, nil
-}
-
-func ReadNFO(path string) ([]byte, bool, error) {
-	info, err := os.Lstat(path)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil, false, nil
-	}
-	if err != nil {
-		return nil, false, fmt.Errorf("inspect existing NFO: %w", err)
-	}
-	if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
-		return nil, false, errors.New("existing NFO must be a regular file")
-	}
-	if info.Size() > 1<<20 {
-		return nil, false, errors.New("existing NFO exceeds the 1 MiB safety limit")
-	}
-	file, err := os.Open(path)
-	if err != nil {
-		return nil, false, err
-	}
-	defer file.Close()
-	contents, err := io.ReadAll(io.LimitReader(file, tvNFOLimit+1))
-	if len(contents) > tvNFOLimit {
-		return nil, false, errors.New("existing NFO exceeds the 1 MiB safety limit")
-	}
-	if err != nil {
-		return nil, false, fmt.Errorf("read existing NFO: %w", err)
-	}
-	return contents, true, nil
 }
 
 func (s *Service) SaveTV(ctx context.Context, record TVRecord) (TVRecord, error) {

@@ -63,6 +63,7 @@ func NewServer(
 	runtime ...RuntimePaths,
 ) http.Handler {
 	build.SourceURL, build.SourceSHA256, build.SourceArchitecture = sourceURL, sourceSHA256, sourceArchitecture
+	metadataService.SetNFODirectory(libraryService.OpenTVJobRoot)
 	application := &server{
 		logger:          logger,
 		db:              db,

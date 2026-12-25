@@ -92,7 +92,7 @@ func (s *server) tvEditTarget(ctx context.Context, edit metadata.TVEdit, forWrit
 			break
 		}
 	}
-	if target.MediaItemID == 0 || !s.nfoAllowed(target.TargetPath) {
+	if target.MediaItemID == 0 || !s.library.Allowed(target.TargetPath) {
 		return target, errors.New("TV selection is no longer available")
 	}
 	if edit.Kind == "episode" {

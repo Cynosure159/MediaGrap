@@ -39,7 +39,12 @@ func (e *SelectionWriteError) Unwrap() error { return e.Cause }
 // Reject the selection before replacing any library data in that case.
 func (s *Service) recheckSelection(ctx context.Context, plans []WritePlan, allowed func(string) bool) error {
 	for _, p := range plans {
-		if _, err := s.validateNFO(ctx, p, allowed, nil); err != nil {
+		dir, err := s.openWriteDir(p, allowed)
+		if err == nil {
+			_, err = s.validateNFO(ctx, p, dir, nil)
+			dir.Close()
+		}
+		if err != nil {
 			return fmt.Errorf("%w: %w", ErrNFOStale, err)
 		}
 	}

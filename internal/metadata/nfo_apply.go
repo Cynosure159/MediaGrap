@@ -44,7 +44,12 @@ func (s *Service) ApplyBrowserPlan(ctx context.Context, id string, allowed func(
 		return p, ErrNFOStale
 	}
 	p.Retryable = false
-	input, err := s.validateNFO(ctx, p, allowed, resolveTV)
+	dir, err := s.openWriteDir(p, allowed)
+	if err != nil {
+		return s.rejectPlan(ctx, p, err)
+	}
+	defer dir.Close()
+	input, err := s.validateNFO(ctx, p, dir, resolveTV)
 	if err != nil {
 		return s.rejectPlan(ctx, p, err)
 	}
@@ -66,11 +71,11 @@ func (s *Service) ApplyBrowserPlan(ctx context.Context, id string, allowed func(
 	p.State = "needs_review"
 	// Finish recording the local result even if the browser disconnects.
 	ctx = context.WithoutCancel(ctx)
-	writeErr := files.AtomicWriteFile(p.TargetPath, []byte(p.Content))
+	writeErr := writeNFO(dir, p.TargetPath, []byte(p.Content))
 	state := "applied"
 	if writeErr != nil {
 		var renameErr *os.LinkError
-		if errors.As(writeErr, &renameErr) && !originalMatches(p) {
+		if errors.As(writeErr, &renameErr) && !originalMatches(dir, p) {
 			return p, fmt.Errorf("%w: %w", ErrNFOReview, writeErr)
 		}
 		state = "failed"
@@ -99,18 +104,22 @@ func (s *Service) rejectPlan(ctx context.Context, p WritePlan, cause error) (Wri
 	return p, fmt.Errorf("%w: %w", ErrNFOStale, cause)
 }
 
-func originalMatches(p WritePlan) bool {
-	data, exists, err := ReadNFO(p.TargetPath)
+func (s *Service) openWriteDir(p WritePlan, allowed func(string) bool) (*os.Root, error) {
+	if err := files.CheckAllowed(p.TargetPath, allowed); err != nil {
+		return nil, err
+	}
+	return s.openNFOParent(p.TargetPath)
+}
+
+func originalMatches(dir *os.Root, p WritePlan) bool {
+	data, exists, err := readNFO(dir, p.TargetPath)
 	return err == nil && exists == p.WillReplace && string(data) == p.Original
 }
 
-func (s *Service) validateNFO(ctx context.Context, p WritePlan, allowed func(string) bool, resolveTV func(context.Context, TVEdit) (TVNFOInput, error)) (TVNFOInput, error) {
+func (s *Service) validateNFO(ctx context.Context, p WritePlan, dir *os.Root, resolveTV func(context.Context, TVEdit) (TVNFOInput, error)) (TVNFOInput, error) {
 	var input TVNFOInput
 	if p.baseline == "" || p.video.path == "" || p.video.stat == "" {
 		return input, errors.New("missing preview baseline")
-	}
-	if err := files.CheckAllowed(p.TargetPath, allowed); err != nil {
-		return input, err
 	}
 	video, err := s.indexedVideo(ctx, p.MediaItemID, p.TVEdit, p.TargetPath)
 	if err != nil {
@@ -120,7 +129,7 @@ func (s *Service) validateNFO(ctx context.Context, p WritePlan, allowed func(str
 		return input, errors.New("media file changed")
 	}
 	if p.TVEdit == nil {
-		target, err := MovieNFOTarget(video.path)
+		target, err := s.movieWriteTarget(ctx, dir, p.MediaItemID, video.path)
 		if err != nil || target != p.TargetPath {
 			return input, errors.New("movie NFO target changed")
 		}
@@ -135,7 +144,7 @@ func (s *Service) validateNFO(ctx context.Context, p WritePlan, allowed func(str
 	} else if !p.MetadataSaved {
 		return input, errors.New("TV edit confirmation required")
 	}
-	if !originalMatches(p) {
+	if !originalMatches(dir, p) {
 		return input, errors.New("NFO changed or is no longer available")
 	}
 	return input, nil
