@@ -25,7 +25,7 @@ func (s *Service) ScrapeTVMetadata(ctx context.Context, showID int64, season int
 	}
 	remote, err := provider.TVSeason(ctx, record.ProviderID, season)
 	if err != nil {
-		return TVRecord{}, err
+		return TVRecord{}, fmt.Errorf("%w: %w", ErrProvider, err)
 	}
 	var selected []TVEpisodeDetails
 	for _, item := range remote {
@@ -34,7 +34,7 @@ func (s *Service) ScrapeTVMetadata(ctx context.Context, showID int64, season int
 		}
 	}
 	if episode != nil && len(selected) == 0 {
-		return TVRecord{}, fmt.Errorf("TMDb episode S%02dE%02d is unavailable", season, *episode)
+		return TVRecord{}, fmt.Errorf("%w: TMDb episode S%02dE%02d is unavailable", ErrProvider, season, *episode)
 	}
 	if err := s.repo.ReplaceTVEpisodes(ctx, record, season, episode, selected); err != nil {
 		return TVRecord{}, err

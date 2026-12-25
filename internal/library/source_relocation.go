@@ -238,7 +238,7 @@ AND NOT EXISTS (
 	const shows = `SELECT id FROM tv_shows WHERE source_id=?`
 	for _, q := range []string{
 		`UPDATE automation_plans SET state='expired' WHERE source_id=? AND state IN ('previewed','approved')`,
-		`UPDATE write_plans SET state='conflicted' WHERE state='previewed' AND media_item_id IN (` + media + `)`,
+		`UPDATE write_plans SET state='conflicted' WHERE state IN ('previewed','failed') AND media_item_id IN (` + media + `)`,
 		`UPDATE artwork_plans SET state='conflicted' WHERE state IN ('previewed','queued','running') AND media_item_id IN (` + media + `)`,
 		`UPDATE tv_artwork_plans SET state='conflicted' WHERE state IN ('previewed','queued','running') AND show_id IN (` + shows + `)`,
 		`UPDATE rename_plans SET state='conflicted' WHERE state='previewed' AND media_item_id IN (` + media + `)`,

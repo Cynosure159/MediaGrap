@@ -345,7 +345,14 @@ func TestVerifiedCrossDeviceMove(t *testing.T) {
 }
 func TestPreviewIsIdempotentAndChangedArgumentsConflict(t *testing.T) {
 	s, p, _ := fixture(t)
+	if _, err := s.db.Exec(`CREATE TRIGGER reject_preview_save BEFORE UPDATE ON media_metadata BEGIN SELECT RAISE(ABORT,'unexpected save'); END`); err != nil {
+		t.Fatal(err)
+	}
 	first := preview(t, s, p)
+	var count int
+	if err := s.db.QueryRow(`SELECT count(*) FROM write_plans`).Scan(&count); err != nil || count != 0 {
+		t.Fatalf("automation preview created browser plan: %d %v", count, err)
+	}
 	second := preview(t, s, p)
 	if first.ID != second.ID || first.Digest != second.Digest {
 		t.Fatal("preview changed")

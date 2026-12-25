@@ -1,0 +1,142 @@
+package metadata
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"os"
+
+	"github.com/mediagrap/mediagrap/internal/files"
+)
+
+var ErrNFOWrite = errors.New("NFO write failed")
+var ErrNFOReview = errors.New("check the file and audit log before continuing")
+
+func (s *Service) Plan(ctx context.Context, id string) (WritePlan, error) {
+	return s.repo.GetWritePlan(ctx, id)
+}
+
+func (s *Service) Apply(ctx context.Context, id string, allowed func(string) bool) (WritePlan, error) {
+	return s.ApplyBrowserPlan(ctx, id, allowed, nil)
+}
+
+func (s *Service) ApplyBrowserPlan(ctx context.Context, id string, allowed func(string) bool, resolveTV func(context.Context, TVEdit) (TVNFOInput, error)) (result WritePlan, err error) {
+	release, err := files.LockMutation(ctx)
+	if err != nil {
+		return WritePlan{}, err
+	}
+	defer release()
+	p, err := s.Plan(ctx, id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return WritePlan{}, ErrNFOStale
+	}
+	if err != nil {
+		return WritePlan{}, err
+	}
+	defer func() {
+		s.logger.Info("NFO apply result", "plan_id", id, "media_item_id", p.MediaItemID, "state", result.State, "metadata_saved", result.MetadataSaved, "nfo_written", result.NFOWritten, "audit_failed", errors.Is(err, ErrNFOAudit))
+	}()
+	if p.State == "needs_review" {
+		return p, ErrNFOReview
+	}
+	if p.State != "previewed" && !p.Retryable {
+		return p, ErrNFOStale
+	}
+	p.Retryable = false
+	input, err := s.validateNFO(ctx, p, allowed, resolveTV)
+	if err != nil {
+		return s.rejectPlan(ctx, p, err)
+	}
+	var tv TVRecord
+	if !p.MetadataSaved && p.TVEdit != nil {
+		tv, err = s.tvEditRecord(ctx, *p.TVEdit, input, true)
+		if err != nil {
+			return p, err
+		}
+	}
+	err = s.repo.BeginWrite(ctx, p, tv)
+	if errors.Is(err, ErrNFOStale) {
+		return s.rejectPlan(ctx, p, err)
+	}
+	if err != nil {
+		return p, err
+	}
+	p.MetadataSaved = true
+	p.State = "needs_review"
+	// Finish recording the local result even if the browser disconnects.
+	ctx = context.WithoutCancel(ctx)
+	writeErr := files.AtomicWriteFile(p.TargetPath, []byte(p.Content))
+	state := "applied"
+	if writeErr != nil {
+		var renameErr *os.LinkError
+		if errors.As(writeErr, &renameErr) && !originalMatches(p) {
+			return p, fmt.Errorf("%w: %w", ErrNFOReview, writeErr)
+		}
+		state = "failed"
+	} else {
+		p.NFOWritten = true
+	}
+	if err := s.repo.FinishWrite(ctx, p, state); err != nil {
+		return p, fmt.Errorf("%w: %w", ErrNFOReview, err)
+	}
+	p.State = state
+	if writeErr != nil {
+		p.Retryable = true
+		return p, fmt.Errorf("%w: %w", ErrNFOWrite, writeErr)
+	}
+	return p, nil
+}
+
+func (s *Service) rejectPlan(ctx context.Context, p WritePlan, cause error) (WritePlan, error) {
+	p.State, p.Conflict = "conflicted", true
+	if err := s.repo.FinishWrite(ctx, p, p.State); err != nil {
+		return p, err
+	}
+	if errors.Is(cause, ErrNFOStale) {
+		return p, cause
+	}
+	return p, fmt.Errorf("%w: %w", ErrNFOStale, cause)
+}
+
+func originalMatches(p WritePlan) bool {
+	data, exists, err := ReadNFO(p.TargetPath)
+	return err == nil && exists == p.WillReplace && string(data) == p.Original
+}
+
+func (s *Service) validateNFO(ctx context.Context, p WritePlan, allowed func(string) bool, resolveTV func(context.Context, TVEdit) (TVNFOInput, error)) (TVNFOInput, error) {
+	var input TVNFOInput
+	if p.baseline == "" || p.mediaPath == "" {
+		return input, errors.New("missing preview baseline")
+	}
+	if err := files.CheckAllowed(p.TargetPath, allowed); err != nil {
+		return input, err
+	}
+	path, err := s.indexedVideo(ctx, p.MediaItemID, p.TVEdit, p.TargetPath)
+	if err != nil {
+		return input, err
+	}
+	if path != p.mediaPath {
+		return input, errors.New("media path changed")
+	}
+	if p.TVEdit == nil {
+		target, err := MovieNFOTarget(path)
+		if err != nil || target != p.TargetPath {
+			return input, errors.New("movie NFO target changed")
+		}
+	} else if resolveTV != nil {
+		input, err = resolveTV(ctx, *p.TVEdit)
+		if err != nil {
+			return input, err
+		}
+		if input.MediaItemID != p.MediaItemID || input.TargetPath != p.TargetPath || input.EpisodeNumber != p.TVEdit.EpisodeNumber {
+			return input, errors.New("TV selection changed")
+		}
+	} else if !p.MetadataSaved {
+		return input, errors.New("TV edit confirmation required")
+	}
+	if !originalMatches(p) {
+		return input, errors.New("NFO changed or is no longer available")
+	}
+	return input, nil
+}

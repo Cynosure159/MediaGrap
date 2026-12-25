@@ -3,6 +3,7 @@ package metadata
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -220,8 +221,11 @@ func TestMovieLocksSelectAndWriteDoesNotResaveSnapshot(t *testing.T) {
 			t.Fatal(err)
 		}
 	}}
-	if _, err := service.SelectAndWrite(t.Context(), 1, "42", media, true, func(path string) bool { return filepath.Dir(path) == filepath.Dir(media) }); err != nil {
-		t.Fatal(err)
+	if _, err := service.SelectAndWrite(t.Context(), 1, "42", media, true, func(path string) bool { return filepath.Dir(path) == filepath.Dir(media) }); !errors.Is(err, ErrNFOStale) {
+		t.Fatalf("expected stale plan after concurrent edit: %v", err)
+	}
+	if _, err := os.Stat(strings.TrimSuffix(media, ".mkv") + ".nfo"); !os.IsNotExist(err) {
+		t.Fatalf("stale snapshot published: %v", err)
 	}
 	got, err := writer.Record(t.Context(), 1)
 	if err != nil || got.Title != "Later manual save" || !reflect.DeepEqual(got.LockedFields, []string{"title"}) {
@@ -308,8 +312,8 @@ func TestMovieLocksCandidateWriteStillValidatesTarget(t *testing.T) {
 				t.Fatal("unsafe candidate write accepted")
 			}
 			got, err := service.Record(t.Context(), 1)
-			if err != nil || got.Title != "Locked" || got.ProviderID != "42" {
-				t.Fatalf("metadata may persist before NFO failure, but must honor locks: %+v %v", got, err)
+			if err != nil || got.Title != "Locked" || got.ProviderID != "" {
+				t.Fatalf("invalid target changed metadata: %+v %v", got, err)
 			}
 			if content, err := os.ReadFile(outside); err != nil || string(content) != string(original) {
 				t.Fatalf("symlink destination changed: %s %v", content, err)

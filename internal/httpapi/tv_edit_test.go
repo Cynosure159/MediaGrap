@@ -307,7 +307,7 @@ func TestTVEditRejectsSharedEpisodeMetadataAtEveryStep(t *testing.T) {
 		t.Fatal(err)
 	}
 	files := tvFiles(t, tc)
-	for _, path := range []string{tvShowURL + "/metadata", tvShowURL + "/nfo-plans", "/api/v1/write-plans/" + plan.ID + "/apply"} {
+	for _, path := range []string{tvShowURL + "/metadata", tvShowURL + "/nfo-plans", "/api/v1/write-plans/" + plan.ID + "/apply", tvShowURL + "/seasons/1/scrape", tvShowURL + "/seasons/1/episodes/3/scrape"} {
 		res := tvJobHTTP(t, tc, http.MethodPost, path, episodeEdit, true, true, 409)
 		if !strings.Contains(res.Body.String(), "multiple media files") {
 			t.Fatalf("wrong conflict: %s", res.Body)

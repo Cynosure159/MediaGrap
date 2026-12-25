@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"strings"
 
@@ -56,9 +57,12 @@ func (s *Service) SelectTV(ctx context.Context, showID int64, providerID string,
 	details, err := provider.TV(ctx, providerID)
 	if err != nil {
 		s.logger.Warn("TMDb TV metadata replacement failed", "show_id", showID, "provider_id", providerID, "error", err)
+		return TVRecord{}, fmt.Errorf("%w: %w", ErrProvider, err)
+	}
+	existing, err := s.TVRecord(ctx, showID)
+	if err != nil {
 		return TVRecord{}, err
 	}
-	existing, _ := s.TVRecord(ctx, showID)
 	if details.TVDBID == "" {
 		details.TVDBID = existing.TVDBID
 	}
@@ -70,7 +74,7 @@ func (s *Service) SelectTV(ctx context.Context, showID int64, providerID string,
 		remote, fetchErr := provider.TVSeason(ctx, providerID, season)
 		if fetchErr != nil {
 			s.logger.Warn("TMDb TV season lookup failed", "show_id", showID, "season_number", season, "error", fetchErr)
-			return TVRecord{}, fetchErr
+			return TVRecord{}, fmt.Errorf("%w: %w", ErrProvider, fetchErr)
 		}
 		episodes = append(episodes, remote...)
 	}
@@ -88,21 +92,16 @@ func (s *Service) SelectTV(ctx context.Context, showID int64, providerID string,
 // one atomic Kodi NFO write for every supplied show, season, and episode target.
 // Image files are deliberately outside this operation.
 func (s *Service) SelectTVAndWrite(ctx context.Context, showID int64, providerID string, seasons []int, inputs []TVNFOInput, writable bool, allowed func(string) bool) (TVRecord, error) {
-	if err := checkTVScrapeTargets(inputs, writable, allowed); err != nil {
+	plans, err := s.tvPlans(ctx, showID, inputs, writable, allowed)
+	if err != nil {
 		return TVRecord{}, err
 	}
 	record, err := s.SelectTV(ctx, showID, providerID, seasons)
 	if err != nil {
 		return TVRecord{}, err
 	}
-	plans, err := s.previewTVNFO(ctx, record, inputs, nil)
-	if err != nil {
-		return TVRecord{}, err
-	}
-	for _, plan := range plans {
-		if _, err := s.Apply(ctx, plan.ID, allowed); err != nil {
-			return TVRecord{}, err
-		}
+	if err := s.publishTVSelection(ctx, record, inputs, plans, allowed); err != nil {
+		return record, err
 	}
 	s.logger.Info("TMDb TV selection NFO writes completed", "show_id", showID, "provider_id", providerID, "plan_count", len(plans))
 	return record, nil
@@ -111,7 +110,8 @@ func (s *Service) SelectTVAndWrite(ctx context.Context, showID int64, providerID
 // ScrapeTVSeasonAndWrite refreshes only one indexed season. It retains show and
 // other-season metadata, then writes only that season's NFO and episode NFOs.
 func (s *Service) ScrapeTVSeasonAndWrite(ctx context.Context, showID int64, seasonNumber int, inputs []TVNFOInput, writable bool, allowed func(string) bool) (TVRecord, error) {
-	if err := checkTVScrapeTargets(inputs, writable, allowed); err != nil {
+	plans, err := s.tvPlans(ctx, showID, inputs, writable, allowed)
+	if err != nil {
 		return TVRecord{}, err
 	}
 	s.logger.Info("TMDb TV season scrape started", "show_id", showID, "season_number", seasonNumber)
@@ -119,14 +119,8 @@ func (s *Service) ScrapeTVSeasonAndWrite(ctx context.Context, showID int64, seas
 	if err != nil {
 		return TVRecord{}, err
 	}
-	plans, err := s.previewTVNFO(ctx, saved, inputs, nil)
-	if err != nil {
-		return TVRecord{}, err
-	}
-	for _, plan := range plans {
-		if _, err := s.Apply(ctx, plan.ID, allowed); err != nil {
-			return TVRecord{}, err
-		}
+	if err := s.publishTVSelection(ctx, saved, inputs, plans, allowed); err != nil {
+		return saved, err
 	}
 	s.logger.Info("TMDb TV season scrape completed", "show_id", showID, "season_number", seasonNumber, "plan_count", len(plans))
 	return saved, nil
@@ -135,19 +129,17 @@ func (s *Service) ScrapeTVSeasonAndWrite(ctx context.Context, showID int64, seas
 // ScrapeTVEpisodeAndWrite refreshes a single indexed episode without changing
 // the rest of the show. The owning show must already be matched to TMDb.
 func (s *Service) ScrapeTVEpisodeAndWrite(ctx context.Context, showID int64, seasonNumber int, episodeNumber int, input TVNFOInput, writable bool, allowed func(string) bool) (TVRecord, error) {
-	if err := checkTVScrapeTargets([]TVNFOInput{input}, writable, allowed); err != nil {
+	inputs := []TVNFOInput{input}
+	plans, err := s.tvPlans(ctx, showID, inputs, writable, allowed)
+	if err != nil {
 		return TVRecord{}, err
 	}
 	saved, err := s.ScrapeTVMetadata(ctx, showID, seasonNumber, &episodeNumber)
 	if err != nil {
 		return TVRecord{}, err
 	}
-	plans, err := s.previewTVNFO(ctx, saved, []TVNFOInput{input}, nil)
-	if err != nil {
-		return TVRecord{}, err
-	}
-	if _, err := s.Apply(ctx, plans[0].ID, allowed); err != nil {
-		return TVRecord{}, err
+	if err := s.publishTVSelection(ctx, saved, inputs, plans, allowed); err != nil {
+		return saved, err
 	}
 	s.logger.Info("TMDb TV episode scrape completed", "show_id", showID, "season_number", seasonNumber, "episode_number", episodeNumber)
 	return saved, nil
@@ -203,7 +195,7 @@ func (s *Service) ReadExistingTVNFO(record TVRecord, inputs []TVNFOInput) (TVRec
 }
 
 func readTVSidecar(record *TVRecord, input TVNFOInput) (bool, error) {
-	contents, exists, err := readRegularNFO(input.TargetPath)
+	contents, exists, err := ReadNFO(input.TargetPath)
 	if err != nil || !exists || len(contents) == 0 {
 		return false, err
 	}
@@ -245,7 +237,7 @@ func readTVSidecar(record *TVRecord, input TVNFOInput) (bool, error) {
 	return true, nil
 }
 
-func readRegularNFO(path string) ([]byte, bool, error) {
+func ReadNFO(path string) ([]byte, bool, error) {
 	info, err := os.Lstat(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, false, nil
@@ -259,7 +251,15 @@ func readRegularNFO(path string) ([]byte, bool, error) {
 	if info.Size() > 1<<20 {
 		return nil, false, errors.New("existing NFO exceeds the 1 MiB safety limit")
 	}
-	contents, err := os.ReadFile(path)
+	file, err := os.Open(path)
+	if err != nil {
+		return nil, false, err
+	}
+	defer file.Close()
+	contents, err := io.ReadAll(io.LimitReader(file, tvNFOLimit+1))
+	if len(contents) > tvNFOLimit {
+		return nil, false, errors.New("existing NFO exceeds the 1 MiB safety limit")
+	}
 	if err != nil {
 		return nil, false, fmt.Errorf("read existing NFO: %w", err)
 	}

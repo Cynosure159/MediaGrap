@@ -92,7 +92,7 @@ func (s *server) tvEditTarget(ctx context.Context, edit metadata.TVEdit, forWrit
 			break
 		}
 	}
-	if target.MediaItemID == 0 || !s.library.Allowed(target.TargetPath) {
+	if target.MediaItemID == 0 || !s.nfoAllowed(target.TargetPath) {
 		return target, errors.New("TV selection is no longer available")
 	}
 	if edit.Kind == "episode" {
@@ -141,7 +141,7 @@ func (s *server) previewTVNFOPlans(w http.ResponseWriter, r *http.Request) {
 	plans, err := s.metadata.PreviewTVEdit(r.Context(), edit, input)
 	if err != nil {
 		s.logger.Warn("TV NFO preview failed", "show_id", edit.ShowID, "media_item_id", input.MediaItemID, "kind", edit.Kind, "error", err)
-		writeError(w, http.StatusBadRequest, "write_preview_failed", err.Error())
+		writePreviewError(w, err)
 		return
 	}
 	writeJSON(w, http.StatusCreated, map[string]any{"items": plans})

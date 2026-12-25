@@ -30,6 +30,9 @@ func (tvJobHTTPProvider) SearchTV(context.Context, string, *int) ([]metadata.Can
 	return nil, nil
 }
 func (tvJobHTTPProvider) TV(_ context.Context, id string) (metadata.TVDetails, error) {
+	if id == "offline" {
+		return metadata.TVDetails{}, fmt.Errorf("synthetic provider unavailable")
+	}
 	return metadata.TVDetails{Candidate: metadata.Candidate{ID: id, Title: "Remote show"}}, nil
 }
 func (tvJobHTTPProvider) TVSeason(_ context.Context, _ string, season int) ([]metadata.TVEpisodeDetails, error) {

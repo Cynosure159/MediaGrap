@@ -1,0 +1,207 @@
+package metadata
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+)
+
+// Compare only the saved fields for this scope and the owning provider match.
+// SQLite timestamps alone cannot distinguish two saves in the same second.
+func tvBaseline(record TVRecord, edit TVEdit) (string, error) {
+	switch edit.Kind {
+	case "show":
+		record.Seasons, record.Episodes = nil, nil
+		if record.Title == "" {
+			record.UpdatedAt = ""
+		}
+		return snapshotJSON(record)
+	case "season":
+		for _, season := range record.Seasons {
+			if season.SeasonNumber == edit.SeasonNumber {
+				return snapshotJSON([]any{record.Provider, record.ProviderID, season})
+			}
+		}
+	case "episode":
+		for _, ep := range record.Episodes {
+			if ep.SeasonNumber == edit.SeasonNumber && ep.EpisodeNumber == edit.EpisodeNumber {
+				return snapshotJSON([]any{record.Provider, record.ProviderID, ep})
+			}
+		}
+	}
+	return snapshotJSON([]any{record.Provider, record.ProviderID, nil})
+}
+
+func snapshotJSON(value any) (string, error) {
+	data, err := json.Marshal(value)
+	return string(data), err
+}
+
+func savedBaseline(ctx context.Context, db tvQuerier, p WritePlan) (string, error) {
+	if p.TVEdit != nil {
+		record, err := getTVRecord(ctx, db, p.TVEdit.ShowID, p.TVEdit)
+		if err != nil {
+			return "", err
+		}
+		return tvBaseline(record, *p.TVEdit)
+	}
+	record, err := getRecord(ctx, db, p.MediaItemID)
+	if err != nil {
+		return "", err
+	}
+	return snapshotJSON(record)
+}
+
+func (r *sqliteRepository) GetWritePlan(ctx context.Context, id string) (WritePlan, error) {
+	var plan WritePlan
+	var tv, movie, original sql.NullString
+	err := r.db.QueryRowContext(ctx, `SELECT id,media_item_id,target_path,content,state,created_at,tv_edit_json,movie_edit_json,
+        COALESCE(media_path,''),original,COALESCE(metadata_base,''),metadata_saved FROM write_plans WHERE id=?`, id).
+		Scan(&plan.ID, &plan.MediaItemID, &plan.TargetPath, &plan.Content, &plan.State, &plan.CreatedAt, &tv, &movie,
+			&plan.mediaPath, &original, &plan.baseline, &plan.MetadataSaved)
+	if err != nil {
+		return WritePlan{}, err
+	}
+	if tv.Valid {
+		if err := json.Unmarshal([]byte(tv.String), &plan.TVEdit); err != nil {
+			return WritePlan{}, err
+		}
+	}
+	if movie.Valid {
+		if err := json.Unmarshal([]byte(movie.String), &plan.movieEdit); err != nil {
+			return WritePlan{}, err
+		}
+	}
+	plan.Original, plan.WillReplace = original.String, original.Valid
+	plan.Conflict = plan.State == "conflicted"
+	plan.NFOWritten = plan.State == "applied"
+	plan.Retryable = plan.State == "failed" && plan.MetadataSaved
+	return plan, nil
+}
+
+func auditWrite(ctx context.Context, tx *sql.Tx, plan WritePlan, action, outcome string) error {
+	var showID *int64
+	if plan.TVEdit != nil {
+		showID = &plan.TVEdit.ShowID
+	}
+	_, err := tx.ExecContext(ctx, `INSERT INTO audit_entries(action,show_id,media_item_id,target_path,outcome,detail) VALUES(?,?,?,?,?,?)`,
+		action, showID, plan.MediaItemID, plan.TargetPath, outcome, "NFO plan "+plan.ID+" · "+outcome)
+	if err != nil {
+		return fmt.Errorf("%w: %w", ErrNFOAudit, err)
+	}
+	return nil
+}
+
+func (r *sqliteRepository) SaveWritePlans(ctx context.Context, plans []WritePlan) error {
+	type draft struct{ tv, movie, original *string }
+	drafts := make([]draft, len(plans))
+	for i, p := range plans {
+		if p.WillReplace {
+			drafts[i].original = &p.Original
+		}
+		if p.TVEdit != nil {
+			data, err := snapshotJSON(p.TVEdit)
+			if err != nil {
+				return err
+			}
+			drafts[i].tv = &data
+		}
+		if p.movieEdit != nil {
+			data, err := snapshotJSON(p.movieEdit)
+			if err != nil {
+				return err
+			}
+			drafts[i].movie = &data
+		}
+	}
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	for i, p := range plans {
+		d := drafts[i]
+		_, err := tx.ExecContext(ctx, `INSERT INTO write_plans(id,media_item_id,target_path,content,state,tv_edit_json,movie_edit_json,media_path,original,metadata_base,metadata_saved)
+            VALUES(?,?,?,?,?,?,?,?,?,?,?)`, p.ID, p.MediaItemID, p.TargetPath, p.Content, p.State, d.tv, d.movie, p.mediaPath, d.original, p.baseline, p.MetadataSaved)
+		if err != nil {
+			return err
+		}
+		action := "nfo.preview"
+		if p.TVEdit != nil {
+			action = "tv.nfo.preview"
+		}
+		if err := auditWrite(ctx, tx, p, action, p.State); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+// Claim and save together. If publication or its final audit is interrupted,
+// the durable intent prevents another request from replaying the write.
+func (r *sqliteRepository) BeginWrite(ctx context.Context, p WritePlan, tv TVRecord) error {
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	res, err := tx.ExecContext(ctx, `UPDATE write_plans SET state='needs_review',metadata_saved=1 WHERE id=? AND state=?`, p.ID, p.State)
+	if err != nil {
+		return err
+	}
+	if count, err := res.RowsAffected(); err != nil || count != 1 {
+		return ErrNFOStale
+	}
+	current, err := savedBaseline(ctx, tx, p)
+	if err != nil {
+		return err
+	}
+	if current != p.baseline {
+		return ErrNFOStale
+	}
+	if !p.MetadataSaved {
+		switch {
+		case p.movieEdit != nil:
+			_, err = saveRecord(ctx, tx, *p.movieEdit, movieSaveManual)
+		case p.TVEdit != nil:
+			err = saveTVEdit(ctx, tx, *p.TVEdit, tv)
+		default:
+			return ErrNFOStale
+		}
+		if err != nil {
+			return err
+		}
+		saved, err := savedBaseline(ctx, tx, p)
+		if err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE write_plans SET metadata_base=? WHERE id=?`, saved, p.ID); err != nil {
+			return err
+		}
+	}
+	if err := auditWrite(ctx, tx, p, "nfo.publish", "started"); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func (r *sqliteRepository) FinishWrite(ctx context.Context, p WritePlan, state string) error {
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	result, err := tx.ExecContext(ctx, `UPDATE write_plans SET state=?,applied_at=CASE WHEN ?='applied' THEN datetime('now') END WHERE id=?`, state, state, p.ID)
+	if err != nil {
+		return err
+	}
+	if n, err := result.RowsAffected(); err != nil || n != 1 {
+		return errors.New("NFO plan unavailable")
+	}
+	if err := auditWrite(ctx, tx, p, "nfo.apply", state); err != nil {
+		return err
+	}
+	return tx.Commit()
+}

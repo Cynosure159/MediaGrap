@@ -21,8 +21,9 @@ type Repository interface {
 	SaveTVRecord(ctx context.Context, record TVRecord) error
 	ReplaceTVEpisodes(ctx context.Context, match TVRecord, season int, episode *int, episodes []TVEpisodeDetails) error
 	GetWritePlan(ctx context.Context, id string) (WritePlan, error)
-	SaveWritePlan(ctx context.Context, plan WritePlan) error
-	UpdateWritePlanState(ctx context.Context, id, state string) error
+	SaveWritePlans(ctx context.Context, plans []WritePlan) error
+	BeginWrite(ctx context.Context, plan WritePlan, tv TVRecord) error
+	FinishWrite(ctx context.Context, plan WritePlan, state string) error
 	GetArtworkPlan(ctx context.Context, id string) (ArtworkPlan, error)
 	SaveArtworkPlan(ctx context.Context, plan ArtworkPlan) error
 	UpdateArtworkPlanState(ctx context.Context, id, state string) error
@@ -51,12 +52,16 @@ func NewRepository(db *sql.DB) Repository {
 }
 
 func (r *sqliteRepository) GetRecord(ctx context.Context, itemID int64) (Record, error) {
+	return getRecord(ctx, r.db, itemID)
+}
+
+func getRecord(ctx context.Context, db tvQuerier, itemID int64) (Record, error) {
 	var record Record
 	var year, runtime sql.NullInt64
 	var genres, directors, writers, studios, cast, locked string
 	var rating sql.NullFloat64
 	var votes sql.NullInt64
-	err := r.db.QueryRowContext(ctx, `SELECT media_item_id,provider,provider_id,title,original_title,year,overview,runtime_minutes,genres_json,poster_url,backdrop_url,rating,votes,content_rating,directors_json,writers_json,studios_json,cast_json,locked_fields_json,updated_at FROM media_metadata WHERE media_item_id=?`, itemID).
+	err := db.QueryRowContext(ctx, `SELECT media_item_id,provider,provider_id,title,original_title,year,overview,runtime_minutes,genres_json,poster_url,backdrop_url,rating,votes,content_rating,directors_json,writers_json,studios_json,cast_json,locked_fields_json,updated_at FROM media_metadata WHERE media_item_id=?`, itemID).
 		Scan(&record.MediaItemID, &record.Provider, &record.ProviderID, &record.Title, &record.OriginalTitle, &year, &record.Overview, &runtime, &genres, &record.PosterURL, &record.BackdropURL, &rating, &votes, &record.ContentRating, &directors, &writers, &studios, &cast, &locked, &record.UpdatedAt)
 	if err == sql.ErrNoRows {
 		return normalized(Record{MediaItemID: itemID, Genres: []string{}, LockedFields: []string{}}), nil
@@ -89,14 +94,14 @@ func (r *sqliteRepository) GetRecord(ctx context.Context, itemID int64) (Record,
 }
 
 func (r *sqliteRepository) SaveRecord(ctx context.Context, record Record) error {
-	_, err := r.saveRecord(ctx, record, movieSaveManual)
+	_, err := saveRecord(ctx, r.db, record, movieSaveManual)
 	return err
 }
 
 // HydrateRecord atomically preserves any saved title, including a save that
 // raced with NFO preparation. Ordinary user saves remain unconditional.
 func (r *sqliteRepository) HydrateRecord(ctx context.Context, record Record) (bool, error) {
-	return r.saveRecord(ctx, record, movieSaveHydration)
+	return saveRecord(ctx, r.db, record, movieSaveHydration)
 }
 
 // ReplaceMovieRecord merges the latest persisted locks atomically after provider
@@ -105,13 +110,17 @@ func (r *sqliteRepository) ReplaceMovieRecord(ctx context.Context, record Record
 	if strings.TrimSpace(record.Title) == "" {
 		return Record{}, errors.New("title is required")
 	}
-	if _, err := r.saveRecord(ctx, record, movieSaveProvider); err != nil {
+	if _, err := saveRecord(ctx, r.db, record, movieSaveProvider); err != nil {
 		return Record{}, err
 	}
 	return r.GetRecord(ctx, record.MediaItemID)
 }
 
-func (r *sqliteRepository) saveRecord(ctx context.Context, record Record, mode movieSaveMode) (bool, error) {
+type metadataWriter interface {
+	ExecContext(context.Context, string, ...any) (sql.Result, error)
+}
+
+func saveRecord(ctx context.Context, db metadataWriter, record Record, mode movieSaveMode) (bool, error) {
 	locks, err := validatedMovieLocks(record.LockedFields)
 	if err != nil {
 		return false, err
@@ -125,7 +134,7 @@ func (r *sqliteRepository) saveRecord(ctx context.Context, record Record, mode m
 	studios, _ := json.Marshal(record.Studios)
 	cast, _ := json.Marshal(record.Cast)
 	locked, _ := json.Marshal(record.LockedFields)
-	result, err := r.db.ExecContext(ctx, `INSERT INTO media_metadata(media_item_id,provider,provider_id,title,original_title,year,overview,runtime_minutes,genres_json,poster_url,backdrop_url,rating,votes,content_rating,directors_json,writers_json,studios_json,cast_json,locked_fields_json,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,datetime('now')) ON CONFLICT(media_item_id) DO UPDATE SET `+movieUpdateColumns(mode, preserveLocks)+` WHERE ?=0 OR media_metadata.title=''`, record.MediaItemID, record.Provider, record.ProviderID, strings.TrimSpace(record.Title), strings.TrimSpace(record.OriginalTitle), record.Year, strings.TrimSpace(record.Overview), record.RuntimeMinutes, string(genres), record.PosterURL, record.BackdropURL, record.Rating, record.Votes, strings.TrimSpace(record.ContentRating), string(directors), string(writers), string(studios), string(cast), string(locked), mode == movieSaveHydration)
+	result, err := db.ExecContext(ctx, `INSERT INTO media_metadata(media_item_id,provider,provider_id,title,original_title,year,overview,runtime_minutes,genres_json,poster_url,backdrop_url,rating,votes,content_rating,directors_json,writers_json,studios_json,cast_json,locked_fields_json,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,datetime('now')) ON CONFLICT(media_item_id) DO UPDATE SET `+movieUpdateColumns(mode, preserveLocks)+` WHERE ?=0 OR media_metadata.title=''`, record.MediaItemID, record.Provider, record.ProviderID, strings.TrimSpace(record.Title), strings.TrimSpace(record.OriginalTitle), record.Year, strings.TrimSpace(record.Overview), record.RuntimeMinutes, string(genres), record.PosterURL, record.BackdropURL, record.Rating, record.Votes, strings.TrimSpace(record.ContentRating), string(directors), string(writers), string(studios), string(cast), string(locked), mode == movieSaveHydration)
 	if err != nil {
 		return false, err
 	}
@@ -134,11 +143,15 @@ func (r *sqliteRepository) saveRecord(ctx context.Context, record Record, mode m
 }
 
 func (r *sqliteRepository) GetTVRecord(ctx context.Context, showID int64) (TVRecord, error) {
+	return getTVRecord(ctx, r.db, showID, nil)
+}
+
+func getTVRecord(ctx context.Context, db tvQuerier, showID int64, scope *TVEdit) (TVRecord, error) {
 	var record TVRecord
 	var year, votes sql.NullInt64
 	var rating sql.NullFloat64
 	var genres, cast string
-	err := r.db.QueryRowContext(ctx, `SELECT show_id,provider,provider_id,tvdb_id,imdb_id,title,original_title,year,overview,genres_json,poster_url,backdrop_url,rating,votes,status,network,cast_json,updated_at FROM tv_metadata WHERE show_id=?`, showID).
+	err := db.QueryRowContext(ctx, `SELECT show_id,provider,provider_id,tvdb_id,imdb_id,title,original_title,year,overview,genres_json,poster_url,backdrop_url,rating,votes,status,network,cast_json,updated_at FROM tv_metadata WHERE show_id=?`, showID).
 		Scan(&record.ShowID, &record.Provider, &record.ProviderID, &record.TVDBID, &record.IMDbID, &record.Title, &record.OriginalTitle, &year, &record.Overview, &genres, &record.PosterURL, &record.BackdropURL, &rating, &votes, &record.Status, &record.Network, &cast, &record.UpdatedAt)
 	if err == sql.ErrNoRows {
 		record.ShowID = showID
@@ -159,7 +172,16 @@ func (r *sqliteRepository) GetTVRecord(ctx context.Context, showID int64) (TVRec
 	_ = json.Unmarshal([]byte(genres), &record.Genres)
 	_ = json.Unmarshal([]byte(cast), &record.Cast)
 
-	rows, err := r.db.QueryContext(ctx, `SELECT season_number,title,overview FROM tv_seasons WHERE show_id=? AND title<>'' ORDER BY season_number`, showID)
+	if scope != nil && scope.Kind == "show" {
+		return normalizedTV(record), nil
+	}
+	seasonQuery := `SELECT season_number,title,overview FROM tv_seasons WHERE show_id=? AND title<>''`
+	args := []any{showID}
+	if scope != nil {
+		seasonQuery += " AND season_number=?"
+		args = append(args, scope.SeasonNumber)
+	}
+	rows, err := db.QueryContext(ctx, seasonQuery+" ORDER BY season_number", args...)
 	if err != nil {
 		return TVRecord{}, err
 	}
@@ -174,7 +196,15 @@ func (r *sqliteRepository) GetTVRecord(ctx context.Context, showID int64) (TVRec
 	if err := rows.Err(); err != nil {
 		return TVRecord{}, err
 	}
-	episodesRows, err := r.db.QueryContext(ctx, `SELECT season_number,episode_number,title,overview,air_date,runtime_minutes,still_url FROM tv_episode_metadata WHERE show_id=? ORDER BY season_number,episode_number`, showID)
+	if scope != nil && scope.Kind == "season" {
+		return normalizedTV(record), nil
+	}
+	episodeQuery := `SELECT season_number,episode_number,title,overview,air_date,runtime_minutes,still_url FROM tv_episode_metadata WHERE show_id=?`
+	if scope != nil {
+		episodeQuery += " AND season_number=? AND episode_number=?"
+		args = append(args, scope.EpisodeNumber)
+	}
+	episodesRows, err := db.QueryContext(ctx, episodeQuery+" ORDER BY season_number,episode_number", args...)
 	if err != nil {
 		return TVRecord{}, err
 	}
@@ -192,6 +222,9 @@ func (r *sqliteRepository) GetTVRecord(ctx context.Context, showID int64) (TVRec
 			episode.RuntimeMinutes = &v
 		}
 		record.Episodes = append(record.Episodes, episode)
+	}
+	if scope != nil {
+		return normalizedTV(record), episodesRows.Err()
 	}
 	return normalizedTVRecord(record), episodesRows.Err()
 }
@@ -284,36 +317,6 @@ func (r *sqliteRepository) ReplaceTVEpisodes(ctx context.Context, match TVRecord
 		return err
 	}
 	return tx.Commit()
-}
-
-func (r *sqliteRepository) GetWritePlan(ctx context.Context, id string) (WritePlan, error) {
-	var plan WritePlan
-	var draft sql.NullString
-	err := r.db.QueryRowContext(ctx, `SELECT id,media_item_id,target_path,content,state,created_at,tv_edit_json FROM write_plans WHERE id=?`, id).
-		Scan(&plan.ID, &plan.MediaItemID, &plan.TargetPath, &plan.Content, &plan.State, &plan.CreatedAt, &draft)
-	if err != nil {
-		return WritePlan{}, errors.New("write plan not found")
-	}
-	if draft.Valid {
-		if err := json.Unmarshal([]byte(draft.String), &plan.TVEdit); err != nil {
-			return WritePlan{}, err
-		}
-	}
-	plan.WillReplace, plan.Conflict, err = files.ValidateTarget(plan.TargetPath)
-	if err != nil {
-		return WritePlan{}, err
-	}
-	return plan, nil
-}
-
-func (r *sqliteRepository) SaveWritePlan(ctx context.Context, plan WritePlan) error {
-	_, err := r.db.ExecContext(ctx, `INSERT INTO write_plans(id,media_item_id,target_path,content,state) VALUES(?,?,?,?,?)`, plan.ID, plan.MediaItemID, plan.TargetPath, plan.Content, plan.State)
-	return err
-}
-
-func (r *sqliteRepository) UpdateWritePlanState(ctx context.Context, id, state string) error {
-	_, err := r.db.ExecContext(ctx, `UPDATE write_plans SET state=?,applied_at=datetime('now') WHERE id=?`, state, id)
-	return err
 }
 
 func (r *sqliteRepository) GetArtworkPlan(ctx context.Context, id string) (ArtworkPlan, error) {

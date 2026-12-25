@@ -65,17 +65,21 @@ func (s *Service) SaveTVEdit(ctx context.Context, edit TVEdit, input TVNFOInput)
 }
 
 func (r *sqliteRepository) SaveTVEdit(ctx context.Context, edit TVEdit, record TVRecord) error {
+	return saveTVEdit(ctx, r.db, edit, record)
+}
+
+func saveTVEdit(ctx context.Context, db metadataWriter, edit TVEdit, record TVRecord) error {
 	switch edit.Kind {
 	case "show":
 		if record.Provider == "" {
 			record.Provider = "manual"
 		}
-		_, err := r.db.ExecContext(ctx, insertTVShow+`
+		_, err := db.ExecContext(ctx, insertTVShow+`
 			ON CONFLICT(show_id) DO UPDATE SET title=excluded.title, overview=excluded.overview, updated_at=datetime('now')`,
 			tvShowArgs(record)...)
 		return err
 	case "season":
-		result, err := r.db.ExecContext(ctx, `UPDATE tv_seasons SET title=?, overview=? WHERE show_id=? AND season_number=?`,
+		result, err := db.ExecContext(ctx, `UPDATE tv_seasons SET title=?, overview=? WHERE show_id=? AND season_number=?`,
 			edit.Title, edit.Overview, edit.ShowID, edit.SeasonNumber)
 		if err != nil {
 			return err
@@ -86,7 +90,7 @@ func (r *sqliteRepository) SaveTVEdit(ctx context.Context, edit TVEdit, record T
 		return nil
 	case "episode":
 		ep := record.Episodes[0]
-		_, err := r.db.ExecContext(ctx, insertTVEpisode+`
+		_, err := db.ExecContext(ctx, insertTVEpisode+`
 			ON CONFLICT(show_id,season_number,episode_number) DO UPDATE SET title=excluded.title,overview=excluded.overview`, tvEpisodeArgs(edit.ShowID, ep)...)
 		return err
 	}

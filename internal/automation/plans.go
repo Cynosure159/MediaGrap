@@ -152,15 +152,19 @@ func (s *Service) Preview(ctx context.Context, p tokens.Token, kind string, in P
 		if err != nil {
 			return Plan{}, err
 		}
-		legacy, err := s.metadata.Preview(ctx, record, location.AbsolutePath, true)
+		content, err := metadata.MovieNFO(record)
 		if err != nil {
 			return Plan{}, err
 		}
-		target, err := filepath.Rel(rootPath, legacy.TargetPath)
+		path, err := metadata.MovieNFOTarget(location.AbsolutePath)
 		if err != nil {
 			return Plan{}, err
 		}
-		ops = append(ops, operation{Kind: "write", Target: target, Content: legacy.Content})
+		target, err := filepath.Rel(rootPath, path)
+		if err != nil {
+			return Plan{}, err
+		}
+		ops = append(ops, operation{Kind: "write", Target: target, Content: content})
 	case "artwork":
 		if len(in.Selections) == 0 || len(in.Selections) > 20 {
 			return Plan{}, ErrInvalid

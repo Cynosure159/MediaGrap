@@ -338,15 +338,19 @@ func (s *server) selectMediaCandidate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !location.Writable {
-		writeError(w, http.StatusBadRequest, "source_read_only", "The media source is read-only")
+		writeNFOError(w, metadata.ErrReadOnly, metadata.WritePlan{})
 		return
 	}
-	record, err := s.metadata.SelectAndWrite(r.Context(), id, body.CandidateID, location.AbsolutePath, location.Writable, s.library.Allowed)
+	record, err := s.metadata.SelectAndWrite(r.Context(), id, body.CandidateID, location.AbsolutePath, location.Writable, s.nfoAllowed)
 	if err != nil {
-		writeError(w, http.StatusBadRequest, "provider_unavailable", err.Error())
+		writeNFOError(w, err, metadata.WritePlan{})
 		return
 	}
-	writeJSON(w, http.StatusOK, record)
+	writeJSON(w, http.StatusOK, struct {
+		metadata.Record
+		MetadataSaved bool `json:"metadataSaved"`
+		NFOWritten    bool `json:"nfoWritten"`
+	}{record, true, true})
 }
 
 func (s *server) saveMediaMetadata(w http.ResponseWriter, r *http.Request) {
@@ -390,9 +394,14 @@ func (s *server) previewMediaWritePlan(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	body.MediaItemID = id
+	if !s.nfoAllowed(location.AbsolutePath) {
+		writeError(w, 409, "nfo_conflict", "Movie directory is unavailable")
+		return
+	}
 	plan, err := s.metadata.Preview(r.Context(), body.Record, location.AbsolutePath, location.Writable)
 	if err != nil {
-		writeError(w, http.StatusBadRequest, "write_preview_failed", err.Error())
+		s.logger.Warn("Movie NFO preview failed", "media_item_id", id, "audit_failed", errors.Is(err, metadata.ErrNFOAudit))
+		writePreviewError(w, err)
 		return
 	}
 	writeJSON(w, http.StatusCreated, plan)

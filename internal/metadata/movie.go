@@ -4,11 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
-	"os"
-	"path/filepath"
 	"strings"
 
+	"github.com/mediagrap/mediagrap/internal/files"
 	"github.com/mediagrap/mediagrap/internal/nfo"
 )
 
@@ -43,7 +41,7 @@ func (s *Service) Select(ctx context.Context, itemID int64, providerID string) (
 	details, err := s.provider.Movie(ctx, providerID)
 	if err != nil {
 		s.logger.Warn("TMDb movie selection failed", "media_item_id", itemID, "provider_id", providerID, "error", err)
-		return Record{}, err
+		return Record{}, fmt.Errorf("%w: %w", ErrProvider, err)
 	}
 	record := Record{MediaItemID: itemID, Provider: "tmdb", ProviderID: details.ID, Title: details.Title, OriginalTitle: details.OriginalTitle, Year: details.Year, Overview: details.Overview, RuntimeMinutes: details.Runtime, Genres: details.Genres, PosterURL: details.PosterURL, BackdropURL: details.BackdropURL, Rating: details.Rating, Votes: details.Votes, ContentRating: details.ContentRating, Directors: details.Directors, Writers: details.Writers, Studios: details.Studios, Cast: details.Cast}
 	saved, err := s.repo.ReplaceMovieRecord(ctx, record)
@@ -59,16 +57,31 @@ func (s *Service) Select(ctx context.Context, itemID int64, providerID string) (
 // provider result and immediately writes its Kodi NFO using the same atomic
 // write and audit path as an applied write plan.
 func (s *Service) SelectAndWrite(ctx context.Context, itemID int64, providerID, mediaPath string, writable bool, allowed func(string) bool) (Record, error) {
+	if err := files.CheckAllowed(mediaPath, allowed); err != nil {
+		return Record{}, fmt.Errorf("%w: %w", ErrNFOConflict, err)
+	}
+	plan, err := s.moviePlan(ctx, itemID, mediaPath, writable)
+	if err != nil {
+		return Record{}, fmt.Errorf("%w: %w", ErrNFOConflict, err)
+	}
+	if err := files.CheckAllowed(plan.TargetPath, allowed); err != nil {
+		return Record{}, fmt.Errorf("%w: %w", ErrNFOConflict, err)
+	}
 	record, err := s.Select(ctx, itemID, providerID)
 	if err != nil {
 		return Record{}, err
 	}
-	plan, err := s.previewMovieRecord(ctx, record, mediaPath, writable)
+	plan.MetadataSaved = true
+	plan.baseline, err = snapshotJSON(record)
 	if err != nil {
-		return Record{}, err
+		return record, &SelectionWriteError{Cause: err}
 	}
-	if _, err = s.Apply(ctx, plan.ID, allowed); err != nil {
-		return Record{}, err
+	plan.Content, err = MovieNFO(record)
+	if err != nil {
+		return record, &SelectionWriteError{Cause: err}
+	}
+	if err := s.publishSelection(ctx, []WritePlan{plan}, allowed); err != nil {
+		return record, err
 	}
 	s.logger.Info("TMDb movie selection NFO write completed", "media_item_id", itemID, "provider_id", providerID)
 	return record, nil
@@ -89,44 +102,13 @@ func (s *Service) ReadExistingNFO(mediaPath string, itemID int64) (record Record
 			err = fmt.Errorf("%w: %w", ErrExistingNFO, err)
 		}
 	}()
-	paths := []string{
-		strings.TrimSuffix(mediaPath, filepath.Ext(mediaPath)) + ".nfo",
-		filepath.Join(filepath.Dir(mediaPath), "movie.nfo"),
-	}
-	var (
-		path string
-		info os.FileInfo
-	)
-	for _, candidate := range paths {
-		var lstatErr error
-		info, lstatErr = os.Lstat(candidate)
-		if lstatErr == nil {
-			path = candidate
-			break
-		} else if !errors.Is(lstatErr, os.ErrNotExist) {
-			return Record{}, false, fmt.Errorf("inspect existing NFO: %w", lstatErr)
-		}
-	}
-	if path == "" {
-		return Record{}, false, nil
-	}
-	if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
-		return Record{}, false, errors.New("existing NFO must be a regular file")
-	}
-	if info.Size() > 1<<20 {
-		return Record{}, false, errors.New("existing NFO exceeds the 1 MiB safety limit")
-	}
-	file, err := os.Open(path)
+	path, err := MovieNFOTarget(mediaPath)
 	if err != nil {
-		return Record{}, false, fmt.Errorf("open existing NFO: %w", err)
+		return Record{}, false, err
 	}
-	defer file.Close()
-	contents, err := io.ReadAll(io.LimitReader(file, (1<<20)+1))
-	if err != nil {
-		return Record{}, false, fmt.Errorf("read existing NFO: %w", err)
-	}
-	if len(contents) > 1<<20 {
-		return Record{}, false, errors.New("existing NFO exceeds the 1 MiB safety limit")
+	contents, exists, err := ReadNFO(path)
+	if err != nil || !exists {
+		return Record{}, false, err
 	}
 	movie, err := nfo.ParseMovie(contents)
 	if err != nil {

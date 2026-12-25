@@ -131,6 +131,7 @@ func NewServer(
 	mux.HandleFunc("GET /api/v1/media/{id}/artwork-preview/{candidate}", application.getMediaArtworkPreview)
 	mux.HandleFunc("POST /api/v1/media/{id}/select", application.selectMediaCandidate)
 	mux.HandleFunc("POST /api/v1/media/{id}/metadata", application.saveMediaMetadata)
+	mux.HandleFunc("GET /api/v1/media/{id}/nfo", application.getMovieNFORaw)
 	mux.HandleFunc("POST /api/v1/media/{id}/write-plans", application.previewMediaWritePlan)
 	mux.HandleFunc("POST /api/v1/media/{id}/artwork-plans", application.previewMediaArtworkPlan)
 	mux.HandleFunc("GET /api/v1/media/{id}/local-artwork/{kind}", application.getMediaLocalArtwork)
