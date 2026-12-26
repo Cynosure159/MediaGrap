@@ -58,9 +58,11 @@ func (r *sqliteRepository) GetWritePlan(ctx context.Context, id string) (WritePl
 	var plan WritePlan
 	var tv, movie, original sql.NullString
 	err := r.db.QueryRowContext(ctx, `SELECT id,media_item_id,target_path,content,state,created_at,tv_edit_json,movie_edit_json,
-        COALESCE(media_path,''),COALESCE(media_stat,''),original,COALESCE(metadata_base,''),metadata_saved FROM write_plans WHERE id=?`, id).
+        COALESCE(media_path,''),COALESCE(media_stat,''),original,COALESCE(metadata_base,''),metadata_saved,
+        COALESCE((SELECT s.root_path FROM media_items m JOIN sources s ON s.id=m.source_id WHERE m.id=write_plans.media_item_id),'')
+        FROM write_plans WHERE id=?`, id).
 		Scan(&plan.ID, &plan.MediaItemID, &plan.TargetPath, &plan.Content, &plan.State, &plan.CreatedAt, &tv, &movie,
-			&plan.video.path, &plan.video.stat, &original, &plan.baseline, &plan.MetadataSaved)
+			&plan.video.path, &plan.video.stat, &original, &plan.baseline, &plan.MetadataSaved, &plan.video.root)
 	if err != nil {
 		return WritePlan{}, err
 	}

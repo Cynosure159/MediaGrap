@@ -347,7 +347,7 @@ func (s *server) selectMediaCandidate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, struct {
-		metadata.Record
+		metadata.MovieSelection
 		MetadataSaved bool `json:"metadataSaved"`
 		NFOWritten    bool `json:"nfoWritten"`
 	}{record, true, true})

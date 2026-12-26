@@ -115,38 +115,38 @@ func (s *Service) fetchTVEpisodes(ctx context.Context, showID int64, season int,
 // SelectTVAndWrite replaces a show's selected metadata and immediately applies
 // one atomic Kodi NFO write for every supplied show, season, and episode target.
 // Image files are deliberately outside this operation.
-func (s *Service) SelectTVAndWrite(ctx context.Context, showID int64, providerID string, seasons []int, inputs []TVNFOInput, writable bool, allowed func(string) bool) (TVRecord, error) {
+func (s *Service) SelectTVAndWrite(ctx context.Context, showID int64, providerID string, seasons []int, inputs []TVNFOInput, writable bool, allowed func(string) bool) (TVSelection, error) {
 	plans, err := s.tvPlans(ctx, showID, inputs, writable, allowed)
 	if err != nil {
-		return TVRecord{}, err
+		return TVSelection{}, err
 	}
 	record, err := s.fetchTVShow(ctx, showID, providerID, seasons)
 	if err != nil {
-		return TVRecord{}, err
+		return TVSelection{}, err
 	}
 	return s.saveTVSelection(ctx, record, nil, nil, inputs, plans, allowed)
 }
 
 // ScrapeTVSeasonAndWrite refreshes only one indexed season. It retains show and
 // other-season metadata, then writes only that season's NFO and episode NFOs.
-func (s *Service) ScrapeTVSeasonAndWrite(ctx context.Context, showID int64, seasonNumber int, inputs []TVNFOInput, writable bool, allowed func(string) bool) (TVRecord, error) {
+func (s *Service) ScrapeTVSeasonAndWrite(ctx context.Context, showID int64, seasonNumber int, inputs []TVNFOInput, writable bool, allowed func(string) bool) (TVSelection, error) {
 	return s.scrapeTVAndWrite(ctx, showID, seasonNumber, nil, inputs, writable, allowed)
 }
 
 // ScrapeTVEpisodeAndWrite refreshes a single indexed episode without changing
 // the rest of the show. The owning show must already be matched to TMDb.
-func (s *Service) ScrapeTVEpisodeAndWrite(ctx context.Context, showID int64, seasonNumber int, episodeNumber int, input TVNFOInput, writable bool, allowed func(string) bool) (TVRecord, error) {
+func (s *Service) ScrapeTVEpisodeAndWrite(ctx context.Context, showID int64, seasonNumber int, episodeNumber int, input TVNFOInput, writable bool, allowed func(string) bool) (TVSelection, error) {
 	return s.scrapeTVAndWrite(ctx, showID, seasonNumber, &episodeNumber, []TVNFOInput{input}, writable, allowed)
 }
 
-func (s *Service) scrapeTVAndWrite(ctx context.Context, showID int64, season int, episode *int, inputs []TVNFOInput, writable bool, allowed func(string) bool) (TVRecord, error) {
+func (s *Service) scrapeTVAndWrite(ctx context.Context, showID int64, season int, episode *int, inputs []TVNFOInput, writable bool, allowed func(string) bool) (TVSelection, error) {
 	plans, err := s.tvPlans(ctx, showID, inputs, writable, allowed)
 	if err != nil {
-		return TVRecord{}, err
+		return TVSelection{}, err
 	}
 	record, err := s.fetchTVEpisodes(ctx, showID, season, episode)
 	if err != nil {
-		return TVRecord{}, err
+		return TVSelection{}, err
 	}
 	return s.saveTVSelection(ctx, record, &season, episode, inputs, plans, allowed)
 }

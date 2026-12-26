@@ -170,7 +170,21 @@ func TestTVScrapeOnlyChecksOwnershipOfSelectedSeason(t *testing.T) {
 
 func TestTVShowCandidateWritesSeparateSeasonsImmediately(t *testing.T) {
 	tc := twoSeasonShow(t)
-	tvJobHTTP(t, tc, http.MethodPost, tvShowURL+"/select", `{"candidateId":"99"}`, true, true, 200)
+	response := tvJobHTTP(t, tc, http.MethodPost, tvShowURL+"/select", `{"candidateId":"99","expectedNfoCount":9}`, true, true, 200)
+	var result metadata.TVSelection
+	if err := json.Unmarshal(response.Body.Bytes(), &result); err != nil || len(result.Results) != 9 || result.Title != "Remote show" {
+		t.Fatalf("unexpected selection response: %s, %v", response.Body, err)
+	}
+	written := make(map[string]bool)
+	for _, file := range result.Results {
+		if file.PlanID == "" || file.State != "applied" || file.Retryable || !file.NFOWritten || !filepath.IsLocal(file.TargetPath) || written[file.TargetPath] {
+			t.Fatalf("invalid per-file result: %+v", file)
+		}
+		written[file.TargetPath] = true
+	}
+	if !written["Show/Season 01/season.nfo"] || !written["Show/Season 02/season.nfo"] || !written["Show/tvshow.nfo"] {
+		t.Fatalf("indistinguishable files: %v", written)
+	}
 	files := tvFiles(t, tc)
 	if got := tvMetadata(t, tc); got.Title != "Remote show" || got.ProviderID != "99" || !strings.Contains(files["tvshow.nfo@Show"], got.Title) || !strings.Contains(files["Show.S02E03.nfo@Season 02"], "Remote S2E3") {
 		t.Fatalf("candidate was not saved and written: %+v", got)
@@ -178,5 +192,28 @@ func TestTVShowCandidateWritesSeparateSeasonsImmediately(t *testing.T) {
 	var n int
 	if err := tc.db.QueryRow(`SELECT COUNT(*) FROM write_plans WHERE state='applied'`).Scan(&n); err != nil || n != 9 {
 		t.Fatalf("applied plans: %d, %v", n, err)
+	}
+}
+
+func TestTVSelectionRequiresDisplayedFileCount(t *testing.T) {
+	tc := twoSeasonShow(t)
+	before, files := tvMetadata(t, tc), tvFiles(t, tc)
+	for _, request := range []struct{ path, body string }{
+		{"/select", `{"candidateId":"99","expectedNfoCount":8}`},
+		{"/seasons/1/scrape", `{"expectedNfoCount":3}`},
+	} {
+		response := tvJobHTTP(t, tc, http.MethodPost, tvShowURL+request.path, request.body, true, true, http.StatusConflict)
+		if !strings.Contains(response.Body.String(), "nfo_scope_changed") || !reflect.DeepEqual(tvMetadata(t, tc), before) || !reflect.DeepEqual(tvFiles(t, tc), files) {
+			t.Fatalf("stale count allowed a change: %s", response.Body)
+		}
+	}
+	var count int
+	if err := tc.db.QueryRow(`SELECT COUNT(*) FROM write_plans`).Scan(&count); err != nil || count != 0 {
+		t.Fatalf("expected no plans, got %d: %v", count, err)
+	}
+	response := tvJobHTTP(t, tc, http.MethodPost, tvShowURL+"/seasons/1/scrape", `{"expectedNfoCount":4}`, true, true, 200)
+	var selection metadata.TVSelection
+	if err := json.Unmarshal(response.Body.Bytes(), &selection); err != nil || len(selection.Results) != 4 {
+		t.Fatalf("expected four season results: %s, %v", response.Body, err)
 	}
 }

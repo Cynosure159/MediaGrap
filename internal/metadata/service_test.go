@@ -69,6 +69,9 @@ func TestSelectAndWriteReplacesMetadataAndWritesNFO(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if len(record.Results) != 1 || record.Results[0].State != "applied" || record.Results[0].TargetPath != strings.TrimSuffix(filepath.Base(media), ".mkv")+".nfo" {
+		t.Fatalf("unexpected movie file results: %+v", record.Results)
+	}
 	if record.Title != "Selected title" || record.ProviderID != "42" {
 		t.Fatalf("unexpected selected record: %#v", record)
 	}
@@ -155,7 +158,7 @@ func TestScopedTVScrapePreservesConcurrentEdits(t *testing.T) {
 				return []TVEpisodeDetails{{SeasonNumber: 1, EpisodeNumber: 1, Title: "Fetched"}}, nil
 			}
 			input := TVNFOInput{Kind: "episode", MediaItemID: 1, SeasonNumber: 1, EpisodeNumber: 1, TargetPath: filepath.Join(f.root, "Show/Season 01/Show.S01E01.nfo")}
-			var record TVRecord
+			var record TVSelection
 			var err error
 			if scope == "season" {
 				record, err = f.s.metadata.ScrapeTVSeasonAndWrite(t.Context(), 1, 1, []TVNFOInput{input}, true, f.runner.Allowed)

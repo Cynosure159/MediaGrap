@@ -19,8 +19,22 @@ type NFOResult struct {
 	Retryable    bool   `json:"retryable"`
 }
 
+type MovieSelection struct {
+	Record
+	Results []NFOResult `json:"results"`
+}
+
+type TVSelection struct {
+	TVRecord
+	Results []NFOResult `json:"results"`
+}
+
 func (p WritePlan) Result() NFOResult {
-	result := NFOResult{PlanID: p.ID, TargetPath: filepath.Base(p.TargetPath), State: p.State, NFOWritten: p.NFOWritten, Retryable: p.Retryable}
+	relative, err := filepath.Rel(p.video.root, p.TargetPath)
+	if err != nil || !filepath.IsLocal(relative) {
+		relative = filepath.Base(p.TargetPath)
+	}
+	result := NFOResult{PlanID: p.ID, TargetPath: filepath.ToSlash(relative), State: p.State, NFOWritten: p.NFOWritten, Retryable: p.Retryable}
 	if p.TVEdit != nil && p.TVEdit.Kind == "season" {
 		result.SeasonNumber = &p.TVEdit.SeasonNumber
 	}
@@ -51,25 +65,26 @@ func (s *Service) recheckSelection(ctx context.Context, plans []WritePlan, allow
 	return nil
 }
 
-func (s *Service) publishSelection(ctx context.Context, plans []WritePlan, allowed func(string) bool) error {
-	var failed SelectionWriteError
+func (s *Service) publishSelection(ctx context.Context, plans []WritePlan, allowed func(string) bool) ([]NFOResult, error) {
+	results := make([]NFOResult, 0, len(plans))
+	var failures error
 	for _, p := range plans {
 		result, err := s.Apply(ctx, p.ID, allowed)
 		if err != nil {
-			failed.Cause = errors.Join(failed.Cause, err)
+			failures = errors.Join(failures, err)
 			if result.ID == "" {
 				result = p
 			}
 		}
-		failed.Results = append(failed.Results, result.Result())
+		results = append(results, result.Result())
 	}
-	if failed.Cause != nil {
-		return &failed
+	if failures != nil {
+		return results, &SelectionWriteError{Cause: failures, Results: results}
 	}
-	return nil
+	return results, nil
 }
 
-func (s *Service) saveTVSelection(ctx context.Context, record TVRecord, season, episode *int, inputs []TVNFOInput, plans []WritePlan, allowed func(string) bool) (TVRecord, error) {
+func (s *Service) saveTVSelection(ctx context.Context, record TVRecord, season, episode *int, inputs []TVNFOInput, plans []WritePlan, allowed func(string) bool) (TVSelection, error) {
 	record.Title = strings.TrimSpace(record.Title)
 	record.OriginalTitle = strings.TrimSpace(record.OriginalTitle)
 	record.Overview = strings.TrimSpace(record.Overview)
@@ -85,25 +100,26 @@ func (s *Service) saveTVSelection(ctx context.Context, record TVRecord, season, 
 	for i, input := range inputs {
 		content, err := tvNFOContent(record, input)
 		if err != nil {
-			return TVRecord{}, fmt.Errorf("%w: %w", ErrTVNFOConflict, err)
+			return TVSelection{}, fmt.Errorf("%w: %w", ErrTVNFOConflict, err)
 		}
 		if len(content) > tvNFOLimit {
-			return TVRecord{}, fmt.Errorf("%w: TV NFO exceeds the 1 MiB safety limit", ErrTVNFOConflict)
+			return TVSelection{}, fmt.Errorf("%w: TV NFO exceeds the 1 MiB safety limit", ErrTVNFOConflict)
 		}
 		plans[i].Content = string(content)
 		plans[i].MetadataSaved = true
 		plans[i].baseline, err = tvBaseline(record, *plans[i].TVEdit)
 		if err != nil {
-			return TVRecord{}, err
+			return TVSelection{}, err
 		}
 	}
 	if err := s.recheckSelection(ctx, plans, allowed); err != nil {
-		return TVRecord{}, err
+		return TVSelection{}, err
 	}
 	saved, err := s.repo.SaveTVSelection(ctx, record, season, episode, plans)
 	s.logPlans(plans, err)
 	if err != nil {
-		return TVRecord{}, err
+		return TVSelection{}, err
 	}
-	return saved, s.publishSelection(ctx, plans, allowed)
+	results, err := s.publishSelection(ctx, plans, allowed)
+	return TVSelection{TVRecord: saved, Results: results}, err
 }

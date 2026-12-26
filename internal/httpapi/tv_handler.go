@@ -280,7 +280,7 @@ func (s *server) selectTVShowCandidate(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "show_not_found", "TV show not found")
 		return
 	}
-	var body metadataRequest
+	var body tvSelectionRequest
 	if !decodeJSON(w, r, &body) {
 		return
 	}
@@ -289,8 +289,12 @@ func (s *server) selectTVShowCandidate(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "source_not_found", "TV source not found")
 		return
 	}
+	inputs := tvNFOInputs(root, show)
+	if !body.checkScope(w, len(inputs)) {
+		return
+	}
 	seasons := seasonsFromEpisodes(show.Episodes)
-	record, err := s.metadata.SelectTVAndWrite(r.Context(), id, body.CandidateID, seasons, tvNFOInputs(root, show), show.Writable, s.library.Allowed)
+	record, err := s.metadata.SelectTVAndWrite(r.Context(), id, body.CandidateID, seasons, inputs, show.Writable, s.library.Allowed)
 	if err != nil {
 		writeNFOError(w, err, metadata.WritePlan{})
 		return
@@ -298,9 +302,22 @@ func (s *server) selectTVShowCandidate(w http.ResponseWriter, r *http.Request) {
 	writeTVSuccess(w, record)
 }
 
-func writeTVSuccess(w http.ResponseWriter, record metadata.TVRecord) {
+type tvSelectionRequest struct {
+	CandidateID      string `json:"candidateId"`
+	ExpectedNFOCount *int   `json:"expectedNfoCount"`
+}
+
+func (request tvSelectionRequest) checkScope(w http.ResponseWriter, count int) bool {
+	if request.ExpectedNFOCount != nil && *request.ExpectedNFOCount != count {
+		writeError(w, http.StatusConflict, "nfo_scope_changed", "The file count changed. Refresh and review the selection again.")
+		return false
+	}
+	return true
+}
+
+func writeTVSuccess(w http.ResponseWriter, record metadata.TVSelection) {
 	writeJSON(w, http.StatusOK, struct {
-		metadata.TVRecord
+		metadata.TVSelection
 		MetadataSaved bool `json:"metadataSaved"`
 		NFOWritten    bool `json:"nfoWritten"`
 	}{record, true, true})
@@ -314,7 +331,14 @@ func (s *server) scrapeTVSeason(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	var body tvSelectionRequest
+	if r.ContentLength != 0 && !decodeJSON(w, r, &body) {
+		return
+	}
 	inputs := tvSeasonNFOInputs(root, detail, seasonNumber)
+	if !body.checkScope(w, len(inputs)) {
+		return
+	}
 	if len(inputs) == 0 {
 		writeError(w, http.StatusNotFound, "season_not_found", "TV season not found")
 		return

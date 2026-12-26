@@ -2,6 +2,8 @@ package httpapi
 
 import (
 	"net/http"
+
+	"github.com/mediagrap/mediagrap/internal/metadata"
 )
 
 func (s *server) getWritePlan(w http.ResponseWriter, r *http.Request) {
@@ -28,7 +30,10 @@ func (s *server) applyWritePlan(w http.ResponseWriter, r *http.Request) {
 		writeNFOError(w, err, plan)
 		return
 	}
-	writeJSON(w, http.StatusOK, plan)
+	writeJSON(w, http.StatusOK, struct {
+		metadata.WritePlan
+		Results []metadata.NFOResult `json:"results"`
+	}{plan, []metadata.NFOResult{plan.Result()}})
 }
 
 func (s *server) getArtworkPlan(w http.ResponseWriter, r *http.Request) {

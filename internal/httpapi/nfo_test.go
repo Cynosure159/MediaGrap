@@ -97,7 +97,15 @@ func TestTVNFOConfirmsOnlyCurrentScopeAndBytes(t *testing.T) {
 	if first.Original != tvFiles(t, tc)["Show.S01E03.nfo@Season 01"] {
 		t.Fatal("missing original")
 	}
-	got := tvEditHTTP(t, tc, apply(second), "", 200)
+	req := httptest.NewRequest(http.MethodPost, apply(second), nil)
+	res := tc.doRequest(req, true, true)
+	var got struct {
+		metadata.WritePlan
+		Results []metadata.NFOResult
+	}
+	if err := json.Unmarshal(res.Body.Bytes(), &got); err != nil || res.Code != 200 || len(got.Results) != 1 || got.Results[0].TargetPath != "Show/Season 01/Show.S01E03.nfo" || got.Results[0].PlanID != second.ID {
+		t.Fatalf("missing confirmed file result: %s", res.Body)
+	}
 	if !got.MetadataSaved || !got.NFOWritten || got.Retryable {
 		t.Fatalf("unexpected success: %+v", got)
 	}
@@ -200,6 +208,9 @@ func TestTVCandidateReportsIndividualFileRetries(t *testing.T) {
 	}
 	retried := 0
 	for _, item := range failure.Write.Results {
+		if !strings.HasPrefix(item.TargetPath, "Show/") {
+			t.Fatalf("missing source-relative path: %+v", item)
+		}
 		if item.NFOWritten {
 			if item.Retryable {
 				t.Fatal("succeeded sibling marked retryable")

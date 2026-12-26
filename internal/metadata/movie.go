@@ -68,45 +68,46 @@ func (s *Service) Select(ctx context.Context, itemID int64, providerID string) (
 // SelectAndWrite replaces unlocked metadata with the explicitly selected
 // provider result and immediately writes its Kodi NFO using the same atomic
 // write and audit path as an applied write plan.
-func (s *Service) SelectAndWrite(ctx context.Context, itemID int64, providerID, mediaPath string, writable bool, allowed func(string) bool) (Record, error) {
+func (s *Service) SelectAndWrite(ctx context.Context, itemID int64, providerID, mediaPath string, writable bool, allowed func(string) bool) (MovieSelection, error) {
 	if err := files.CheckAllowed(mediaPath, allowed); err != nil {
-		return Record{}, fmt.Errorf("%w: %w", ErrNFOConflict, err)
+		return MovieSelection{}, fmt.Errorf("%w: %w", ErrNFOConflict, err)
 	}
 	plan, err := s.moviePlan(ctx, itemID, mediaPath, writable)
 	if err != nil {
-		return Record{}, fmt.Errorf("%w: %w", ErrNFOConflict, err)
+		return MovieSelection{}, fmt.Errorf("%w: %w", ErrNFOConflict, err)
 	}
 	if err := files.CheckAllowed(plan.TargetPath, allowed); err != nil {
-		return Record{}, fmt.Errorf("%w: %w", ErrNFOConflict, err)
+		return MovieSelection{}, fmt.Errorf("%w: %w", ErrNFOConflict, err)
 	}
 	record, err := s.fetchMovie(ctx, itemID, providerID)
 	if err != nil {
-		return Record{}, err
+		return MovieSelection{}, err
 	}
 	existing, err := s.Record(ctx, itemID)
 	if err != nil {
-		return Record{}, err
+		return MovieSelection{}, err
 	}
 	plan.baseline, err = snapshotJSON(existing)
 	if err != nil {
-		return Record{}, err
+		return MovieSelection{}, err
 	}
 	retainMovieLocks(&record, existing)
 	plan.Content, err = MovieNFO(record)
 	if err != nil {
-		return Record{}, fmt.Errorf("%w: %w", ErrNFOConflict, err)
+		return MovieSelection{}, fmt.Errorf("%w: %w", ErrNFOConflict, err)
 	}
 	plan.MetadataSaved = true
 	plans := []WritePlan{plan}
 	if err := s.recheckSelection(ctx, plans, allowed); err != nil {
-		return Record{}, err
+		return MovieSelection{}, err
 	}
 	saved, err := s.repo.SaveMovieSelection(ctx, record, plans)
 	s.logPlans(plans, err)
 	if err != nil {
-		return Record{}, err
+		return MovieSelection{}, err
 	}
-	return saved, s.publishSelection(ctx, plans, allowed)
+	results, err := s.publishSelection(ctx, plans, allowed)
+	return MovieSelection{Record: saved, Results: results}, err
 }
 
 func (s *Service) Record(ctx context.Context, itemID int64) (Record, error) {

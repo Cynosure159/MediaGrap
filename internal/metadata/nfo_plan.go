@@ -23,6 +23,7 @@ var (
 )
 
 type planVideo struct {
+	root string
 	path string
 	stat string // device, inode, size and modification time in nanoseconds
 }
@@ -181,7 +182,7 @@ func (s *Service) indexedVideo(ctx context.Context, id int64, edit *TVEdit, targ
 	if err != nil {
 		return planVideo{}, err
 	}
-	return planVideo{path: path, stat: fmt.Sprintf("%s:%d:%d", identity, info.Size(), info.ModTime().UnixNano())}, nil
+	return planVideo{root: root, path: path, stat: fmt.Sprintf("%s:%d:%d", identity, info.Size(), info.ModTime().UnixNano())}, nil
 }
 
 func (s *Service) tvPlans(ctx context.Context, showID int64, inputs []TVNFOInput, writable bool, allowed func(string) bool) ([]WritePlan, error) {
