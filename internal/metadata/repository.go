@@ -20,6 +20,8 @@ type Repository interface {
 	GetTVRecord(ctx context.Context, showID int64) (TVRecord, error)
 	SaveTVEdit(ctx context.Context, edit TVEdit, record TVRecord) error
 	SaveTVRecord(ctx context.Context, record TVRecord) error
+	SaveTVTracking(ctx context.Context, record TVRecord, dataAt string, seasons []TVTrackingSeasonInput) error
+	MarkTVTrackingUnavailable(ctx context.Context, showID int64, provider, providerID, message string) error
 	ReplaceTVRecord(ctx context.Context, record TVRecord) (TVRecord, error)
 	SaveTVSelection(ctx context.Context, record TVRecord, season, episode *int, plans []WritePlan) (TVRecord, error)
 	ReplaceTVEpisodes(ctx context.Context, match TVRecord, season int, episode *int, episodes []TVEpisodeDetails) error
@@ -27,9 +29,11 @@ type Repository interface {
 	SaveWritePlans(ctx context.Context, plans []WritePlan) error
 	BeginWrite(ctx context.Context, plan WritePlan, tv TVRecord) error
 	FinishWrite(ctx context.Context, plan WritePlan, state string) error
+	SetWritePlanIndexState(ctx context.Context, id, state, detail string) error
 	GetArtworkPlan(ctx context.Context, id string) (ArtworkPlan, error)
 	SaveArtworkPlan(ctx context.Context, plan ArtworkPlan) error
 	UpdateArtworkPlanState(ctx context.Context, id, state string) error
+	SetArtworkPlanIndexState(ctx context.Context, id, state, detail string) error
 	ReplaceArtworkCandidates(ctx context.Context, itemID int64, provider string, candidates []ArtworkCandidate) error
 	ListArtworkCandidates(ctx context.Context, itemID int64) ([]ArtworkCandidate, error)
 	GetArtworkCandidate(ctx context.Context, id string) (ArtworkCandidate, error)
@@ -42,6 +46,9 @@ type Repository interface {
 	UpdateTVArtworkPlanState(ctx context.Context, id, state string) error
 	ClaimTVArtworkPlan(ctx context.Context, id string) (bool, error)
 	SetTVArtworkAsset(ctx context.Context, asset TVArtworkAsset, showID int64) error
+	SetTVArtworkAssets(ctx context.Context, assets []TVArtworkAsset, showID int64) error
+	SetTVArtworkPlanAssetIdentity(ctx context.Context, planID string, asset TVArtworkAsset) error
+	SetTVArtworkPlanIndexState(ctx context.Context, id, state, detail string) error
 	InsertAuditEntry(ctx context.Context, action string, mediaItemID int64, targetPath, detail string) error
 	InsertTVAuditEntry(ctx context.Context, action string, showID int64, targetPath, detail string) error
 }
@@ -261,6 +268,45 @@ func (r *sqliteRepository) SaveTVRecord(ctx context.Context, record TVRecord) er
 	return tx.Commit()
 }
 
+func (r *sqliteRepository) SaveTVTracking(ctx context.Context, record TVRecord, dataAt string, seasons []TVTrackingSeasonInput) error {
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.ExecContext(ctx, `INSERT INTO tv_tracking(show_id,provider,provider_id,state,data_at,error_message,updated_at) VALUES(?,?,?,'ready',?,'',datetime('now')) ON CONFLICT(show_id) DO UPDATE SET provider=excluded.provider,provider_id=excluded.provider_id,state='ready',data_at=excluded.data_at,error_message='',updated_at=datetime('now')`, record.ShowID, record.Provider, record.ProviderID, dataAt); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM tv_tracking_seasons WHERE show_id=?`, record.ShowID); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM tv_tracking_episodes WHERE show_id=?`, record.ShowID); err != nil {
+		return err
+	}
+	for _, season := range seasons {
+		if season.SeasonNumber < 0 {
+			continue
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO tv_tracking_seasons(show_id,season_number,remote_episode_count,data_at) VALUES(?,?,?,?)`, record.ShowID, season.SeasonNumber, len(season.Episodes), dataAt); err != nil {
+			return err
+		}
+		for _, episode := range season.Episodes {
+			if episode.SeasonNumber != season.SeasonNumber || episode.EpisodeNumber < 0 {
+				continue
+			}
+			if _, err := tx.ExecContext(ctx, `INSERT INTO tv_tracking_episodes(show_id,season_number,episode_number,title,air_date,is_special,data_at) VALUES(?,?,?,?,?,?,?)`, record.ShowID, season.SeasonNumber, episode.EpisodeNumber, strings.TrimSpace(episode.Title), strings.TrimSpace(episode.AirDate), season.SeasonNumber == 0, dataAt); err != nil {
+				return err
+			}
+		}
+	}
+	return tx.Commit()
+}
+
+func (r *sqliteRepository) MarkTVTrackingUnavailable(ctx context.Context, showID int64, provider, providerID, message string) error {
+	_, err := r.db.ExecContext(ctx, `INSERT INTO tv_tracking(show_id,provider,provider_id,state,data_at,error_message,updated_at) VALUES(?,?,?,'unavailable','',?,datetime('now')) ON CONFLICT(show_id) DO UPDATE SET provider=excluded.provider,provider_id=excluded.provider_id,state='unavailable',error_message=excluded.error_message,updated_at=datetime('now')`, showID, provider, providerID, strings.TrimSpace(message))
+	return err
+}
+
 func (r *sqliteRepository) ReplaceTVRecord(ctx context.Context, record TVRecord) (TVRecord, error) {
 	if strings.TrimSpace(record.Title) == "" {
 		return TVRecord{}, errors.New("TV show title is required")
@@ -384,8 +430,8 @@ func replaceTVEpisodes(ctx context.Context, tx *sql.Tx, match TVRecord, season i
 
 func (r *sqliteRepository) GetArtworkPlan(ctx context.Context, id string) (ArtworkPlan, error) {
 	var plan ArtworkPlan
-	err := r.db.QueryRowContext(ctx, `SELECT id,media_item_id,state,created_at FROM artwork_plans WHERE id=?`, id).
-		Scan(&plan.ID, &plan.MediaItemID, &plan.State, &plan.CreatedAt)
+	err := r.db.QueryRowContext(ctx, `SELECT id,media_item_id,state,created_at,COALESCE(index_state,'pending'),COALESCE(index_error,'') FROM artwork_plans WHERE id=?`, id).
+		Scan(&plan.ID, &plan.MediaItemID, &plan.State, &plan.CreatedAt, &plan.IndexState, &plan.IndexError)
 	if err != nil {
 		return ArtworkPlan{}, errors.New("artwork plan not found")
 	}
@@ -540,7 +586,7 @@ func (r *sqliteRepository) SaveTVArtworkPlan(ctx context.Context, plan TVArtwork
 		return err
 	}
 	for _, asset := range plan.Assets {
-		if _, err := tx.ExecContext(ctx, `INSERT INTO tv_artwork_plan_assets(artwork_plan_id,scope,season_number,kind,candidate_id,provider,provider_asset_id,source_url,preview_url,language,likes,width,height,mime_type,target_path) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, plan.ID, asset.Scope, nullableSeason(asset.SeasonNumber), asset.Kind, asset.CandidateID, asset.Provider, asset.ProviderAssetID, asset.SourceURL, asset.PreviewURL, asset.Language, asset.Likes, asset.Width, asset.Height, asset.MimeType, asset.TargetPath); err != nil {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO tv_artwork_plan_assets(artwork_plan_id,scope,season_number,kind,candidate_id,provider,provider_asset_id,source_url,preview_url,language,likes,width,height,mime_type,target_path,target_size,target_modified_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, plan.ID, asset.Scope, nullableSeason(asset.SeasonNumber), asset.Kind, asset.CandidateID, asset.Provider, asset.ProviderAssetID, asset.SourceURL, asset.PreviewURL, asset.Language, asset.Likes, asset.Width, asset.Height, asset.MimeType, asset.TargetPath, asset.TargetSize, asset.TargetModifiedAt); err != nil {
 			return err
 		}
 	}
@@ -549,10 +595,10 @@ func (r *sqliteRepository) SaveTVArtworkPlan(ctx context.Context, plan TVArtwork
 
 func (r *sqliteRepository) GetTVArtworkPlan(ctx context.Context, id string) (TVArtworkPlan, error) {
 	var plan TVArtworkPlan
-	if err := r.db.QueryRowContext(ctx, `SELECT id,show_id,state,created_at FROM tv_artwork_plans WHERE id=?`, id).Scan(&plan.ID, &plan.ShowID, &plan.State, &plan.CreatedAt); err != nil {
+	if err := r.db.QueryRowContext(ctx, `SELECT id,show_id,state,created_at,COALESCE(index_state,'pending'),COALESCE(index_error,'') FROM tv_artwork_plans WHERE id=?`, id).Scan(&plan.ID, &plan.ShowID, &plan.State, &plan.CreatedAt, &plan.IndexState, &plan.IndexError); err != nil {
 		return TVArtworkPlan{}, errors.New("TV artwork plan not found")
 	}
-	rows, err := r.db.QueryContext(ctx, `SELECT scope,season_number,kind,candidate_id,provider,provider_asset_id,source_url,preview_url,language,likes,width,height,mime_type,target_path FROM tv_artwork_plan_assets WHERE artwork_plan_id=? ORDER BY id`, id)
+	rows, err := r.db.QueryContext(ctx, `SELECT scope,season_number,kind,candidate_id,provider,provider_asset_id,source_url,preview_url,language,likes,width,height,mime_type,target_path,target_size,target_modified_at FROM tv_artwork_plan_assets WHERE artwork_plan_id=? ORDER BY id`, id)
 	if err != nil {
 		return TVArtworkPlan{}, err
 	}
@@ -561,7 +607,7 @@ func (r *sqliteRepository) GetTVArtworkPlan(ctx context.Context, id string) (TVA
 	for rows.Next() {
 		var asset TVArtworkAsset
 		var season sql.NullInt64
-		if err := rows.Scan(&asset.Scope, &season, &asset.Kind, &asset.CandidateID, &asset.Provider, &asset.ProviderAssetID, &asset.SourceURL, &asset.PreviewURL, &asset.Language, &asset.Likes, &asset.Width, &asset.Height, &asset.MimeType, &asset.TargetPath); err != nil {
+		if err := rows.Scan(&asset.Scope, &season, &asset.Kind, &asset.CandidateID, &asset.Provider, &asset.ProviderAssetID, &asset.SourceURL, &asset.PreviewURL, &asset.Language, &asset.Likes, &asset.Width, &asset.Height, &asset.MimeType, &asset.TargetPath, &asset.TargetSize, &asset.TargetModifiedAt); err != nil {
 			return TVArtworkPlan{}, err
 		}
 		if season.Valid && season.Int64 >= 0 {
@@ -593,6 +639,31 @@ func (r *sqliteRepository) SetTVArtworkAsset(ctx context.Context, asset TVArtwor
 	return err
 }
 
+func (r *sqliteRepository) SetTVArtworkAssets(ctx context.Context, assets []TVArtworkAsset, showID int64) error {
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	const query = `INSERT INTO tv_artwork_assets(show_id,scope,season_number,kind,provider,provider_asset_id,target_path) VALUES(?,?,?,?,?,?,?) ON CONFLICT(show_id,scope,season_number,kind) DO UPDATE SET provider=excluded.provider,provider_asset_id=excluded.provider_asset_id,target_path=excluded.target_path,updated_at=datetime('now')`
+	for _, asset := range assets {
+		if _, err := tx.ExecContext(ctx, query, showID, asset.Scope, nullableSeason(asset.SeasonNumber), asset.Kind, asset.Provider, asset.ProviderAssetID, asset.TargetPath); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+func (r *sqliteRepository) SetTVArtworkPlanAssetIdentity(ctx context.Context, planID string, asset TVArtworkAsset) error {
+	_, err := r.db.ExecContext(ctx, `UPDATE tv_artwork_plan_assets SET target_size=?,target_modified_at=? WHERE artwork_plan_id=? AND target_path=?`, asset.TargetSize, asset.TargetModifiedAt, planID, asset.TargetPath)
+	return err
+}
+
+func (r *sqliteRepository) SetTVArtworkPlanIndexState(ctx context.Context, id, state, detail string) error {
+	_, err := r.db.ExecContext(ctx, `UPDATE tv_artwork_plans SET index_state=?,index_error=? WHERE id=?`, state, detail, id)
+	return err
+}
+
 func nullableSeason(season *int) any {
 	if season == nil {
 		return -1
@@ -602,6 +673,11 @@ func nullableSeason(season *int) any {
 
 func (r *sqliteRepository) UpdateArtworkPlanState(ctx context.Context, id, state string) error {
 	_, err := r.db.ExecContext(ctx, `UPDATE artwork_plans SET state=?,applied_at=datetime('now') WHERE id=?`, state, id)
+	return err
+}
+
+func (r *sqliteRepository) SetArtworkPlanIndexState(ctx context.Context, id, state, detail string) error {
+	_, err := r.db.ExecContext(ctx, `UPDATE artwork_plans SET index_state=?,index_error=? WHERE id=?`, state, detail, id)
 	return err
 }
 
