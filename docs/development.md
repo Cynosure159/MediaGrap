@@ -65,15 +65,15 @@ git diff --check
 - If a local Node version's experimental Web Storage conflicts with jsdom, run `NODE_OPTIONS=--no-experimental-webstorage npm --prefix web run test`.
 - `make format` writes Go formatting changes; run it intentionally.
 
-CI also checks the embedded TV inspector in headless Chromium after `make check`. To run it locally with the locked web dependencies installed, use the following commands from the repository root. On Linux CI, add `--with-deps` to the browser install command for system libraries.
+CI also checks both embedded movie and TV inspectors in headless Chromium after `make check`. To run it locally with the locked web dependencies installed, use the following commands from the repository root. On Linux CI, add `--with-deps` to the browser install command for system libraries.
 
 ```sh
 web/node_modules/.bin/playwright install --only-shell chromium
 make build
-npm --prefix web run test:tv-edit
+npm --prefix web run test:nfo
 ```
 
-The test starts the development binary on loopback with an isolated SQLite database and two synthetic shows. One has separate season folders and the other shares a single `season.nfo`. The test exercises 1366, 360 and 390 px viewports, switches shows during a save, changes episodes during a preview, reopens saved details and checks the actual files. Run as a non-root user to exercise read-only permissions. On macOS, use `TMPDIR=/private/tmp` when the default temporary directory contains a symlink and the relocation test rejects it.
+Each test starts the development binary on loopback with an isolated SQLite database. The movie case checks the on-disk XML, cancellation, an external edit and file-only retry. The TV case covers two synthetic shows, shared season targets, switching shows during a save, changing episodes during a preview, and reopening saved details. Together they check actual file contents at 1366, 360 and 390 px. Run as a non-root user to exercise read-only permissions. On macOS, use `TMPDIR=/private/tmp` when the default temporary directory contains a symlink and the relocation test rejects it.
 
 Useful targeted tests and synthetic benchmarks:
 

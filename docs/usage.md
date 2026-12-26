@@ -31,7 +31,7 @@ In **Settings → Library Sources**, expand **Missing files and source relocatio
 - **Local artwork**: JPEG, PNG, and WebP sidecars are discovered automatically (`poster`/`folder`/`cover`, `fanart`/`backdrop`/`landscape`, plus same-basename files).
 - **Browsing**: Movie catalogs load 50 items per page with virtualized scrolling, server-side search/filter (`all`, `unscraped`, `4k`, `1080p`), and sorting (title, year, size, date added). Movie rows display their relative directory, or the filename for a movie at the source root. Show catalogs display and sort by the saved year, falling back to the folder year hint, and also support sorting by latest episode air date. Within an indexed season, a read-only indicator lists episodes with a saved air date through today and no corresponding local file. Multi-episode files cover their full episode range.
 
-Right-click a movie or show to open an inspector tab, copy the relative path, or scrape metadata. **Auto-scrape** immediately applies a unique matching title when the available year information is compatible. Ambiguous results open the candidate picker. Applying a match saves metadata and writes NFO files.
+Right-click a movie or show to open an inspector tab, copy the relative path, or scrape metadata. **Auto-scrape and replace** immediately applies a unique matching title when the available year information is compatible. Ambiguous results open the candidate picker. Applying a match saves metadata and writes NFO files.
 
 Right-click a movie, show, or episode and confirm **Remove from library** to delete its database record. Removing a show also removes its indexed episodes. Removing its final episode removes the show. Media files and sidecars stay on disk, so a later scan can index them again.
 
@@ -42,6 +42,15 @@ Select any movie or show/season/episode to open the 5 workshop tabs: **Overview*
 - **Important — Candidate selection writes NFO immediately**: Searching TMDb is read-only, but **selecting a match candidate** saves the metadata and immediately writes the Kodi NFO file(s) after path/conflict validation. Back up sidecars before matching on a writable mount.
 - **Safe file writes**: NFO writes validate path boundaries and conflicts, stage to a temporary file in the same directory, preserve existing file permissions (or use `0644` for new files so Kodi/Jellyfin can read them), and atomically replace the target.
 - **No automatic backup or global rollback**: Metadata saves and file writes are separate steps. If a file write fails after saving metadata, the UI reports it clearly and keeps your saved metadata.
+
+### Compare and confirm an NFO
+
+1. Open **NFO Raw** to see the file path and the XML on disk. A movie uses its own same-basename NFO first, then an existing `movie.nfo`. A new file uses the video basename. Separate films that would write the same file into different folders or give each one a distinct basename and matching NFO.
+2. Edit the metadata and choose **Preview write**. Compare **On disk**, **Proposed**, and **Changes**. **Cancel** keeps the current draft. A preview records a plan and an audit entry without changing saved metadata or the sidecar.
+3. Choose **Save and write NFO**. If the video, file, destination or saved data changed after preview, reopen the preview and check the latest values. Plans created before video checks were introduced require a new preview.
+4. Check both the library and file results. **Retry file only** uses the saved plan for that file and leaves successfully written siblings alone. If the outcome is uncertain, inspect the sidecar and audit log before creating a new plan. A retry never repeats a provider match.
+
+The browser reads movie XML with `GET /api/v1/media/{id}/nfo` and sends the movie draft to `POST /api/v1/media/{id}/write-plans`. It confirms a plan with `POST /api/v1/write-plans/{planId}/apply`. The result separates `metadataSaved` from `nfoWritten`. On partial failure, inspect `write.results` and retry only entries marked `retryable` using their own `planId`.
 
 ### Edit one show, season, or episode
 
@@ -57,7 +66,7 @@ The browser sends a session and `X-CSRF-Token` with each POST. Both `/api/v1/tv/
 
 ### Movie field locks
 
-In a movie's **Overview → Edit**, toggle lock icons on title, original title, year, plot, genres, directors, writers, or studios, then click **Save & write NFO**:
+In a movie's **Overview → Edit**, toggle lock icons on title, original title, year, plot, genres, directors, writers, or studios, then choose **Preview write** and confirm with **Save and write NFO**.
 - Locked fields remain editable manually, but are protected from being overwritten when you pick a new TMDb match.
 - Candidate selection honors **saved** locks only (unsaved toggles are ignored until saved).
 - TV field locks are not implemented yet.
