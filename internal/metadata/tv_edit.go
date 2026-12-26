@@ -76,6 +76,15 @@ func (r *sqliteRepository) SaveTVEdit(ctx context.Context, edit TVEdit, record T
 }
 
 func saveTVEdit(ctx context.Context, db metadataWriter, edit TVEdit, record TVRecord) error {
+	if edit.Kind == "season" || edit.Kind == "episode" {
+		var locked int
+		if err := db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM json_each(locked_fields_json) WHERE value='episodes') FROM tv_metadata WHERE show_id=?`, edit.ShowID).Scan(&locked); err != nil {
+			return err
+		}
+		if locked != 0 {
+			return nil
+		}
+	}
 	switch edit.Kind {
 	case "show":
 		if record.Provider == "" {

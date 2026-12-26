@@ -81,3 +81,31 @@ func TestTVDirectEditHonorsLockedShowFields(t *testing.T) {
 		t.Fatalf("direct edit bypassed TV locks: %q %q", title, overview)
 	}
 }
+
+func TestTVDirectSeasonAndEpisodeEditsHonorPersistedEpisodesLock(t *testing.T) {
+	batch, _, db, _ := newTVBatchFixture(t, 1)
+	service := batch.metadata
+	if _, err := service.SaveTV(t.Context(), TVRecord{ShowID: 1, Provider: "tmdb", ProviderID: "42", Title: "Saved", LockedFields: []string{"episodes"}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := service.repo.SaveTVEdit(t.Context(), TVEdit{ShowID: 1, Kind: "episode", SeasonNumber: 1, EpisodeNumber: 1, Title: "Edited", Overview: "Edited plot"}, TVRecord{ShowID: 1, Provider: "tmdb", ProviderID: "42", Episodes: []TVEpisodeDetails{{SeasonNumber: 1, EpisodeNumber: 1, Title: "Edited", Overview: "Edited plot"}}}); err != nil {
+		t.Fatal(err)
+	}
+	var count int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM tv_episode_metadata WHERE show_id=1 AND season_number=1 AND episode_number=1`).Scan(&count); err != nil {
+		t.Fatal(err)
+	}
+	if count != 0 {
+		t.Fatalf("episode lock bypassed by direct edit, rows=%d", count)
+	}
+	if err := service.repo.SaveTVEdit(t.Context(), TVEdit{ShowID: 1, Kind: "season", SeasonNumber: 1, Title: "Season edit", Overview: "Season plot"}, TVRecord{ShowID: 1, Provider: "tmdb", ProviderID: "42"}); err != nil {
+		t.Fatal(err)
+	}
+	var title string
+	if err := db.QueryRow(`SELECT title FROM tv_seasons WHERE show_id=1 AND season_number=1`).Scan(&title); err != nil {
+		t.Fatal(err)
+	}
+	if title != "" {
+		t.Fatalf("season edit bypassed persisted episodes lock: %q", title)
+	}
+}

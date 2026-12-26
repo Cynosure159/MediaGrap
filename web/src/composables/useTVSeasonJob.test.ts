@@ -85,6 +85,18 @@ describe('useTVSeasonJob', () => {
     await state.refresh(); await state.retry(); expect(retry).toHaveBeenCalledTimes(1)
   })
 
+  it('does not retry a result whose target remains in conflict', async () => {
+    const conflict = jobResult('failed')
+    conflict.retryEligible = false
+    conflict.targets[1] = { ...conflict.targets[1]!, status: 'failed', errorMessage: 'target_changed' }
+    vi.mocked(api.tvSeasonJobs).mockResolvedValue({ items: [conflict] })
+    vi.mocked(api.tvSeasonJob).mockResolvedValue(conflict)
+    const retry = vi.spyOn(api, 'retryTVSeasonJob')
+    const { state } = setup(); await flushPromises()
+    await state.retry()
+    expect(retry).not.toHaveBeenCalled()
+  })
+
   it('cancels cooperatively, refreshes terminal results, and never retries interrupted review targets', async () => {
     vi.mocked(api.tvSeasonJobs).mockResolvedValue({ items: [jobResult()] })
     const cancel = vi.spyOn(api, 'cancelJob').mockResolvedValue(jobResult('cancelled').job)

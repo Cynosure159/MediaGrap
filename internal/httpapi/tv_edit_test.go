@@ -119,6 +119,19 @@ func TestTVSaveOnlyReopensOneScopeAndKeepsFiles(t *testing.T) {
 	}
 }
 
+func TestTVSaveEditHonorsPersistedEpisodesLock(t *testing.T) {
+	tc := twoSeasonShow(t)
+	before := tvMetadata(t, tc)
+	tvJobHTTP(t, tc, http.MethodPost, tvShowURL+"/metadata", `{"title":"雾中","overview":"Old","provider":"tmdb","providerId":"42","lockedFields":["episodes"]}`, true, true, 200)
+	for _, edit := range []string{seasonEdit, episodeEdit} {
+		tvJobHTTP(t, tc, http.MethodPost, tvShowURL+"/metadata", edit, true, true, 200)
+	}
+	after := tvMetadata(t, tc)
+	if !reflect.DeepEqual(after.Seasons, before.Seasons) || !reflect.DeepEqual(after.Episodes, before.Episodes) {
+		t.Fatalf("persisted episodes lock bypassed by scoped edit: before=%+v after=%+v", before, after)
+	}
+}
+
 func tvEditHTTP(t *testing.T, tc *testContext, path, body string, want int) metadata.WritePlan {
 	t.Helper()
 	req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(body))

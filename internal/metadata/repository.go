@@ -121,6 +121,7 @@ func (r *sqliteRepository) ReplaceMovieRecord(ctx context.Context, record Record
 
 type metadataWriter interface {
 	ExecContext(context.Context, string, ...any) (sql.Result, error)
+	QueryRowContext(context.Context, string, ...any) *sql.Row
 }
 
 func saveRecord(ctx context.Context, db metadataWriter, record Record, mode movieSaveMode) (bool, error) {

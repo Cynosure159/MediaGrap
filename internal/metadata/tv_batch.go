@@ -680,6 +680,7 @@ func (s *TVBatchService) ConfirmSelected(ctx context.Context, id string, selecte
 			}
 		}
 	}
+	metadataChanged := false
 	for _, target := range plan.Targets {
 		if target.Status != "executable" || (len(selectedSet) > 0 && !selectedSet[target.ID]) {
 			continue
@@ -695,6 +696,22 @@ func (s *TVBatchService) ConfirmSelected(ctx context.Context, id string, selecte
 			}
 			continue
 		}
+		if target.TargetKind == "nfo" && targetSnapshot.MetadataBaseline != "" {
+			kind := target.Scope
+			if kind != "show" && kind != "season" && kind != "episode" {
+				kind = "show"
+			}
+			season, episode := intValue(target.SeasonNumber, -1), intValue(target.EpisodeNumber, -1)
+			record, recordErr := getTVRecord(ctx, tx, snapshot.ShowID, &TVEdit{ShowID: snapshot.ShowID, Kind: kind, SeasonNumber: season, EpisodeNumber: episode, EpisodeID: target.MediaItemID})
+			baseline, baselineErr := tvBatchMetadataBaseline(record, kind, season, episode)
+			if recordErr != nil || baselineErr != nil || baseline != targetSnapshot.MetadataBaseline {
+				if _, err := tx.ExecContext(ctx, `UPDATE tv_batch_plan_targets SET status='conflict',conflict_code='target_changed' WHERE plan_id=? AND target_id=? AND status='executable'`, id, target.ID); err != nil {
+					return TVBatchJobResult{}, err
+				}
+				metadataChanged = true
+				continue
+			}
+		}
 		status, code, _, inspectErr := inspectBatchMissing(root, target.TargetPath)
 		if inspectErr != nil {
 			return TVBatchJobResult{}, inspectErr
@@ -704,6 +721,12 @@ func (s *TVBatchService) ConfirmSelected(ctx context.Context, id string, selecte
 				return TVBatchJobResult{}, err
 			}
 		}
+	}
+	if metadataChanged {
+		if err := tx.Commit(); err != nil {
+			return TVBatchJobResult{}, err
+		}
+		return TVBatchJobResult{}, ErrTVBatchConflict
 	}
 	var executable int
 	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM tv_batch_plan_targets WHERE plan_id=? AND status='executable'`, id).Scan(&executable); err != nil {
@@ -800,7 +823,7 @@ func (s *TVBatchService) Result(ctx context.Context, id int64) (TVBatchJobResult
 		return TVBatchJobResult{}, err
 	}
 	defer rows.Close()
-	failures := 0
+	retryableFailures := 0
 	for rows.Next() {
 		var t TVBatchPlanTarget
 		var season, episode int
@@ -814,7 +837,9 @@ func (s *TVBatchService) Result(ctx context.Context, id int64) (TVBatchJobResult
 			t.EpisodeNumber = &episode
 		}
 		if t.Status == "failed" {
-			failures++
+			if t.ErrorCode != "target_changed" {
+				retryableFailures++
+			}
 		}
 		if t.Status == "needs_review" {
 			t.ReviewURL = fmt.Sprintf("/api/v1/tv/batch-jobs/%d/targets/%d/review", id, t.ID)
@@ -826,7 +851,7 @@ func (s *TVBatchService) Result(ctx context.Context, id int64) (TVBatchJobResult
 		return TVBatchJobResult{}, err
 	}
 	result.NeedsReview = result.Counts["needs_review"] > 0
-	result.RetryEligible = invalidated == 0 && active == 0 && failures > 0 && (job.State == jobs.StateFailed || job.State == jobs.StateCancelled || job.State == jobs.StateInterrupted) && job.RetryCount < job.MaxRetries
+	result.RetryEligible = invalidated == 0 && active == 0 && retryableFailures > 0 && (job.State == jobs.StateFailed || job.State == jobs.StateCancelled || job.State == jobs.StateInterrupted) && job.RetryCount < job.MaxRetries
 	return result, nil
 }
 
@@ -844,6 +869,16 @@ func (s *TVBatchService) RetryFailed(ctx context.Context, id int64) (TVBatchJobR
 		return TVBatchJobResult{}, err
 	}
 	if state != jobs.StateFailed && state != jobs.StateCancelled && state != jobs.StateInterrupted || retry >= max {
+		return TVBatchJobResult{}, ErrTVBatchConflict
+	}
+	var eligible int
+	if err = tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM tv_batch_job_targets WHERE job_id=? AND status='failed' AND error_code<>'target_changed'`, id).Scan(&eligible); err != nil {
+		return TVBatchJobResult{}, err
+	}
+	if eligible == 0 {
+		if err = tx.Commit(); err != nil {
+			return TVBatchJobResult{}, err
+		}
 		return TVBatchJobResult{}, ErrTVBatchConflict
 	}
 	result, err := tx.ExecContext(ctx, `UPDATE jobs SET state='queued',progress_current=(SELECT COUNT(*) FROM tv_batch_job_targets WHERE job_id=? AND status='succeeded'),retry_count=retry_count+1,started_at=NULL,completed_at=NULL,error_message='',message='TV failed targets retry queued',updated_at=datetime('now') WHERE id=? AND state IN ('failed','cancelled','interrupted')`, id, id)

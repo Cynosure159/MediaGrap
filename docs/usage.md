@@ -124,7 +124,7 @@ Once a TV show is matched to TMDb:
 - **Synchronous season/episode scrape**: Updates only the selected season or episode in SQLite (preserving other seasons/episodes) and writes its NFOs.
 - **Background season scrape & write**: Select a season to run a persisted background job for up to **1,000 local episode files + 1 `season.nfo`**:
   - Tracks per-target status (`pending`, `running`, `succeeded`, `failed`, `needs_review`) and separates `metadataSaved` from `nfoWritten`.
-  - Supports cooperative cancellation (completed writes stay) and **failed-only retry** (up to 2 retries; never replays succeeded, pending, or `needs_review` targets).
+  - Supports cooperative cancellation (completed writes stay) and **failed-only retry** (up to 2 retries; never replays succeeded, pending, `needs_review`, or `target_changed` targets). A `target_changed` conflict remains failed and requires a new preview.
   - `needs_review` means a file write may have occurred without final confirmation—check the file and Audit log before retrying.
 
 #### Persisted TV season scrape-and-write API
