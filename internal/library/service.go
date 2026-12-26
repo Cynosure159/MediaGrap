@@ -57,6 +57,7 @@ type SourceExclusionRule struct {
 
 type RecognitionExample struct {
 	Path       string `json:"path"`
+	ResultKey  string `json:"resultKey"`
 	Result     string `json:"result"`
 	Confidence string `json:"confidence"`
 }

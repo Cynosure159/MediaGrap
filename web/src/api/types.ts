@@ -35,6 +35,7 @@ export interface SourceExclusionRule {
 
 export interface RecognitionExample {
   path: string;
+  resultKey?: string;
   result: string;
   confidence: string;
 }

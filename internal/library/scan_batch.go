@@ -87,7 +87,7 @@ func prepareScanCandidate(root, path string, entry fs.DirEntry, snapshot directo
 	}
 	if ok && sourceType != "movie" {
 		showPath, showTitle, showYear := tvShowHint(relative)
-		if sourceType == "tv" && (showPath == "." || ambiguousEpisodeDirectory(relative, snapshot)) {
+		if sourceType == "tv" && ambiguousEpisodeDirectory(relative, snapshot) {
 			if filenameTitle, filenameYear := episodeFilenameShowHint(entry.Name()); filenameTitle != "" {
 				showTitle, showYear = filenameTitle, filenameYear
 			}

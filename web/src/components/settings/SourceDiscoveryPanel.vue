@@ -12,11 +12,11 @@ const candidates = ref<api.TVDiscoveryCandidate[]>([])
 const isLoading = ref(false)
 const error = ref('')
 const showTitles = reactive<Record<string, string>>({})
-type DiscoveryGroup = { key: string; items: api.TVDiscoveryCandidate[]; showPath: string; seasonNumber: number; ambiguous: boolean }
+type DiscoveryGroup = { key: string; items: api.TVDiscoveryCandidate[]; showPath: string; seasonNumber: number; ambiguous: boolean; state: 'pending' | 'confirmed' }
 
 const groups = computed(() => {
   const grouped = new Map<string, api.TVDiscoveryCandidate[]>()
-  for (const item of candidates.value.filter(item => item.state === 'pending')) {
+  for (const item of candidates.value.filter(item => item.state === 'pending' || item.state === 'confirmed')) {
     const key = `${item.showPath}|${item.seasonNumber}`
     const group = grouped.get(key) || []
     group.push(item)
@@ -28,6 +28,7 @@ const groups = computed(() => {
     showPath: items[0].showPath,
     seasonNumber: items[0].seasonNumber,
     ambiguous: items.some(item => item.ambiguous),
+    state: (items.some(item => item.state === 'pending') ? 'pending' : 'confirmed') as DiscoveryGroup['state'],
   }))
 })
 
@@ -37,7 +38,7 @@ async function load() {
   try {
     const items = (await api.tvDiscovery(props.source.id)).items
     for (const item of items) {
-      if (item.state === 'pending') {
+      if (item.state === 'pending' || item.state === 'confirmed') {
         const key = `${item.showPath}|${item.seasonNumber}`
         if (!showTitles[key]) showTitles[key] = item.showTitle
       }
@@ -102,7 +103,7 @@ watch(() => props.source.id, load)
         </div>
         <div class="discovery-actions">
           <input v-model="showTitles[group.key]" class="discovery-title" :aria-label="labels.discoveryShowName || 'Show name'" :placeholder="labels.discoveryShowName || 'Show name'" />
-          <button type="button" class="btn btn-primary btn-sm" @click="confirm(group)">{{ labels.discoveryConfirmSeason || 'Confirm season' }}</button>
+          <button v-if="group.state === 'pending'" type="button" class="btn btn-primary btn-sm" @click="confirm(group)">{{ labels.discoveryConfirmSeason || 'Confirm season' }}</button>
           <button type="button" class="btn btn-outline btn-sm" @click="confirm(group, true)">{{ labels.discoveryReassign || 'Reassign' }}</button>
           <button type="button" class="btn btn-ghost btn-sm" @click="revoke(group)">{{ labels.discoveryRevoke || 'Revoke' }}</button>
         </div>

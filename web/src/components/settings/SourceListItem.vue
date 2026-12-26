@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { reactive, ref, watch } from 'vue'
-import type { Source, SourceExclusionRule } from '@/api/library'
+import type { RecognitionExample, Source, SourceExclusionRule } from '@/api/library'
 
 const emit = defineEmits<{
   (e: 'scan', id: number): void
@@ -32,6 +32,19 @@ function addExclusion() {
 
 function removeExclusion(index: number) {
   discovery.rules.splice(index, 1)
+}
+
+const recognitionResultLabels: Record<string, string> = {
+  movie: 'recognitionResultMovie',
+  movie_year: 'recognitionResultMovieYear',
+  tv_candidate: 'recognitionResultTVCandidate',
+  tv_episode: 'recognitionResultTVEpisode',
+  numeric_movie: 'recognitionResultNumericMovie',
+}
+
+function recognitionResult(example: RecognitionExample): string {
+  const labelKey = recognitionResultLabels[example.resultKey || '']
+  return labelKey ? (props.labels[labelKey] || example.resultKey || '') : (props.labels.recognitionUnknown || '')
 }
 </script>
 
@@ -93,7 +106,7 @@ function removeExclusion(index: number) {
         </div>
 		<div v-if="source.recognitionExamples?.length" class="source-examples">
 		  <span class="source-examples__label">{{ labels.recognitionExamples || 'Recognition examples' }}</span>
-		  <span v-for="example in source.recognitionExamples.slice(0, 2)" :key="example.path" class="source-example"><code>{{ example.path }}</code> → {{ example.result }}</span>
+		  <span v-for="example in source.recognitionExamples.slice(0, 2)" :key="example.path" class="source-example"><code>{{ example.path }}</code> → {{ recognitionResult(example) }}</span>
 		</div>
 		<div class="source-policy">
 		  <label>{{ labels.scanStrategy }}
