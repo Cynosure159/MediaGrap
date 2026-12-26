@@ -25,6 +25,11 @@ type LibraryService interface {
 	OpenTVJobRoot(path string) (*os.Root, error)
 	ListSources(ctx context.Context) ([]library.Source, error)
 	CreateSource(ctx context.Context, name, rootPath string) (library.Source, error)
+	CreateSourceWithOptions(ctx context.Context, name, rootPath string, policy library.SourceDiscoveryPolicy) (library.Source, error)
+	UpdateSourceDiscovery(ctx context.Context, sourceID int64, policy library.SourceDiscoveryPolicy) (library.Source, error)
+	ListTVDiscovery(ctx context.Context, sourceID int64) ([]library.TVDiscoveryCandidate, error)
+	ConfirmTVDiscovery(ctx context.Context, sourceID int64, mediaIDs []int64, assignment library.TVDiscoveryAssignment) error
+	RevokeTVDiscovery(ctx context.Context, sourceID int64, mediaIDs []int64) error
 	DeleteSource(ctx context.Context, id int64) error
 	QueueScan(ctx context.Context, sourceID int64) (library.Job, error)
 	UpdateSourcePolicy(ctx context.Context, sourceID int64, policy library.SourcePolicy) (library.Source, error)

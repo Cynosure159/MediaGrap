@@ -83,7 +83,7 @@ Open <http://127.0.0.1:8080> to create your admin account. If you deploy behind 
 
 ## First library workflow
 
-1. Go to **Settings → Library Sources** and add the container path `/media` (not the host path `/srv/media`).
+1. Go to **Settings → Library Sources** and add the container path `/media` (not the host path `/srv/media`). Set a custom source name and choose `Mixed`, `Movies`, or `TV shows`. TV sources surface numeric `Season 01/01.mkv` files for explicit season confirmation. Mixed sources keep numeric movie names out of TV classification.
 2. Click **Scan** to index your library. Scans only update the database—they never modify files or call external scrapers.
 3. Browse **Movies** or **TV shows** to inspect Overview, Artwork, Cast, NFO Raw, and File Audit.
    - For a movie or TV edit, open **Preview write** to compare **On disk**, **Proposed**, and **Changes**. Cancel keeps your draft. Results separate the library save, file write, and catalog-index refresh. If the library save succeeds and a file fails, use **Retry file only** on that file; if the file is already written and only indexing is pending, use **Retry index only**.

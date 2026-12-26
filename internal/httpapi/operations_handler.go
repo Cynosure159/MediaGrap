@@ -234,7 +234,7 @@ func (s *server) operationsStatus(w http.ResponseWriter, r *http.Request) {
 		info, statErr := os.Stat(source.RootPath)
 		available := statErr == nil && info.IsDir()
 		mounts = append(mounts, map[string]any{
-			"id": source.ID, "name": source.Name, "available": available,
+			"id": source.ID, "name": source.Name, "sourceType": source.SourceType, "permissions": source.Permissions, "available": available,
 			"writable": available && source.Writable, "itemCount": source.ItemCount, "scanMode": source.ScanMode,
 			"scheduleEnabled": source.ScheduleEnabled, "nextScanAt": source.NextScanAt, "lastScanAt": source.LastScanAt,
 		})

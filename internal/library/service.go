@@ -28,19 +28,59 @@ var yearPattern = regexp.MustCompile(`(?i)[. _\-\[(](19\d{2}|20\d{2})[. _\-\])]`
 var seasonDirectoryPattern = regexp.MustCompile(`(?i)^(?:season[ ._-]*)?s?(\d{1,2})$`)
 var episodePattern = regexp.MustCompile(`(?i)(?:^|[. _-])s(\d{1,2})e(\d{1,3})(?:e(\d{1,3}))?(?:$|[. _-])`)
 var episodeXPattern = regexp.MustCompile(`(?i)(?:^|[. _-])(\d{1,2})x(\d{1,3})(?:-(\d{1,3}))?(?:$|[. _-])`)
+var numericEpisodePattern = regexp.MustCompile(`^(\d{1,3})(?:-(\d{1,3}))?$`)
 
 type Source struct {
-	ID                      int64  `json:"id"`
-	Name                    string `json:"name"`
-	RootPath                string `json:"rootPath"`
-	Enabled                 bool   `json:"enabled"`
-	ItemCount               int    `json:"itemCount"`
-	Writable                bool   `json:"writable"`
-	ScanMode                string `json:"scanMode"`
-	ScheduleEnabled         bool   `json:"scheduleEnabled"`
-	ScheduleIntervalMinutes int    `json:"scheduleIntervalMinutes"`
-	NextScanAt              string `json:"nextScanAt,omitempty"`
-	LastScanAt              string `json:"lastScanAt,omitempty"`
+	ID                      int64                 `json:"id"`
+	Name                    string                `json:"name"`
+	RootPath                string                `json:"rootPath"`
+	SourceType              string                `json:"sourceType"`
+	RecognitionMode         string                `json:"recognitionMode"`
+	Enabled                 bool                  `json:"enabled"`
+	ItemCount               int                   `json:"itemCount"`
+	Writable                bool                  `json:"writable"`
+	Permissions             string                `json:"permissions"`
+	RecognitionExamples     []RecognitionExample  `json:"recognitionExamples"`
+	ExclusionRules          []SourceExclusionRule `json:"exclusionRules"`
+	ScanMode                string                `json:"scanMode"`
+	ScheduleEnabled         bool                  `json:"scheduleEnabled"`
+	ScheduleIntervalMinutes int                   `json:"scheduleIntervalMinutes"`
+	NextScanAt              string                `json:"nextScanAt,omitempty"`
+	LastScanAt              string                `json:"lastScanAt,omitempty"`
+}
+
+type SourceExclusionRule struct {
+	ID        int64  `json:"id,omitempty"`
+	MatchKind string `json:"matchKind"`
+	Pattern   string `json:"pattern"`
+}
+
+type RecognitionExample struct {
+	Path       string `json:"path"`
+	Result     string `json:"result"`
+	Confidence string `json:"confidence"`
+}
+
+type SourceDiscoveryPolicy struct {
+	SourceType      string                `json:"sourceType"`
+	RecognitionMode string                `json:"recognitionMode,omitempty"`
+	ExclusionRules  []SourceExclusionRule `json:"exclusionRules"`
+}
+
+type TVDiscoveryCandidate struct {
+	MediaItemID  int64  `json:"mediaItemId"`
+	SourceID     int64  `json:"sourceId"`
+	RelativePath string `json:"relativePath"`
+	TitleHint    string `json:"titleHint"`
+	ShowPath     string `json:"showPath"`
+	ShowTitle    string `json:"showTitle"`
+	ShowYear     *int   `json:"showYear,omitempty"`
+	SeasonNumber int    `json:"seasonNumber"`
+	EpisodeStart int    `json:"episodeStart"`
+	EpisodeEnd   int    `json:"episodeEnd"`
+	State        string `json:"state"`
+	Ambiguous    bool   `json:"ambiguous"`
+	Writable     bool   `json:"writable"`
 }
 
 type SourcePolicy struct {
@@ -184,7 +224,7 @@ func (s *Service) SetMetadataHydrator(hydrator interface {
 }
 
 func (s *Service) ListSources(ctx context.Context) ([]Source, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT s.id, s.name, s.root_path, s.enabled, s.scan_mode, s.schedule_enabled, s.schedule_interval_minutes, COALESCE(s.next_scan_at,''), COALESCE(s.last_scan_at,''), COUNT(m.id) FROM sources s LEFT JOIN media_items m ON m.source_id = s.id AND m.missing = 0 GROUP BY s.id ORDER BY s.name COLLATE NOCASE`)
+	rows, err := s.db.QueryContext(ctx, `SELECT s.id, s.name, s.root_path, s.source_type, s.enabled, s.scan_mode, s.schedule_enabled, s.schedule_interval_minutes, COALESCE(s.next_scan_at,''), COALESCE(s.last_scan_at,''), COUNT(m.id) FROM sources s LEFT JOIN media_items m ON m.source_id = s.id AND m.missing = 0 GROUP BY s.id ORDER BY s.name COLLATE NOCASE`)
 	if err != nil {
 		return nil, err
 	}
@@ -194,9 +234,11 @@ func (s *Service) ListSources(ctx context.Context) ([]Source, error) {
 		var source Source
 		var enabled int
 		var scheduleEnabled int
-		if err := rows.Scan(&source.ID, &source.Name, &source.RootPath, &enabled, &source.ScanMode, &scheduleEnabled, &source.ScheduleIntervalMinutes, &source.NextScanAt, &source.LastScanAt, &source.ItemCount); err != nil {
+		if err := rows.Scan(&source.ID, &source.Name, &source.RootPath, &source.SourceType, &enabled, &source.ScanMode, &scheduleEnabled, &source.ScheduleIntervalMinutes, &source.NextScanAt, &source.LastScanAt, &source.ItemCount); err != nil {
 			return nil, err
 		}
+		source.SourceType = normalizeSourceType(source.SourceType)
+		source.RecognitionMode = source.SourceType
 		source.Enabled = enabled == 1
 		source.ScheduleEnabled = scheduleEnabled == 1
 		result = append(result, source)
@@ -209,6 +251,13 @@ func (s *Service) ListSources(ctx context.Context) ([]Source, error) {
 	}
 	for i := range result {
 		result[i].Writable = isWritable(result[i].RootPath)
+		result[i].Permissions = sourcePermissions(result[i].RootPath)
+		result[i].RecognitionExamples = recognitionExamples(result[i].SourceType)
+		rules, err := s.listSourceExclusionRules(ctx, result[i].ID)
+		if err != nil {
+			return nil, err
+		}
+		result[i].ExclusionRules = rules
 	}
 	return result, nil
 }
@@ -244,6 +293,10 @@ func (s *Service) UpdateSourcePolicy(ctx context.Context, sourceID int64, policy
 }
 
 func (s *Service) CreateSource(ctx context.Context, name, rootPath string) (Source, error) {
+	return s.CreateSourceWithOptions(ctx, name, rootPath, SourceDiscoveryPolicy{SourceType: "mixed"})
+}
+
+func (s *Service) CreateSourceWithOptions(ctx context.Context, name, rootPath string, policy SourceDiscoveryPolicy) (Source, error) {
 	name = strings.TrimSpace(name)
 	rootPath = filepath.Clean(strings.TrimSpace(rootPath))
 	if len(name) < 2 || len(name) > 120 {
@@ -252,16 +305,77 @@ func (s *Service) CreateSource(ctx context.Context, name, rootPath string) (Sour
 	if !s.allowed(rootPath) {
 		return Source{}, errors.New("source path is outside configured media roots")
 	}
+	sourceType := normalizeSourceType(policy.SourceType)
+	if policy.RecognitionMode != "" {
+		sourceType = normalizeSourceType(policy.RecognitionMode)
+	}
+	if sourceType == "" {
+		return Source{}, errors.New("source type must be mixed, movie, or tv")
+	}
 	info, err := os.Stat(rootPath)
 	if err != nil || !info.IsDir() {
 		return Source{}, errors.New("source path must be an accessible directory")
 	}
-	result, err := s.db.ExecContext(ctx, `INSERT INTO sources(name, root_path) VALUES(?, ?)`, name, rootPath)
+	transaction, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return Source{}, err
+	}
+	defer transaction.Rollback()
+	result, err := transaction.ExecContext(ctx, `INSERT INTO sources(name, root_path, source_type) VALUES(?, ?, ?)`, name, rootPath, sourceType)
 	if err != nil {
 		return Source{}, fmt.Errorf("create source: %w", err)
 	}
 	id, _ := result.LastInsertId()
-	return Source{ID: id, Name: name, RootPath: rootPath, Enabled: true, Writable: isWritable(rootPath), ScanMode: "incremental", ScheduleIntervalMinutes: 1440}, nil
+	if err := replaceSourceExclusionRules(ctx, transaction, id, policy.ExclusionRules); err != nil {
+		return Source{}, err
+	}
+	if err := transaction.Commit(); err != nil {
+		return Source{}, err
+	}
+	return s.sourceByID(ctx, id)
+}
+
+func (s *Service) UpdateSourceDiscovery(ctx context.Context, sourceID int64, policy SourceDiscoveryPolicy) (Source, error) {
+	sourceType := normalizeSourceType(policy.SourceType)
+	if policy.RecognitionMode != "" {
+		sourceType = normalizeSourceType(policy.RecognitionMode)
+	}
+	if sourceType == "" {
+		return Source{}, errors.New("source type must be mixed, movie, or tv")
+	}
+	transaction, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return Source{}, err
+	}
+	defer transaction.Rollback()
+	result, err := transaction.ExecContext(ctx, `UPDATE sources SET source_type=?, updated_at=datetime('now') WHERE id=?`, sourceType, sourceID)
+	if err != nil {
+		return Source{}, err
+	}
+	changed, err := result.RowsAffected()
+	if err != nil || changed == 0 {
+		return Source{}, errors.New("source not found")
+	}
+	if err := replaceSourceExclusionRules(ctx, transaction, sourceID, policy.ExclusionRules); err != nil {
+		return Source{}, err
+	}
+	if err := transaction.Commit(); err != nil {
+		return Source{}, err
+	}
+	return s.sourceByID(ctx, sourceID)
+}
+
+func (s *Service) sourceByID(ctx context.Context, sourceID int64) (Source, error) {
+	sources, err := s.ListSources(ctx)
+	if err != nil {
+		return Source{}, err
+	}
+	for _, source := range sources {
+		if source.ID == sourceID {
+			return source, nil
+		}
+	}
+	return Source{}, errors.New("source not found")
 }
 
 // DeleteSource removes only MediaGrap's source configuration and its indexed
@@ -758,6 +872,10 @@ func (s *Service) scan(ctx context.Context, jobID, sourceID int64, mode string, 
 	if err := s.db.QueryRowContext(ctx, `SELECT root_path FROM sources WHERE id=?`, sourceID).Scan(&root); err != nil {
 		return err
 	}
+	scanConfig, err := s.sourceScanConfig(ctx, sourceID)
+	if err != nil {
+		return err
+	}
 	// A rescan of an already indexed source can start determinate: the current
 	// non-missing count is a known baseline. First scans stay indeterminate. If
 	// the walk discovers more items than the baseline, drop back instead of
@@ -796,7 +914,7 @@ func (s *Service) scan(ctx context.Context, jobID, sourceID int64, mode string, 
 	batch := make([]scanCandidate, 0, scanBatchSize)
 	var rootTVHint *scanTVEpisode
 	flush := func() error {
-		if err := (scanRepository{db: s.db}).applyBatch(ctx, sourceID, seenAt, mode, batch); err != nil {
+		if err := (scanRepository{db: s.db}).applyBatchWithSourceType(ctx, sourceID, seenAt, mode, scanConfig.sourceType, batch); err != nil {
 			return err
 		}
 		if err := s.hydrateScanBatch(ctx, batch); err != nil {
@@ -814,8 +932,12 @@ func (s *Service) scan(ctx context.Context, jobID, sourceID int64, mode string, 
 		batch = batch[:0]
 		return nil
 	}
-	err := walkScanDirectories(ctx, root, s.readDirectory, func(path string, parentHasMain bool) (bool, error) {
+	err = walkScanDirectories(ctx, root, s.readDirectory, func(path string, parentHasMain bool) (bool, error) {
 		reportLiveness("Indexing media files")
+		if scanConfig.excludes(root, path, true) {
+			s.logger.Debug("source exclusion skipped directory", "source_id", sourceID, "relative_path", relativePath(root, path))
+			return true, nil
+		}
 		name := strings.ToLower(filepath.Base(path))
 		if path == root || (name != "extra" && name != "extras") {
 			return false, nil
@@ -842,7 +964,7 @@ func (s *Service) scan(ctx context.Context, jobID, sourceID int64, mode string, 
 			candidates := make([]scanCandidate, len(entries))
 			if err := readScanBatch(ctx, len(entries), s.readerCount(), func(i int) error {
 				var err error
-				candidates[i], err = prepareScanCandidate(root, filepath.Join(directory, entries[i].Name()), entries[i], snapshot)
+				candidates[i], err = prepareScanCandidate(root, filepath.Join(directory, entries[i].Name()), entries[i], snapshot, scanConfig.sourceType)
 				return err
 			}); err != nil {
 				return err
@@ -872,6 +994,9 @@ func (s *Service) scan(ctx context.Context, jobID, sourceID int64, mode string, 
 				return err
 			}
 			if entry.IsDir() || entry.Type()&fs.ModeSymlink != 0 || !videoExtensions[strings.ToLower(filepath.Ext(entry.Name()))] || isSampleVideo(entry.Name()) {
+				continue
+			}
+			if scanConfig.excludes(root, filepath.Join(directory, entry.Name()), false) {
 				continue
 			}
 			entries = append(entries, entry)
@@ -1019,6 +1144,31 @@ func parseEpisodeHint(filename string) (season, firstEpisode, lastEpisode int, o
 	return season, firstEpisode, lastEpisode, season >= 0 && firstEpisode >= 0 && lastEpisode >= firstEpisode
 }
 
+func parseNumericEpisodeHint(relative string) (season, firstEpisode, lastEpisode int, ok bool) {
+	name := strings.TrimSuffix(filepath.Base(relative), filepath.Ext(relative))
+	match := numericEpisodePattern.FindStringSubmatch(name)
+	if len(match) == 0 {
+		return 0, 0, 0, false
+	}
+	seasonMatch := seasonDirectoryPattern.FindStringSubmatch(filepath.Base(filepath.Dir(relative)))
+	if len(seasonMatch) < 2 {
+		return 0, 0, 0, false
+	}
+	if _, err := fmt.Sscanf(seasonMatch[1], "%d", &season); err != nil {
+		return 0, 0, 0, false
+	}
+	if _, err := fmt.Sscanf(match[1], "%d", &firstEpisode); err != nil {
+		return 0, 0, 0, false
+	}
+	lastEpisode = firstEpisode
+	if len(match) > 2 && match[2] != "" {
+		if _, err := fmt.Sscanf(match[2], "%d", &lastEpisode); err != nil {
+			return 0, 0, 0, false
+		}
+	}
+	return season, firstEpisode, lastEpisode, lastEpisode >= firstEpisode
+}
+
 func tvShowHint(relative string) (string, string, *int) {
 	directory := filepath.Dir(relative)
 	showDirectory := directory
@@ -1060,6 +1210,32 @@ func episodeTitleHint(filename string) string {
 	}
 	return ""
 }
+
+func episodeFilenameShowHint(filename string) (string, *int) {
+	name := strings.TrimSuffix(filename, filepath.Ext(filename))
+	match := episodePattern.FindStringIndex(name)
+	if match == nil {
+		match = episodeXPattern.FindStringIndex(name)
+	}
+	if match == nil {
+		return "", nil
+	}
+	return parseHint(name[:match[0]])
+}
+
+func ambiguousEpisodeDirectory(relative string, snapshot directorySnapshot) bool {
+	titles := make(map[string]struct{})
+	for _, entry := range snapshot.entries {
+		if entry.IsDir() || entry.Type()&fs.ModeSymlink != 0 || !videoExtensions[strings.ToLower(filepath.Ext(entry.Name()))] || isSampleVideo(entry.Name()) {
+			continue
+		}
+		if title, _ := episodeFilenameShowHint(entry.Name()); title != "" {
+			titles[strings.ToLower(title)] = struct{}{}
+		}
+	}
+	return len(titles) > 1
+}
+
 func isWritable(path string) bool {
 	info, err := os.Stat(path)
 	return err == nil && info.IsDir() && unix.Access(path, unix.W_OK) == nil

@@ -291,8 +291,13 @@ export function useLibrary(csrfToken: () => string) {
     isLoading.value = false;
   }
 
-  async function createSource(name: string, rootPath: string) {
-    await api.addSource(csrfToken(), name, rootPath);
+  async function createSource(
+    name: string,
+    rootPath: string,
+    sourceType: api.Source["sourceType"] = "mixed",
+    exclusionRules: api.SourceExclusionRule[] = [],
+  ) {
+    await api.addSource(csrfToken(), name, rootPath, sourceType, exclusionRules);
     await refreshSources();
   }
 
@@ -309,6 +314,15 @@ export function useLibrary(csrfToken: () => string) {
     >,
   ) {
     await api.updateSourcePolicy(csrfToken(), id, policy);
+    await refreshSources();
+  }
+
+  async function saveSourceDiscovery(
+    id: number,
+    sourceType: api.Source["sourceType"],
+    exclusionRules: api.SourceExclusionRule[],
+  ) {
+    await api.updateSourceDiscovery(csrfToken(), id, sourceType, exclusionRules);
     await refreshSources();
   }
 
@@ -349,6 +363,7 @@ export function useLibrary(csrfToken: () => string) {
     createSource,
     removeSource,
     saveSourcePolicy,
+    saveSourceDiscovery,
     scan,
   };
 }

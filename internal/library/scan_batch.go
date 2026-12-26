@@ -32,9 +32,10 @@ type scanTVEpisode struct {
 	showPath, showTitle, title string
 	showYear                   *int
 	season, first, last        int
+	pending                    bool
 }
 
-func prepareScanCandidate(root, path string, entry fs.DirEntry, snapshot directorySnapshot) (scanCandidate, error) {
+func prepareScanCandidate(root, path string, entry fs.DirEntry, snapshot directorySnapshot, sourceTypes ...string) (scanCandidate, error) {
 	relative, err := filepath.Rel(root, path)
 	if err != nil || relative == ".." || strings.HasPrefix(relative, ".."+string(filepath.Separator)) || filepath.IsAbs(relative) {
 		return scanCandidate{}, fmt.Errorf("invalid scan relative path")
@@ -74,10 +75,26 @@ func prepareScanCandidate(root, path string, entry fs.DirEntry, snapshot directo
 	c.nfoFingerprint = fmt.Sprintf("%x", nh.Sum(nil))
 	fmt.Fprint(h, c.nfoFingerprint)
 	c.fingerprint = fmt.Sprintf("%x", h.Sum(nil))
-	if season, first, last, ok := parseEpisodeHint(entry.Name()); ok {
+	sourceType := "mixed"
+	if len(sourceTypes) > 0 {
+		sourceType = normalizeSourceType(sourceTypes[0])
+	}
+	season, first, last, ok := parseEpisodeHint(entry.Name())
+	numericCandidate := false
+	if !ok && sourceType == "tv" {
+		season, first, last, ok = parseNumericEpisodeHint(relative)
+		numericCandidate = ok
+	}
+	if ok && sourceType != "movie" {
 		showPath, showTitle, showYear := tvShowHint(relative)
+		if sourceType == "tv" && (showPath == "." || ambiguousEpisodeDirectory(relative, snapshot)) {
+			if filenameTitle, filenameYear := episodeFilenameShowHint(entry.Name()); filenameTitle != "" {
+				showTitle, showYear = filenameTitle, filenameYear
+			}
+			showPath = syntheticShowPath(filepath.Dir(relative), showTitle)
+		}
 		if showTitle != "" {
-			c.tv = &scanTVEpisode{showPath: showPath, showTitle: showTitle, showYear: showYear, season: season, first: first, last: last, title: episodeTitleHint(entry.Name())}
+			c.tv = &scanTVEpisode{showPath: showPath, showTitle: showTitle, showYear: showYear, season: season, first: first, last: last, title: episodeTitleHint(entry.Name()), pending: numericCandidate}
 		}
 	}
 	return c, nil
@@ -102,6 +119,10 @@ type scanRepository struct{ db *sql.DB }
 // changed video/sidecar/TV index rows atomically. IDs/hydration flags are returned
 // in candidates so hydration can run after the transaction has released SQLite.
 func (r scanRepository) applyBatch(ctx context.Context, sourceID int64, seenAt, mode string, candidates []scanCandidate) error {
+	return r.applyBatchWithSourceType(ctx, sourceID, seenAt, mode, "mixed", candidates)
+}
+
+func (r scanRepository) applyBatchWithSourceType(ctx context.Context, sourceID int64, seenAt, mode, sourceType string, candidates []scanCandidate) error {
 	if len(candidates) == 0 {
 		return nil
 	}
@@ -118,22 +139,22 @@ func (r scanRepository) applyBatch(ctx context.Context, sourceID int64, seenAt, 
 		c.added = true
 		c.changed, c.classify, c.hydrate = true, true, c.tv == nil && c.nfoPresent
 	}
-	rows, err := r.db.QueryContext(ctx, `SELECT m.id,m.relative_path,m.missing,m.scan_fingerprint,m.nfo_fingerprint,COALESCE(meta.title,'') FROM media_items m LEFT JOIN media_metadata meta ON meta.media_item_id=m.id WHERE m.source_id=? AND m.relative_path IN (`+placeholders+`)`, args...)
+	rows, err := r.db.QueryContext(ctx, `SELECT m.id,m.relative_path,m.missing,m.scan_fingerprint,m.nfo_fingerprint,m.classification_source_type,COALESCE(meta.title,'') FROM media_items m LEFT JOIN media_metadata meta ON meta.media_item_id=m.id WHERE m.source_id=? AND m.relative_path IN (`+placeholders+`)`, args...)
 	if err != nil {
 		return err
 	}
 	for rows.Next() {
 		var id int64
 		var missing bool
-		var relative, fingerprint, nfoFingerprint, metadataTitle string
-		if err = rows.Scan(&id, &relative, &missing, &fingerprint, &nfoFingerprint, &metadataTitle); err != nil {
+		var relative, fingerprint, nfoFingerprint, classificationSourceType, metadataTitle string
+		if err = rows.Scan(&id, &relative, &missing, &fingerprint, &nfoFingerprint, &classificationSourceType, &metadataTitle); err != nil {
 			rows.Close()
 			return err
 		}
 		c := &candidates[byPath[relative]]
 		c.id, c.added, c.restored = id, false, missing
 		c.changed = mode == "full" || fingerprint != c.fingerprint
-		c.classify = mode == "full" || fingerprint == ""
+		c.classify = mode == "full" || fingerprint == "" || normalizeSourceType(classificationSourceType) != normalizeSourceType(sourceType)
 		c.hydrate = c.tv == nil && c.nfoPresent && (mode == "full" || nfoFingerprint != c.nfoFingerprint || metadataTitle == "")
 	}
 	err = rows.Err()
@@ -165,7 +186,7 @@ func (r scanRepository) applyBatch(ctx context.Context, sourceID int64, seenAt, 
 			return err
 		}
 		if c.changed {
-			err := tx.QueryRowContext(ctx, `INSERT INTO media_items(source_id,relative_path,title_hint,year_hint,file_size,modified_at,missing,last_seen_at,scan_fingerprint,nfo_fingerprint) VALUES(?,?,?,?,?,?,0,?,?,?) ON CONFLICT(source_id,relative_path) DO UPDATE SET title_hint=excluded.title_hint,year_hint=excluded.year_hint,file_size=excluded.file_size,modified_at=excluded.modified_at,missing=0,last_seen_at=excluded.last_seen_at,scan_fingerprint=excluded.scan_fingerprint,nfo_fingerprint=excluded.nfo_fingerprint RETURNING id`, sourceID, c.relative, c.title, c.year, c.size, c.modified, seenAt, c.fingerprint, c.nfoFingerprint).Scan(&c.id)
+			err := tx.QueryRowContext(ctx, `INSERT INTO media_items(source_id,relative_path,title_hint,year_hint,file_size,modified_at,missing,last_seen_at,scan_fingerprint,nfo_fingerprint,classification_source_type) VALUES(?,?,?,?,?,?,0,?,?,?,?) ON CONFLICT(source_id,relative_path) DO UPDATE SET title_hint=excluded.title_hint,year_hint=excluded.year_hint,file_size=excluded.file_size,modified_at=excluded.modified_at,missing=0,last_seen_at=excluded.last_seen_at,scan_fingerprint=excluded.scan_fingerprint,nfo_fingerprint=excluded.nfo_fingerprint,classification_source_type=excluded.classification_source_type RETURNING id`, sourceID, c.relative, c.title, c.year, c.size, c.modified, seenAt, c.fingerprint, c.nfoFingerprint, normalizeSourceType(sourceType)).Scan(&c.id)
 			if err != nil {
 				return err
 			}
@@ -183,9 +204,17 @@ func (r scanRepository) applyBatch(ctx context.Context, sourceID int64, seenAt, 
 			}
 		} else {
 			seenIDs = append(seenIDs, c.id)
+			if c.classify {
+				if _, err := tx.ExecContext(ctx, `UPDATE media_items SET classification_source_type=? WHERE id=?`, normalizeSourceType(sourceType), c.id); err != nil {
+					return err
+				}
+			}
+		}
+		if err := applyTVAssignment(ctx, tx, sourceID, c); err != nil {
+			return err
 		}
 		if c.classify {
-			if err := recordScanTVEpisode(ctx, tx, sourceID, *c, lastShowHints, shows, seasons); err != nil {
+			if err := recordScanTVEpisode(ctx, tx, sourceID, normalizeSourceType(sourceType), *c, lastShowHints, shows, seasons); err != nil {
 				return err
 			}
 		}
@@ -199,12 +228,51 @@ func (r scanRepository) applyBatch(ctx context.Context, sourceID int64, seenAt, 
 	return tx.Commit()
 }
 
-func recordScanTVEpisode(ctx context.Context, tx *sql.Tx, sourceID int64, c scanCandidate, lastShowHints map[string]*scanTVEpisode, shows map[string]int64, seasons map[[2]int64]int64) error {
-	if c.tv == nil {
-		_, err := tx.ExecContext(ctx, `DELETE FROM tv_episodes WHERE media_item_id=?`, c.id)
+func applyTVAssignment(ctx context.Context, tx *sql.Tx, sourceID int64, c *scanCandidate) error {
+	var showPath, showTitle, state string
+	var showYear sql.NullInt64
+	var season, first, last int
+	err := tx.QueryRowContext(ctx, `SELECT show_path,show_title,show_year,season_number,episode_start,episode_end,state FROM tv_assignments WHERE media_item_id=? AND source_id=?`, c.id, sourceID).Scan(&showPath, &showTitle, &showYear, &season, &first, &last, &state)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
 		return err
 	}
+	if state == "revoked" {
+		c.tv = nil
+		return nil
+	}
+	var year *int
+	if showYear.Valid {
+		value := int(showYear.Int64)
+		year = &value
+	}
+	c.tv = &scanTVEpisode{showPath: showPath, showTitle: showTitle, showYear: year, season: season, first: first, last: last, pending: false}
+	return nil
+}
+
+func recordScanTVEpisode(ctx context.Context, tx *sql.Tx, sourceID int64, sourceType string, c scanCandidate, lastShowHints map[string]*scanTVEpisode, shows map[string]int64, seasons map[[2]int64]int64) error {
+	if c.tv == nil {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM tv_episodes WHERE media_item_id=?`, c.id); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM tv_discovery_candidates WHERE media_item_id=? AND state<>'revoked'`, c.id); err != nil {
+			return err
+		}
+		return nil
+	}
 	tv := c.tv
+	if tv.pending && sourceType == "tv" {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM tv_episodes WHERE media_item_id=?`, c.id); err != nil {
+			return err
+		}
+		_, err := tx.ExecContext(ctx, `INSERT INTO tv_discovery_candidates(media_item_id,source_id,show_path,show_title,show_year,season_number,episode_start,episode_end,state,updated_at) VALUES(?,?,?,?,?,?,?,?,'pending',datetime('now')) ON CONFLICT(media_item_id) DO UPDATE SET source_id=excluded.source_id,show_path=excluded.show_path,show_title=excluded.show_title,show_year=excluded.show_year,season_number=excluded.season_number,episode_start=excluded.episode_start,episode_end=excluded.episode_end,state=CASE WHEN tv_discovery_candidates.state='revoked' THEN 'revoked' ELSE 'pending' END,updated_at=datetime('now')`, c.id, sourceID, tv.showPath, tv.showTitle, tv.showYear, tv.season, tv.first, tv.last)
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO tv_discovery_candidates(media_item_id,source_id,show_path,show_title,show_year,season_number,episode_start,episode_end,state,updated_at) VALUES(?,?,?,?,?,?,?,?,'confirmed',datetime('now')) ON CONFLICT(media_item_id) DO UPDATE SET source_id=excluded.source_id,show_path=excluded.show_path,show_title=excluded.show_title,show_year=excluded.show_year,season_number=excluded.season_number,episode_start=excluded.episode_start,episode_end=excluded.episode_end,state='confirmed',updated_at=datetime('now')`, c.id, sourceID, tv.showPath, tv.showTitle, tv.showYear, tv.season, tv.first, tv.last); err != nil {
+		return err
+	}
 	showID, ok := shows[tv.showPath]
 	if !ok {
 		var err error

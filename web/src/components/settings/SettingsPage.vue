@@ -55,10 +55,12 @@ function setCategory(cat: SettingsCategory) {
 
 const sourceName = shallowRef('')
 const sourcePath = shallowRef('')
+const sourceType = shallowRef<'mixed' | 'movie' | 'tv'>('mixed')
+const sourceExclusionRules = shallowRef<import('@/api/library').SourceExclusionRule[]>([])
 const sourceFeedback = shallowRef<{ kind: 'success' | 'error'; message: string } | null>(null)
 const isSaving = shallowRef(false)
 
-const { sourceItems, refresh: refreshLibrary, createSource, removeSource, saveSourcePolicy, scan } = useLibrary(() => props.csrfToken)
+const { sourceItems, refresh: refreshLibrary, createSource, removeSource, saveSourcePolicy, saveSourceDiscovery, scan } = useLibrary(() => props.csrfToken)
 const { settings, error, isLoading, providerForm, connectionTests, testingTarget, load: loadSettings, saveProvider, runConnectionTest } = useSettings(() => props.csrfToken)
 
 const zh = computed(() => props.locale === 'zh-CN')
@@ -87,10 +89,12 @@ function sourceErrorMessage(error: unknown): string {
 async function addSource() {
   sourceFeedback.value = null
   try {
-    await createSource(sourceName.value, sourcePath.value)
+    await createSource(sourceName.value, sourcePath.value, sourceType.value, sourceExclusionRules.value)
     sourceFeedback.value = { kind: 'success', message: props.labels.sourceAdded }
     sourceName.value = ''
     sourcePath.value = ''
+    sourceType.value = 'mixed'
+    sourceExclusionRules.value = []
   } catch (caught) {
     sourceFeedback.value = { kind: 'error', message: sourceErrorMessage(caught) }
   }
@@ -183,6 +187,8 @@ onMounted(initialize)
               v-if="activeCategory === 'sources'"
               v-model:source-name="sourceName"
               v-model:source-path="sourcePath"
+              v-model:source-type="sourceType"
+              v-model:source-exclusion-rules="sourceExclusionRules"
               :csrf-token="csrfToken"
               @relocated="refreshLibrary()"
               :sources="sourceItems"
@@ -193,6 +199,7 @@ onMounted(initialize)
               @scan="scan"
               @delete="deleteSource"
               @save-policy="saveSourcePolicy"
+              @save-discovery="saveSourceDiscovery"
             />
 
             <SettingsRenameForm

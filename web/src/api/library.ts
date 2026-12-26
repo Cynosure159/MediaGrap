@@ -2,6 +2,8 @@ import { request } from "./client";
 import type {
   Session,
   Source,
+  SourceExclusionRule,
+  TVDiscoveryCandidate,
   MediaItem,
   MediaInspection,
   NamingPreview,
@@ -57,15 +59,89 @@ export const setup = (username: string, password: string) =>
 // Sources
 export const sources = () => request<{ items: Source[] }>("/api/v1/sources");
 
-export const addSource = (csrf: string, name: string, rootPath: string) =>
+export const addSource = (
+  csrf: string,
+  name: string,
+  rootPath: string,
+  sourceType: Source["sourceType"] = "mixed",
+  exclusionRules: SourceExclusionRule[] = [],
+) =>
   request<Source>("/api/v1/sources", {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
       "X-CSRF-Token": csrf,
     },
-    body: JSON.stringify({ name, rootPath }),
+    body: JSON.stringify({ name, rootPath, sourceType, exclusionRules }),
   });
+
+export const updateSourceDiscovery = (
+  csrf: string,
+  id: number,
+  sourceType: Source["sourceType"],
+  exclusionRules: SourceExclusionRule[],
+) =>
+  request<Source>(`/api/v1/sources/${id}/discovery`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json", "X-CSRF-Token": csrf },
+    body: JSON.stringify({ sourceType, exclusionRules }),
+  });
+
+export const tvDiscovery = (id: number, signal?: AbortSignal) =>
+  request<{ items: TVDiscoveryCandidate[] }>(
+    `/api/v1/sources/${id}/discovery`,
+    { signal },
+  );
+
+export const confirmTVDiscovery = (
+  csrf: string,
+  id: number,
+  payload: {
+    mediaItemIds: number[];
+    showPath?: string;
+    showTitle: string;
+    showYear?: number | null;
+    seasonNumber: number;
+  },
+) =>
+  request<{ items: TVDiscoveryCandidate[] }>(
+    `/api/v1/sources/${id}/discovery/confirm`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-CSRF-Token": csrf },
+      body: JSON.stringify(payload),
+    },
+  );
+
+export const reassignTVDiscovery = (
+  csrf: string,
+  id: number,
+  payload: {
+    mediaItemIds: number[];
+    showPath?: string;
+    showTitle: string;
+    showYear?: number | null;
+    seasonNumber: number;
+  },
+) =>
+  request<{ items: TVDiscoveryCandidate[] }>(
+    `/api/v1/sources/${id}/discovery/reassign`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-CSRF-Token": csrf },
+      body: JSON.stringify(payload),
+    },
+  );
+
+export const revokeTVDiscovery = (csrf: string, id: number, mediaItemIds: number[]) =>
+  request<{ items: TVDiscoveryCandidate[] }>(
+    `/api/v1/sources/${id}/discovery/revoke`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-CSRF-Token": csrf },
+      body: JSON.stringify({ mediaItemIds }),
+    },
+  );
 
 export const deleteSource = (csrf: string, id: number) =>
   request<void>(`/api/v1/sources/${id}`, {

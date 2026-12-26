@@ -290,6 +290,7 @@ describe("useLibrary", () => {
           id: 1,
           name: "Movies",
           rootPath: "/media",
+          sourceType: "mixed",
           enabled: true,
           itemCount: 10,
           writable: true,
@@ -362,6 +363,7 @@ describe("useLibrary", () => {
           id: 1,
           name: "TV",
           rootPath: "/tv",
+          sourceType: "tv",
           enabled: true,
           itemCount: 1,
           writable: true,
@@ -400,6 +402,7 @@ describe("useLibrary", () => {
       id: 2,
       name: "TV",
       rootPath: "/tv",
+      sourceType: "tv",
       enabled: true,
       itemCount: 0,
       writable: true,
@@ -415,7 +418,7 @@ describe("useLibrary", () => {
     const library = useLibrary(() => "test-csrf");
     await library.createSource("TV", "/tv");
 
-    expect(api.addSource).toHaveBeenCalledWith("test-csrf", "TV", "/tv");
+    expect(api.addSource).toHaveBeenCalledWith("test-csrf", "TV", "/tv", "mixed", []);
     expect(api.sources).toHaveBeenCalled();
   });
 
@@ -441,6 +444,7 @@ describe("useLibrary", () => {
           id: 1,
           name: "Movies",
           rootPath: "/media",
+          sourceType: "mixed",
           enabled: true,
           itemCount: 4,
           writable: true,

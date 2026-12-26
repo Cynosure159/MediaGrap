@@ -32,7 +32,7 @@ func NewRepository(db *sql.DB) Repository {
 }
 
 func (r *sqliteRepository) ListSources(ctx context.Context) ([]Source, error) {
-	rows, err := r.db.QueryContext(ctx, `SELECT s.id, s.name, s.root_path, s.enabled, COUNT(m.id) FROM sources s LEFT JOIN media_items m ON m.source_id = s.id AND m.missing = 0 GROUP BY s.id ORDER BY s.name COLLATE NOCASE`)
+	rows, err := r.db.QueryContext(ctx, `SELECT s.id, s.name, s.root_path, s.source_type, s.enabled, COUNT(m.id) FROM sources s LEFT JOIN media_items m ON m.source_id = s.id AND m.missing = 0 GROUP BY s.id ORDER BY s.name COLLATE NOCASE`)
 	if err != nil {
 		return nil, err
 	}
@@ -41,26 +41,49 @@ func (r *sqliteRepository) ListSources(ctx context.Context) ([]Source, error) {
 	for rows.Next() {
 		var source Source
 		var enabled int
-		if err := rows.Scan(&source.ID, &source.Name, &source.RootPath, &enabled, &source.ItemCount); err != nil {
+		if err := rows.Scan(&source.ID, &source.Name, &source.RootPath, &source.SourceType, &enabled, &source.ItemCount); err != nil {
 			return nil, err
 		}
+		source.SourceType = normalizeSourceType(source.SourceType)
+		source.RecognitionMode = source.SourceType
+		source.RecognitionExamples = recognitionExamples(source.SourceType)
 		source.Enabled = enabled == 1
 		source.Writable = isWritable(source.RootPath)
+		source.Permissions = sourcePermissions(source.RootPath)
 		result = append(result, source)
 	}
-	return result, rows.Err()
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return nil, err
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	for i := range result {
+		rules, err := listSourceExclusionRulesFromDB(ctx, r.db, result[i].ID)
+		if err != nil {
+			return nil, err
+		}
+		result[i].ExclusionRules = rules
+	}
+	return result, nil
 }
 
 func (r *sqliteRepository) GetSource(ctx context.Context, id int64) (Source, error) {
 	var source Source
 	var enabled int
-	err := r.db.QueryRowContext(ctx, `SELECT s.id, s.name, s.root_path, s.enabled, COUNT(m.id) FROM sources s LEFT JOIN media_items m ON m.source_id = s.id AND m.missing = 0 WHERE s.id = ? GROUP BY s.id`, id).
-		Scan(&source.ID, &source.Name, &source.RootPath, &enabled, &source.ItemCount)
+	err := r.db.QueryRowContext(ctx, `SELECT s.id, s.name, s.root_path, s.source_type, s.enabled, COUNT(m.id) FROM sources s LEFT JOIN media_items m ON m.source_id = s.id AND m.missing = 0 WHERE s.id = ? GROUP BY s.id`, id).
+		Scan(&source.ID, &source.Name, &source.RootPath, &source.SourceType, &enabled, &source.ItemCount)
 	if err != nil {
 		return Source{}, errors.New("source not found")
 	}
+	source.SourceType = normalizeSourceType(source.SourceType)
+	source.RecognitionMode = source.SourceType
+	source.RecognitionExamples = recognitionExamples(source.SourceType)
 	source.Enabled = enabled == 1
 	source.Writable = isWritable(source.RootPath)
+	source.Permissions = sourcePermissions(source.RootPath)
+	source.ExclusionRules, _ = listSourceExclusionRulesFromDB(ctx, r.db, source.ID)
 	return source, nil
 }
 

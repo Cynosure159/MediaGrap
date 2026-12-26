@@ -1,8 +1,9 @@
 <script setup lang="ts">
-import type { Source } from '@/api/library'
+import type { Source, SourceExclusionRule } from '@/api/library'
 import SourceMaintenance from './SourceMaintenance.vue'
 import AddSourceForm from './AddSourceForm.vue'
 import SourceListItem from './SourceListItem.vue'
+import SourceDiscoveryPanel from './SourceDiscoveryPanel.vue'
 
 defineProps<{
   csrfToken: string
@@ -14,6 +15,8 @@ defineProps<{
 
 const sourceName = defineModel<string>('sourceName', { required: true })
 const sourcePath = defineModel<string>('sourcePath', { required: true })
+const sourceType = defineModel<Source['sourceType']>('sourceType', { default: 'mixed' })
+const sourceExclusionRules = defineModel<SourceExclusionRule[]>('sourceExclusionRules', { default: () => [] })
 
 const emit = defineEmits<{
   relocated: []
@@ -21,6 +24,7 @@ const emit = defineEmits<{
   scan: [id: number]
   delete: [id: number]
 	savePolicy: [id: number, policy: Pick<Source, 'scanMode' | 'scheduleEnabled' | 'scheduleIntervalMinutes'>]
+	saveDiscovery: [id: number, sourceType: Source['sourceType'], rules: SourceExclusionRule[]]
 }>()
 </script>
 
@@ -74,8 +78,10 @@ const emit = defineEmits<{
           @scan="emit('scan', $event)"
           @delete="emit('delete', $event)"
 		  @save-policy="(id, policy) => emit('savePolicy', id, policy)"
+		  @save-discovery="(id, type, rules) => emit('saveDiscovery', id, type, rules)"
         />
         <SourceMaintenance :source="source" :labels="labels" :csrf-token="csrfToken" @relocated="emit('relocated')" />
+		<SourceDiscoveryPanel v-if="source.sourceType === 'tv'" :source="source" :labels="labels" :csrf-token="csrfToken" />
         </div>
       </div>
       <details class="source-create" :open="!sources.length">
@@ -83,6 +89,8 @@ const emit = defineEmits<{
         <AddSourceForm
           v-model:source-name="sourceName"
           v-model:source-path="sourcePath"
+          v-model:source-type="sourceType"
+          v-model:source-exclusion-rules="sourceExclusionRules"
           :media-roots="mediaRoots"
           :labels="labels"
           @add="emit('add')"

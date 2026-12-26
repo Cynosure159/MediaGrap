@@ -1,15 +1,38 @@
 <script setup lang="ts">
-import { reactive } from 'vue'
-import type { Source } from '@/api/library'
+import { reactive, ref, watch } from 'vue'
+import type { Source, SourceExclusionRule } from '@/api/library'
 
 const emit = defineEmits<{
   (e: 'scan', id: number): void
   (e: 'delete', id: number): void
 	(e: 'savePolicy', id: number, policy: Pick<Source, 'scanMode' | 'scheduleEnabled' | 'scheduleIntervalMinutes'>): void
+	(e: 'saveDiscovery', id: number, sourceType: Source['sourceType'], rules: SourceExclusionRule[]): void
 }>()
 
 const props = defineProps<{ source: Source; labels: Record<string, string> }>()
 const policy = reactive({ scanMode: props.source.scanMode, scheduleEnabled: props.source.scheduleEnabled, scheduleIntervalMinutes: props.source.scheduleIntervalMinutes })
+const discovery = reactive<{ sourceType: Source['sourceType']; rules: SourceExclusionRule[] }>({ sourceType: props.source.sourceType || 'mixed', rules: [...(props.source.exclusionRules || [])] })
+const exclusionKind = ref<'path' | 'name'>('path')
+const exclusionPattern = ref('')
+
+watch(
+  () => [props.source.sourceType, props.source.exclusionRules] as const,
+  ([sourceType, rules]) => {
+    discovery.sourceType = sourceType || 'mixed'
+    discovery.rules = [...(rules || [])]
+  },
+)
+
+function addExclusion() {
+  const pattern = exclusionPattern.value.trim()
+  if (!pattern) return
+  discovery.rules.push({ matchKind: exclusionKind.value, pattern })
+  exclusionPattern.value = ''
+}
+
+function removeExclusion(index: number) {
+  discovery.rules.splice(index, 1)
+}
 </script>
 
 <template>
@@ -25,7 +48,7 @@ const policy = reactive({ scanMode: props.source.scanMode, scheduleEnabled: prop
       <!-- Source Type Icon Container -->
       <div class="source-icon-badge">
         <svg
-          v-if="source.name.toLowerCase().includes('show') || source.name.toLowerCase().includes('tv')"
+          v-if="source.sourceType === 'tv'"
           class="source-icon"
           viewBox="0 0 24 24"
           fill="currentColor"
@@ -65,7 +88,13 @@ const policy = reactive({ scanMode: props.source.scanMode, scheduleEnabled: prop
             </svg>
             {{ source.itemCount }} {{ labels.indexed }}
           </span>
+          <span class="spec-pill source-type-pill">{{ source.sourceType === 'tv' ? (labels.sourceTypeTV || 'TV') : source.sourceType === 'movie' ? (labels.sourceTypeMovie || 'Movies') : (labels.sourceTypeMixed || 'Mixed') }}</span>
+          <span v-if="source.permissions" class="spec-pill font-data">{{ source.permissions }}</span>
         </div>
+		<div v-if="source.recognitionExamples?.length" class="source-examples">
+		  <span class="source-examples__label">{{ labels.recognitionExamples || 'Recognition examples' }}</span>
+		  <span v-for="example in source.recognitionExamples.slice(0, 2)" :key="example.path" class="source-example"><code>{{ example.path }}</code> → {{ example.result }}</span>
+		</div>
 		<div class="source-policy">
 		  <label>{{ labels.scanStrategy }}
 			<select v-model="policy.scanMode" class="policy-control"><option value="incremental">{{ labels.incrementalScan }}</option><option value="full">{{ labels.fullScan }}</option></select>
@@ -74,6 +103,24 @@ const policy = reactive({ scanMode: props.source.scanMode, scheduleEnabled: prop
 		  <label v-if="policy.scheduleEnabled">{{ labels.scanInterval }}
 			<input v-model.number="policy.scheduleIntervalMinutes" class="policy-control interval" type="number" min="15" max="10080" />
 		  </label>
+		</div>
+		<div class="source-discovery-editor">
+		  <label>{{ labels.sourceType || 'Recognition preference' }}
+		    <select v-model="discovery.sourceType" class="policy-control">
+		      <option value="mixed">{{ labels.sourceTypeMixed || 'Mixed' }}</option>
+		      <option value="movie">{{ labels.sourceTypeMovie || 'Movies' }}</option>
+		      <option value="tv">{{ labels.sourceTypeTV || 'TV shows' }}</option>
+		    </select>
+		  </label>
+		  <label>{{ labels.sourceExclusions || 'Exclusions' }}
+		    <select v-model="exclusionKind" class="policy-control"><option value="path">{{ labels.excludePath || 'Path' }}</option><option value="name">{{ labels.excludeName || 'Name' }}</option></select>
+		    <input v-model="exclusionPattern" class="policy-control exclusion-input" :placeholder="labels.excludePlaceholder || 'extras/**'" @keydown.enter.prevent="addExclusion" />
+		    <button type="button" class="btn btn-ghost btn-sm" @click="addExclusion">{{ labels.addExclusion || 'Add' }}</button>
+		  </label>
+		  <div v-if="discovery.rules.length" class="source-rules">
+		    <span v-for="(rule, index) in discovery.rules" :key="`${rule.matchKind}-${rule.pattern}-${index}`" class="spec-pill"><code>{{ rule.matchKind }}:{{ rule.pattern }}</code><button type="button" class="rule-remove" @click="removeExclusion(index)">×</button></span>
+		  </div>
+		  <button type="button" class="btn btn-outline btn-sm" @click="emit('saveDiscovery', source.id, discovery.sourceType, discovery.rules.slice())">{{ labels.saveDiscovery || labels.savePolicy || 'Save recognition' }}</button>
 		</div>
       </div>
 
@@ -226,6 +273,11 @@ const policy = reactive({ scanMode: props.source.scanMode, scheduleEnabled: prop
   color: var(--on-surface-variant, #c7c4d7);
   overflow: hidden;
 }
+.source-type-pill { color: var(--primary, #c0c1ff); }
+.source-examples { display: flex; flex-wrap: wrap; align-items: center; gap: 5px 8px; margin-top: 3px; color: var(--outline, #908fa0); font-size: 10px; }
+.source-examples__label { color: var(--on-surface-variant, #c7c4d7); font-weight: 600; }
+.source-example { white-space: nowrap; }
+.source-example code { font: 10px var(--font-code, monospace); color: var(--primary, #c0c1ff); }
 
 .source-path-code {
   font-family: var(--font-code, monospace);
@@ -271,6 +323,11 @@ const policy = reactive({ scanMode: props.source.scanMode, scheduleEnabled: prop
 .policy-control { height: 26px; border: 1px solid var(--outline-variant); border-radius: var(--radius-sm); background: var(--surface-container-lowest); color: var(--on-surface); padding: 0 7px; font: 11px var(--font-data); }
 .policy-control.interval { width: 74px; }
 .schedule-toggle { cursor: pointer; }
+.source-discovery-editor { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin-top: 6px; }
+.source-discovery-editor label { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px; color: var(--outline, #908fa0); font-size: 11px; }
+.exclusion-input { width: 150px; font-family: var(--font-code, monospace); }
+.source-rules { display: flex; flex-wrap: wrap; gap: 5px; }
+.rule-remove { border: 0; background: transparent; color: inherit; cursor: pointer; padding: 0 0 0 3px; }
 
 .action-btn {
   display: inline-flex;

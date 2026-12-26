@@ -12,14 +12,47 @@ export interface Source {
   id: number;
   name: string;
   rootPath: string;
+  sourceType: "mixed" | "movie" | "tv";
+  recognitionMode?: "mixed" | "movie" | "tv";
   enabled: boolean;
   itemCount: number;
   writable: boolean;
+  permissions?: string;
+  recognitionExamples?: RecognitionExample[];
+  exclusionRules?: SourceExclusionRule[];
   scanMode: "full" | "incremental";
   scheduleEnabled: boolean;
   scheduleIntervalMinutes: number;
   nextScanAt?: string;
   lastScanAt?: string;
+}
+
+export interface SourceExclusionRule {
+  id?: number;
+  matchKind: "path" | "name";
+  pattern: string;
+}
+
+export interface RecognitionExample {
+  path: string;
+  result: string;
+  confidence: string;
+}
+
+export interface TVDiscoveryCandidate {
+  mediaItemId: number;
+  sourceId: number;
+  relativePath: string;
+  titleHint: string;
+  showPath: string;
+  showTitle: string;
+  showYear?: number | null;
+  seasonNumber: number;
+  episodeStart: number;
+  episodeEnd: number;
+  state: "pending" | "confirmed" | "revoked" | string;
+  ambiguous: boolean;
+  writable: boolean;
 }
 
 export interface SidecarAsset {

@@ -46,6 +46,7 @@ Key boundaries:
   4. Import movie NFOs (capped at 1 MiB) using conditional upserts that never overwrite saved titles/locks.
   5. Reconcile missing files and `last_scan_at` only after a complete, successful traversal.
 - Fingerprints hash video and sidecar stat metadata. Managed video/directory renames update `media_items.relative_path` by ID and clear `scan_fingerprint` so the next incremental scan reclassifies cleanly.
+- Sources persist an independent recognition type (`mixed`, `movie`, or `tv`) and path/name exclusion rules. TV-only numeric episode names such as `Show/Season 01/01.mkv` first enter `tv_discovery_candidates`; explicit season assignments are stored by media ID and applied on later scans. Mixed sources only use explicit episode tokens, so numeric movie names remain movies. Discovery confirmation updates SQLite only and remains available on read-only mounts.
 - Scan jobs report progress by item count, bounded time interval, and phase (indexing, reconciling missing files). Rescans initialize `progress_total` from the indexed non-missing baseline without an extra filesystem walk and fall back to indeterminate (`0`) if discovery exceeds it; first scans stay indeterminate until the final flush (`progress_current = progress_total = count`). Retrying a scan resets its progress total.
 
 ## Mutations, jobs, and consistency

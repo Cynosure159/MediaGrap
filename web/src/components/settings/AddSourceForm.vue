@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { ref } from 'vue'
+import type { Source, SourceExclusionRule } from '@/api/library'
 defineProps<{
   mediaRoots: string[]
   labels: Record<string, string>
@@ -6,10 +8,26 @@ defineProps<{
 
 const sourceName = defineModel<string>('sourceName', { required: true })
 const sourcePath = defineModel<string>('sourcePath', { required: true })
+const sourceType = defineModel<Source['sourceType']>('sourceType', { default: 'mixed' })
+const sourceExclusionRules = defineModel<SourceExclusionRule[]>('sourceExclusionRules', { default: () => [] })
 
 const emit = defineEmits<{
   add: []
 }>()
+
+const exclusionKind = ref<'path' | 'name'>('path')
+const exclusionPattern = ref('')
+
+function addExclusion() {
+  const pattern = exclusionPattern.value.trim()
+  if (!pattern) return
+  sourceExclusionRules.value = [...sourceExclusionRules.value, { matchKind: exclusionKind.value, pattern }]
+  exclusionPattern.value = ''
+}
+
+function removeExclusion(index: number) {
+  sourceExclusionRules.value = sourceExclusionRules.value.filter((_, itemIndex) => itemIndex !== index)
+}
 </script>
 
 <template>
@@ -24,14 +42,25 @@ const emit = defineEmits<{
         </label>
         <select
           id="new-source-name"
-          v-model="sourceName"
+          v-model="sourceType"
           class="input-control select-control"
           required
         >
-          <option value="" disabled>{{ labels.selectSourceType || 'Select type (Movies / Shows)' }}</option>
-          <option value="Movies">Movies ({{ labels.movies || 'Movies' }})</option>
-          <option value="Shows">Shows ({{ labels.tvShows || 'Shows' }})</option>
+          <option value="mixed">{{ labels.sourceTypeMixed || 'Mixed' }}</option>
+          <option value="movie">{{ labels.sourceTypeMovie || labels.movies || 'Movies' }}</option>
+          <option value="tv">{{ labels.sourceTypeTV || labels.tvShows || 'TV shows' }}</option>
         </select>
+      </div>
+
+      <div class="field-group">
+        <label for="new-source-label" class="field-label">{{ labels.sourceName || labels.source }}</label>
+        <input
+          id="new-source-label"
+          v-model="sourceName"
+          class="input-control"
+          required
+          :placeholder="labels.sourceNamePlaceholder || 'Media library'"
+        />
       </div>
 
       <div class="field-group">
@@ -62,6 +91,23 @@ const emit = defineEmits<{
           <span>{{ labels.addSource }}</span>
         </button>
       </div>
+    </div>
+    <div class="source-exclusion-editor">
+      <label class="field-label">{{ labels.sourceExclusions || 'Exclude from this source' }}</label>
+      <div class="exclusion-row">
+        <select v-model="exclusionKind" class="input-control exclusion-kind">
+          <option value="path">{{ labels.excludePath || 'Path' }}</option>
+          <option value="name">{{ labels.excludeName || 'Name' }}</option>
+        </select>
+        <input v-model="exclusionPattern" class="input-control" :placeholder="labels.excludePlaceholder || 'extras/**'" @keydown.enter.prevent="addExclusion" />
+        <button type="button" class="btn btn-outline btn-sm" @click="addExclusion">{{ labels.addExclusion || 'Add' }}</button>
+      </div>
+      <ul v-if="sourceExclusionRules.length" class="exclusion-list">
+        <li v-for="(rule, index) in sourceExclusionRules" :key="`${rule.matchKind}-${rule.pattern}-${index}`">
+          <span class="spec-pill">{{ rule.matchKind }}</span><code>{{ rule.pattern }}</code>
+          <button type="button" class="btn btn-ghost btn-sm" @click="removeExclusion(index)">×</button>
+        </li>
+      </ul>
     </div>
   </form>
 </template>
@@ -147,6 +193,13 @@ const emit = defineEmits<{
   font-weight: 600;
 }
 
+.source-exclusion-editor { display: flex; flex-direction: column; gap: 7px; margin-top: 14px; }
+.exclusion-row { display: grid; grid-template-columns: 110px minmax(0, 1fr) auto; gap: 8px; align-items: center; }
+.exclusion-kind { width: auto; }
+.exclusion-list { display: flex; flex-wrap: wrap; gap: 6px; padding: 0; margin: 0; list-style: none; }
+.exclusion-list li { display: inline-flex; align-items: center; gap: 6px; padding: 3px 6px 3px 8px; border: 1px solid var(--outline-variant, #2e3447); border-radius: var(--radius-sm, .25rem); color: var(--on-surface-variant, #c7c4d7); font: 11px var(--font-code, monospace); }
+.exclusion-list code { overflow-wrap: anywhere; }
+
 .btn-icon {
   width: 16px;
   height: 16px;
@@ -157,5 +210,6 @@ const emit = defineEmits<{
   .form-grid {
     grid-template-columns: 1fr;
   }
+  .exclusion-row { grid-template-columns: 1fr; }
 }
 </style>

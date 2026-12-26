@@ -51,7 +51,7 @@ describe('LibraryRouteView', () => {
   })
 
   it('keeps a direct TV selection rendered through the real workspace', async () => {
-    vi.spyOn(api, 'sources').mockResolvedValue({ items: [{ id: 1, name: 'TV', rootPath: '/tv', enabled: true, itemCount: 1, writable: true, scanMode: 'incremental', scheduleEnabled: false, scheduleIntervalMinutes: 1440 }] })
+    vi.spyOn(api, 'sources').mockResolvedValue({ items: [{ id: 1, name: 'TV', rootPath: '/tv', sourceType: 'tv', enabled: true, itemCount: 1, writable: true, scanMode: 'incremental', scheduleEnabled: false, scheduleIntervalMinutes: 1440 }] })
     vi.spyOn(api, 'media').mockResolvedValue({ items: [], total: 0 })
     vi.spyOn(api, 'tvShows').mockResolvedValue({ items: [{ id: 1, sourceId: 1, relativePath: 'Show', titleHint: 'Show', yearHint: 2024, episodeCount: 1, seasonCount: 1 }] })
     vi.spyOn(api, 'jobs').mockResolvedValue({ items: [] })

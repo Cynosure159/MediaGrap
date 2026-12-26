@@ -119,6 +119,11 @@ func NewServer(
 	mux.HandleFunc("GET /api/v1/sources/{id}/relocation", application.sourceMaintenance)
 	mux.HandleFunc("PUT /api/v1/sources/{id}/relocation", application.sourceMaintenance)
 	mux.HandleFunc("PUT /api/v1/sources/{id}/policy", application.updateSourcePolicy)
+	mux.HandleFunc("GET /api/v1/sources/{id}/discovery", application.sourceDiscovery)
+	mux.HandleFunc("PUT /api/v1/sources/{id}/discovery", application.updateSourceDiscovery)
+	mux.HandleFunc("POST /api/v1/sources/{id}/discovery/confirm", application.confirmSourceDiscovery)
+	mux.HandleFunc("POST /api/v1/sources/{id}/discovery/reassign", application.confirmSourceDiscovery)
+	mux.HandleFunc("POST /api/v1/sources/{id}/discovery/revoke", application.revokeSourceDiscovery)
 
 	// Media (Movies)
 	mux.HandleFunc("GET /api/v1/media", application.listMedia)
