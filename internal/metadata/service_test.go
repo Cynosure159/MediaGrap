@@ -158,7 +158,7 @@ func TestSelectTVAndWriteReplacesMetadataAndWritesAllNFOs(t *testing.T) {
 	if _, err := service.SelectTVAndWrite(ctx, showID, "10", []int{1}, inputs, true, func(path string) bool { return strings.HasPrefix(path, root+string(filepath.Separator)) }); err != nil {
 		t.Fatal(err)
 	}
-	if len(refresher.shows) != len(inputs) || refresher.shows[0] != showID {
+	if len(refresher.shows) != 1 || refresher.shows[0] != showID {
 		t.Fatalf("TV refresh callback: %v", refresher.shows)
 	}
 	for _, target := range []string{inputs[0].TargetPath, inputs[1].TargetPath, inputs[2].TargetPath} {

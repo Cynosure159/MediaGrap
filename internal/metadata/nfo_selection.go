@@ -70,20 +70,46 @@ func (s *Service) recheckSelection(ctx context.Context, plans []WritePlan, allow
 func (s *Service) publishSelection(ctx context.Context, plans []WritePlan, allowed func(string) bool) ([]NFOResult, error) {
 	results := make([]NFOResult, 0, len(plans))
 	var failures error
+	var mediaIDs, showIDs []int64
 	for _, p := range plans {
-		result, err := s.Apply(ctx, p.ID, allowed)
+		result, err := s.applyBrowserPlan(ctx, p.ID, allowed, nil, false)
 		if err != nil {
 			failures = errors.Join(failures, err)
 			if result.ID == "" {
 				result = p
 			}
 		}
+		if result.NFOWritten {
+			if result.TVEdit != nil {
+				showIDs = appendUniqueRefreshID(showIDs, result.TVEdit.ShowID)
+			} else {
+				mediaIDs = appendUniqueRefreshID(mediaIDs, result.MediaItemID)
+			}
+		}
 		results = append(results, result.Result())
+	}
+	for _, id := range mediaIDs {
+		s.refreshMediaItem(ctx, id)
+	}
+	for _, id := range showIDs {
+		s.refreshTVShow(ctx, id)
 	}
 	if failures != nil {
 		return results, &SelectionWriteError{Cause: failures, Results: results}
 	}
 	return results, nil
+}
+
+func appendUniqueRefreshID(values []int64, id int64) []int64 {
+	if id < 1 {
+		return values
+	}
+	for _, value := range values {
+		if value == id {
+			return values
+		}
+	}
+	return append(values, id)
 }
 
 func (s *Service) saveTVSelection(ctx context.Context, record TVRecord, season, episode *int, inputs []TVNFOInput, plans []WritePlan, allowed func(string) bool) (TVSelection, error) {

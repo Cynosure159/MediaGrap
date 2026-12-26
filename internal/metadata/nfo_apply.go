@@ -22,6 +22,10 @@ func (s *Service) Apply(ctx context.Context, id string, allowed func(string) boo
 }
 
 func (s *Service) ApplyBrowserPlan(ctx context.Context, id string, allowed func(string) bool, resolveTV func(context.Context, TVEdit) (TVNFOInput, error)) (result WritePlan, err error) {
+	return s.applyBrowserPlan(ctx, id, allowed, resolveTV, true)
+}
+
+func (s *Service) applyBrowserPlan(ctx context.Context, id string, allowed func(string) bool, resolveTV func(context.Context, TVEdit) (TVNFOInput, error), notify bool) (result WritePlan, err error) {
 	release, err := files.LockMutation(ctx)
 	if err != nil {
 		return WritePlan{}, err
@@ -90,6 +94,9 @@ func (s *Service) ApplyBrowserPlan(ctx context.Context, id string, allowed func(
 		p.NFOWritten = true
 	}
 	if err := s.repo.FinishWrite(ctx, p, state); err != nil {
+		if writeErr == nil && notify {
+			s.refreshWritePlan(ctx, p)
+		}
 		return p, fmt.Errorf("%w: %w", ErrNFOReview, err)
 	}
 	p.State = state
@@ -103,12 +110,18 @@ func (s *Service) ApplyBrowserPlan(ctx context.Context, id string, allowed func(
 	} else {
 		s.setWritePlanIndexState(ctx, &p, "updated", "")
 	}
-	if p.TVEdit != nil {
-		s.refreshTVShow(ctx, p.TVEdit.ShowID)
-	} else {
-		s.refreshMediaItem(ctx, p.MediaItemID)
+	if notify {
+		s.refreshWritePlan(ctx, p)
 	}
 	return p, nil
+}
+
+func (s *Service) refreshWritePlan(ctx context.Context, plan WritePlan) {
+	if plan.TVEdit != nil {
+		s.refreshTVShow(ctx, plan.TVEdit.ShowID)
+		return
+	}
+	s.refreshMediaItem(ctx, plan.MediaItemID)
 }
 
 func (s *Service) rejectPlan(ctx context.Context, p WritePlan, cause error) (WritePlan, error) {

@@ -198,12 +198,17 @@ func TestMovieNFOPreviewBaselines(t *testing.T) {
 				}
 				verify("Manual", original)
 			case "audit_failed_after_file":
+				refresher := &refreshSpy{}
+				s.SetMediaRefresher(refresher)
 				if _, err := s.db.Exec("CREATE TRIGGER stop_apply BEFORE INSERT ON audit_entries WHEN NEW.action='nfo.apply' BEGIN SELECT RAISE(ABORT,'synthetic audit unavailable'); END;"); err != nil {
 					t.Fatal(err)
 				}
 				p, err := s.Apply(ctx, a.ID, allowed)
 				if !errors.Is(err, ErrNFOAudit) || !errors.Is(err, ErrNFOReview) || !p.NFOWritten || !p.MetadataSaved || p.Retryable {
 					t.Fatalf("bad outcome: %+v %v", p, err)
+				}
+				if len(refresher.media) != 1 || refresher.media[0] != 1 {
+					t.Fatalf("written file was not refreshed after audit failure: %v", refresher.media)
 				}
 				verify("Title A", a.Content)
 				if _, err := s.Apply(ctx, a.ID, allowed); !errors.Is(err, ErrNFOReview) {

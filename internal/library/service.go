@@ -324,7 +324,8 @@ func (s *Service) refreshCompletedJob(ctx context.Context, job Job) {
 				'publication_sync_uncertain',
 				'publication_verification_failed',
 				'root_changed_after_publication',
-				'unresolved_intent'
+				'unresolved_intent',
+				'result_commit_failed'
 			))
 		) ORDER BY show_id`, job.ID)
 		if err == nil {

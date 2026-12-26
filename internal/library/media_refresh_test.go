@@ -233,4 +233,11 @@ func TestRefreshTVBatchOnlyAfterPublication(t *testing.T) {
 	if len(recorder.shows) != 1 || recorder.shows[0] != 2 {
 		t.Fatalf("publication-uncertain TV batch did not refresh %v", recorder.shows)
 	}
+	if _, err := service.db.Exec(`UPDATE tv_batch_job_targets SET error_code='result_commit_failed' WHERE job_id=5 AND target_id=1`); err != nil {
+		t.Fatal(err)
+	}
+	service.refreshCompletedJob(t.Context(), jobs.Job{ID: 5, Kind: "tv_batch_fill", State: jobs.StateFailed})
+	if len(recorder.shows) != 2 || recorder.shows[1] != 2 {
+		t.Fatalf("result-commit failure did not refresh %v", recorder.shows)
+	}
 }
