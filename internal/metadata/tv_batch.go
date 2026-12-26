@@ -651,6 +651,10 @@ func (s *TVBatchService) ConfirmSelected(ctx context.Context, id string, selecte
 		_, _ = s.db.ExecContext(ctx, `UPDATE tv_batch_plans SET state='expired' WHERE id=? AND state='previewed'`, id)
 		return TVBatchJobResult{}, ErrTVBatchExpired
 	}
+	var writeBlocked int
+	if err := s.db.QueryRowContext(ctx, `SELECT write_blocked FROM sources WHERE id=?`, snapshot.SourceID).Scan(&writeBlocked); err != nil || writeBlocked != 0 {
+		return TVBatchJobResult{}, ErrTVBatchConflict
+	}
 	root, err := s.runner.OpenTVJobRoot(snapshot.RootPath)
 	if err != nil {
 		return TVBatchJobResult{}, ErrTVBatchConflict
@@ -1071,7 +1075,7 @@ func (s *TVBatchService) batchCanRun(ctx context.Context, id int64) error {
 }
 func (s *TVBatchService) validateBatchTarget(ctx context.Context, snapshot tvBatchSnapshot, target tvBatchStoredTarget, root *os.Root) error {
 	var count int
-	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM sources s JOIN tv_shows sh ON sh.source_id=s.id JOIN tv_metadata tm ON tm.show_id=sh.id WHERE s.id=? AND s.created_at=? AND s.root_path=? AND s.enabled=1 AND sh.id=? AND sh.created_at=? AND sh.relative_path=? AND tm.provider=? AND tm.provider_id=? AND tm.updated_at=? AND tm.title!=''`, snapshot.SourceID, snapshot.SourceCreated, snapshot.RootPath, snapshot.ShowID, snapshot.ShowCreated, snapshot.ShowPath, snapshot.Provider, snapshot.ProviderID, snapshot.MetadataUpdated).Scan(&count); err != nil || count != 1 {
+	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM sources s JOIN tv_shows sh ON sh.source_id=s.id JOIN tv_metadata tm ON tm.show_id=sh.id WHERE s.id=? AND s.created_at=? AND s.root_path=? AND s.enabled=1 AND s.write_blocked=0 AND sh.id=? AND sh.created_at=? AND sh.relative_path=? AND tm.provider=? AND tm.provider_id=? AND tm.updated_at=? AND tm.title!=''`, snapshot.SourceID, snapshot.SourceCreated, snapshot.RootPath, snapshot.ShowID, snapshot.ShowCreated, snapshot.ShowPath, snapshot.Provider, snapshot.ProviderID, snapshot.MetadataUpdated).Scan(&count); err != nil || count != 1 {
 		return ErrTVBatchConflict
 	}
 	if !batchDirectoriesMatch(root, target.Directories) {

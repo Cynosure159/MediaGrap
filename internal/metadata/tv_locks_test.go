@@ -139,3 +139,18 @@ func TestTVBatchRejectsWriteBlockedSource(t *testing.T) {
 		t.Fatalf("write-blocked source preview error=%v", err)
 	}
 }
+
+func TestTVBatchConfirmRechecksWriteBlockedSource(t *testing.T) {
+	batch, _, db, _ := newTVBatchFixture(t, 1)
+	addTVBatchEpisodeMetadata(t, db, 1)
+	plan, err := batch.Preview(t.Context(), tvBatchEpisodeRequests(1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`UPDATE sources SET write_blocked=1 WHERE id=1`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := batch.Confirm(t.Context(), plan.ID); err != ErrTVBatchConflict {
+		t.Fatalf("blocked source confirmation error=%v", err)
+	}
+}
