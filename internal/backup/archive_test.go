@@ -145,3 +145,159 @@ func TestSidecarRestoreShowsNFOChangeAndRejectsLaterEdit(t *testing.T) {
 		t.Fatalf("later edit was overwritten: %q %v", data, err)
 	}
 }
+
+func TestSidecarRestorePersistsPreviewAcrossProcesses(t *testing.T) {
+	ctx := context.Background()
+	root := t.TempDir()
+	target := filepath.Join(root, "Movie.nfo")
+	if err := os.WriteFile(target, []byte("backup baseline\n"), 0o640); err != nil {
+		t.Fatal(err)
+	}
+	archivePath := filepath.Join(t.TempDir(), "sidecars.tar.gz")
+	if _, err := CreateSidecarBackup(ctx, SidecarBackupOptions{MediaRoot: root, OutputPath: archivePath}); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(target, []byte("current\n"), 0o640); err != nil {
+		t.Fatal(err)
+	}
+	plan, err := PreviewSidecarRestore(ctx, archivePath, root, "Movie.nfo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	planPath := filepath.Join(t.TempDir(), "preview.json")
+	if err := plan.SavePreview(planPath); err != nil {
+		plan.Close()
+		t.Fatal(err)
+	}
+	plan.Close()
+	if err := os.WriteFile(target, []byte("changed after preview\n"), 0o640); err != nil {
+		t.Fatal(err)
+	}
+	plan, err = PreviewSidecarRestore(ctx, archivePath, root, "Movie.nfo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer plan.Close()
+	if err := plan.LoadPreview(planPath); err != nil {
+		t.Fatal(err)
+	}
+	if err := plan.Apply(ctx, true); !errors.Is(err, ErrRestoreChanged) {
+		t.Fatalf("expected persisted baseline refusal, got %v", err)
+	}
+	data, err := os.ReadFile(target)
+	if err != nil || string(data) != "changed after preview\n" {
+		t.Fatalf("changed sidecar was overwritten: %q %v", data, err)
+	}
+}
+
+func TestSidecarRestoreTreatsModeChangeAsReplacement(t *testing.T) {
+	ctx := context.Background()
+	source := t.TempDir()
+	path := filepath.Join(source, "Movie.nfo")
+	if err := os.WriteFile(path, []byte("same\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	archivePath := filepath.Join(t.TempDir(), "sidecars.tar.gz")
+	if _, err := CreateSidecarBackup(ctx, SidecarBackupOptions{MediaRoot: source, OutputPath: archivePath}); err != nil {
+		t.Fatal(err)
+	}
+	targetRoot := t.TempDir()
+	target := filepath.Join(targetRoot, "Movie.nfo")
+	if err := os.WriteFile(target, []byte("same\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	plan, err := PreviewSidecarRestore(ctx, archivePath, targetRoot, "Movie.nfo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer plan.Close()
+	if len(plan.Items) != 1 || plan.Items[0].Action != "replace" {
+		t.Fatalf("expected permission-only replacement, got %+v", plan.Items)
+	}
+	if err := plan.Apply(ctx, true); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := info.Mode().Perm(); got != 0o600 {
+		t.Fatalf("restored mode = %o, want 600", got)
+	}
+}
+
+func TestBackupExcludesInternalPreservationDirectories(t *testing.T) {
+	ctx := context.Background()
+	root := t.TempDir()
+	for _, dir := range []string{".mediagrap-sidecar-backup-old", ".mediagrap-restore-backup-old"} {
+		if err := os.MkdirAll(filepath.Join(root, dir), 0o750); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(root, dir, "old.nfo"), []byte("old"), 0o640); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(root, "Movie.nfo"), []byte("current"), 0o640); err != nil {
+		t.Fatal(err)
+	}
+	manifest, err := CreateSidecarBackup(ctx, SidecarBackupOptions{MediaRoot: root, OutputPath: filepath.Join(t.TempDir(), "sidecars.tar.gz")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(manifest.Entries) != 1 || manifest.Entries[0].RelativePath != "Movie.nfo" {
+		t.Fatalf("preservation directories were archived: %+v", manifest.Entries)
+	}
+	configDir := t.TempDir()
+	db, err := database.Open(filepath.Join(configDir, "mediagrap.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := database.Migrate(ctx, db); err != nil {
+		db.Close()
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	for _, dir := range []string{".mediagrap-sidecar-backup-old", ".mediagrap-restore-backup-old"} {
+		if err := os.MkdirAll(filepath.Join(configDir, dir), 0o750); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(configDir, dir, "old.txt"), []byte("old"), 0o640); err != nil {
+			t.Fatal(err)
+		}
+	}
+	configManifest, err := CreateConfigBackup(ctx, ConfigBackupOptions{ConfigDir: configDir, OutputPath: filepath.Join(t.TempDir(), "config.tar.gz")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range configManifest.Entries {
+		if strings.Contains(entry.RelativePath, ".mediagrap-sidecar-backup-") || strings.Contains(entry.RelativePath, ".mediagrap-restore-backup-") {
+			t.Fatalf("config preservation directory was archived: %+v", configManifest.Entries)
+		}
+	}
+}
+
+func TestBackupRejectsOutputSymlinkIntoRoot(t *testing.T) {
+	ctx := context.Background()
+	configDir := t.TempDir()
+	db, err := database.Open(filepath.Join(configDir, "mediagrap.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := database.Migrate(ctx, db); err != nil {
+		db.Close()
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	aliasRoot := filepath.Join(t.TempDir(), "config-alias")
+	if err := os.Symlink(configDir, aliasRoot); err != nil {
+		t.Fatal(err)
+	}
+	_, err = CreateConfigBackup(ctx, ConfigBackupOptions{ConfigDir: configDir, OutputPath: filepath.Join(aliasRoot, "backup.tar.gz")})
+	if err == nil || !strings.Contains(err.Error(), "outside") {
+		t.Fatalf("expected symlinked output refusal, got %v", err)
+	}
+}

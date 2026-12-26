@@ -76,7 +76,7 @@ docker run --rm --user 65532:65532 \
   sidecar backup --media-root /media --output /backups/media-sidecars.tar.gz
 ```
 
-Before changing a config directory, run a restore preview against a temporary directory. The preview reports the archive source, image metadata, source count, locked-media count, job counts by state, and every file action. No target is changed during this command:
+Before changing a config directory, run a restore preview against a temporary directory. The preview reports the archive source, image metadata, source count, locked-media count, job counts by state, and every file action. It stores the reviewed file snapshots in a mode `0600` plan file under the target directory, so the archive mount can stay read-only. No target is changed during this command:
 
 ```sh
 mkdir -p /tmp/mediagrap-restore-config
@@ -89,7 +89,7 @@ docker run --rm --user 65532:65532 \
   --config-dir /config --webhook-key /webhook.key
 ```
 
-After checking that range, apply it with the explicit confirmation flag. The command preserves replaced files under `.mediagrap-restore-backup-*` and aborts if a target changed after preview:
+After checking that range, apply the same command with the explicit confirmation flag. The command reuses the stored preview plan, preserves replaced files under `.mediagrap-restore-backup-*`, and aborts if a target or archive changed after preview. Running `--apply` without a matching preview requires a new preview:
 
 ```sh
 docker run --rm --user 65532:65532 \
@@ -101,23 +101,26 @@ docker run --rm --user 65532:65532 \
   --config-dir /config --webhook-key /webhook.key --apply --confirm
 ```
 
-For one NFO, preview the textual diff and apply only after inspecting it. `--file` accepts one path relative to the media root. A later manual edit causes apply to fail instead of overwriting that edit. Every replaced sidecar is copied to `.mediagrap-sidecar-backup-*` first, one entry at a time:
+For one NFO, preview the textual diff and apply only after inspecting it. `--file` accepts one path relative to the media root. The preview plan is stored under the media root, and a later manual edit causes apply to fail instead of overwriting that edit. Every replaced sidecar is copied to `.mediagrap-sidecar-backup-*` first, one entry at a time. The optional `--config-dir` points to the application database used for the restore audit and defaults to `MEDIAGRAP_CONFIG_DIR`:
 
 ```sh
 docker run --rm --user 65532:65532 \
   -v /srv/media:/media \
+  -v "$PWD/runtime/config:/config" \
   -v "$PWD/backups:/backups:ro" \
   cynosure159/mediagrap:1.3.2 \
   sidecar restore --archive /backups/media-sidecars.tar.gz \
-  --media-root /media --file 'Movies/Example/Example.nfo'
+  --media-root /media --config-dir /config --file 'Movies/Example/Example.nfo'
 
 # Re-run the same preview command, then add explicit confirmation:
 docker run --rm --user 65532:65532 \
   -v /srv/media:/media \
+  -v "$PWD/runtime/config:/config" \
   -v "$PWD/backups:/backups:ro" \
   cynosure159/mediagrap:1.3.2 \
   sidecar restore --archive /backups/media-sidecars.tar.gz \
-  --media-root /media --file 'Movies/Example/Example.nfo' --apply --confirm
+  --media-root /media --config-dir /config \
+  --file 'Movies/Example/Example.nfo' --apply --confirm
 ```
 
 For an upgrade, record the old image tag or digest, create both archives, pull the new pinned image, and start it with the same mounts. To restore an instance, stop it, run the config preview against a temporary config directory, apply the reviewed archive to the mounted `/config`, restore the Webhook key to its separately mounted path, and start the image version recorded in the manifest. Verify `/readyz`, the source mounts, locked fields, and persisted jobs before scanning. Never scan an accidentally empty mountpoint.

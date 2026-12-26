@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/mediagrap/mediagrap/internal/backup"
+	"github.com/mediagrap/mediagrap/internal/platform/database"
 )
 
 type stringList []string
@@ -79,10 +80,28 @@ func runRestoreCommand(args []string) error {
 	if *apply && !*confirm {
 		return backup.ErrConfirmationRequired
 	}
+	planPath := backup.RestorePlanPath(*archivePath, "config", *configDir)
 	if *apply {
-		if err := plan.Apply(context.Background(), true); err != nil {
+		if err := plan.LoadPreview(planPath); err != nil {
+			_ = recordRestoreAudit(context.Background(), *configDir, "restore.config", *configDir, *archivePath, len(plan.Items), "failed")
 			return err
 		}
+		applyErr := plan.Apply(context.Background(), true)
+		auditErr := recordRestoreAudit(context.Background(), *configDir, "restore.config", *configDir, *archivePath, len(plan.Items), auditOutcome(applyErr))
+		if applyErr != nil {
+			if auditErr != nil {
+				return errors.Join(applyErr, auditErr)
+			}
+			return applyErr
+		}
+		if auditErr != nil {
+			return auditErr
+		}
+		if err := removeRestorePlan(planPath); err != nil {
+			return err
+		}
+	} else if err := plan.SavePreview(planPath); err != nil {
+		return err
 	}
 	result := map[string]any{
 		"kind":    plan.Manifest.Kind,
@@ -143,6 +162,7 @@ func runSidecarRestore(args []string) error {
 	flags.SetOutput(os.Stderr)
 	archivePath := flags.String("archive", "", "sidecar backup .tar.gz")
 	root := flags.String("media-root", "", "target media root")
+	configDir := flags.String("config-dir", envDefault("MEDIAGRAP_CONFIG_DIR", "/config"), "config directory containing the application audit database")
 	file := flags.String("file", "", "restore one relative NFO/artwork file")
 	apply := flags.Bool("apply", false, "apply the preview")
 	confirm := flags.Bool("confirm", false, "confirm the exact preview range")
@@ -161,10 +181,28 @@ func runSidecarRestore(args []string) error {
 	if *apply && !*confirm {
 		return backup.ErrConfirmationRequired
 	}
+	planPath := backup.RestorePlanPath(*archivePath, "sidecar", *root)
 	if *apply {
-		if err := plan.Apply(context.Background(), true); err != nil {
+		if err := plan.LoadPreview(planPath); err != nil {
+			_ = recordRestoreAudit(context.Background(), *configDir, "restore.sidecar", *root, *archivePath, len(plan.Items), "failed")
 			return err
 		}
+		applyErr := plan.Apply(context.Background(), true)
+		auditErr := recordRestoreAudit(context.Background(), *configDir, "restore.sidecar", *root, *archivePath, len(plan.Items), auditOutcome(applyErr))
+		if applyErr != nil {
+			if auditErr != nil {
+				return errors.Join(applyErr, auditErr)
+			}
+			return applyErr
+		}
+		if auditErr != nil {
+			return auditErr
+		}
+		if err := removeRestorePlan(planPath); err != nil {
+			return err
+		}
+	} else if err := plan.SavePreview(planPath); err != nil {
+		return err
 	}
 	result := map[string]any{
 		"kind":    plan.Manifest.Kind,
@@ -221,4 +259,40 @@ func envDefault(key, fallback string) string {
 		return value
 	}
 	return fallback
+}
+
+func auditOutcome(err error) string {
+	if err == nil {
+		return "success"
+	}
+	return "failed"
+}
+
+func removeRestorePlan(path string) error {
+	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("remove restore preview: %w", err)
+	}
+	return nil
+}
+
+func recordRestoreAudit(ctx context.Context, configDir, action, target, archive string, itemCount int, outcome string) error {
+	configDir = strings.TrimSpace(configDir)
+	if configDir == "" {
+		return nil
+	}
+	dbPath := filepath.Join(configDir, "mediagrap.db")
+	if _, err := os.Stat(dbPath); errors.Is(err, os.ErrNotExist) {
+		return nil
+	} else if err != nil {
+		return err
+	}
+	db, err := database.Open(dbPath)
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	detail := fmt.Sprintf("archive=%s items=%d", filepath.Base(archive), itemCount)
+	_, err = db.ExecContext(ctx, `INSERT INTO audit_entries(action,target_path,detail,outcome,recoverability)
+		VALUES(?,?,?,?,?)`, action, filepath.Clean(target), detail, outcome, "atomic_replace")
+	return err
 }

@@ -12,6 +12,7 @@ import (
 	"compress/gzip"
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -20,6 +21,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"reflect"
 	"sort"
 	"strings"
 	"time"
@@ -33,13 +35,18 @@ const (
 	webhookArchivePath   = "secrets/webhook.key"
 	sidecarArchivePrefix = "media/"
 	maxArchiveFileSize   = int64(4 << 30)
+	configPlanPrefix     = ".mediagrap-restore-plan-config-"
+	sidecarPlanPrefix    = ".mediagrap-restore-plan-sidecar-"
 )
 
 var (
 	ErrConfirmationRequired = errors.New("explicit restore confirmation is required")
 	ErrRestoreChanged       = errors.New("a restore target changed after preview; preview again")
 	ErrRestoreConflict      = errors.New("a restore target is not a regular file")
+	ErrRestorePreview       = errors.New("restore preview is unavailable; preview again before applying")
 )
+
+const restorePlanVersion = 1
 
 // ImageInfo records the build that created a backup. The values come from the
 // binary's reviewed build metadata and are never secrets.
@@ -113,22 +120,47 @@ type RestorePlan struct {
 	configDir   string
 	keyPath     string
 	current     map[string]fileSnapshot
+	baseline    map[string]persistedSnapshot
 }
 
 type SidecarRestorePlan struct {
 	Manifest Manifest      `json:"manifest"`
 	Items    []RestoreItem `json:"items"`
 
-	archivePath string
-	stageDir    string
-	mediaRoot   string
-	current     map[string]fileSnapshot
+	archivePath  string
+	stageDir     string
+	mediaRoot    string
+	relativeFile string
+	current      map[string]fileSnapshot
+	baseline     map[string]persistedSnapshot
 }
 
 type fileSnapshot struct {
 	exists bool
 	mode   fs.FileMode
 	data   []byte
+}
+
+type persistedSnapshot struct {
+	TargetPath string `json:"targetPath"`
+	Exists     bool   `json:"exists"`
+	Mode       uint32 `json:"mode"`
+	Size       int64  `json:"size"`
+	Digest     string `json:"digest,omitempty"`
+}
+
+type persistedRestorePlan struct {
+	Version       int                 `json:"version"`
+	Kind          string              `json:"kind"`
+	ArchivePath   string              `json:"archivePath"`
+	ArchiveDigest string              `json:"archiveDigest"`
+	ConfigDir     string              `json:"configDir,omitempty"`
+	WebhookKey    string              `json:"webhookKey,omitempty"`
+	MediaRoot     string              `json:"mediaRoot,omitempty"`
+	RelativeFile  string              `json:"relativeFile,omitempty"`
+	Manifest      Manifest            `json:"manifest"`
+	Items         []RestoreItem       `json:"items"`
+	Snapshots     []persistedSnapshot `json:"snapshots"`
 }
 
 type sourceFile struct {
@@ -239,6 +271,12 @@ func PreviewConfigRestore(ctx context.Context, archivePath, configDir, webhookKe
 		return nil, errors.New("restore config directory is invalid")
 	}
 	keyPath := strings.TrimSpace(webhookKeyPath)
+	if keyPath != "" {
+		keyPath, err = filepath.Abs(filepath.Clean(keyPath))
+		if err != nil {
+			return nil, err
+		}
+	}
 	plan := &RestorePlan{
 		Manifest:    manifest,
 		archivePath: archivePath,
@@ -256,6 +294,72 @@ func PreviewConfigRestore(ctx context.Context, archivePath, configDir, webhookKe
 	}
 	cleanup = false
 	return plan, nil
+}
+
+// RestorePlanPath returns the sidecar file used to carry a preview baseline
+// across separate offline CLI invocations. When a target root is provided the
+// state stays with that writable mount, while the archive can remain read-only.
+func RestorePlanPath(archivePath, kind string, targetRoot ...string) string {
+	prefix := configPlanPrefix
+	if kind == "sidecar" {
+		prefix = sidecarPlanPrefix
+	}
+	if len(targetRoot) > 0 && strings.TrimSpace(targetRoot[0]) != "" {
+		return filepath.Join(absolutePath(targetRoot[0]), prefix+filepath.Base(filepath.Clean(archivePath))+".json")
+	}
+	return filepath.Clean(archivePath) + "." + kind + ".mediagrap-plan.json"
+}
+
+// SavePreview persists the exact actions and target snapshots shown by a
+// preview. The file contains digests rather than target contents so a plan
+// cannot duplicate the potentially sensitive config or Webhook data.
+func (p *RestorePlan) SavePreview(path string) error {
+	if p == nil || p.stageDir == "" {
+		return ErrRestorePreview
+	}
+	archiveDigest, err := digestFile(p.archivePath)
+	if err != nil {
+		return err
+	}
+	return writePersistedRestorePlan(path, persistedRestorePlan{
+		Version:       restorePlanVersion,
+		Kind:          p.Manifest.Kind,
+		ArchivePath:   absolutePath(p.archivePath),
+		ArchiveDigest: archiveDigest,
+		ConfigDir:     p.configDir,
+		WebhookKey:    p.keyPath,
+		Manifest:      p.Manifest,
+		Items:         p.Items,
+		Snapshots:     persistedSnapshots(p.current),
+	})
+}
+
+// LoadPreview attaches a persisted preview baseline to a newly extracted
+// archive. The newly read files provide the bytes needed for preservation,
+// while the persisted snapshots and actions keep the original preview scope.
+func (p *RestorePlan) LoadPreview(path string) error {
+	state, err := readPersistedRestorePlan(path)
+	if err != nil {
+		return err
+	}
+	archiveDigest, err := digestFile(p.archivePath)
+	if err != nil {
+		return err
+	}
+	if state.Kind != "config" || state.Version != restorePlanVersion ||
+		state.ArchivePath != absolutePath(p.archivePath) ||
+		state.ArchiveDigest == "" || state.ArchiveDigest != archiveDigest ||
+		state.ConfigDir != p.configDir || state.WebhookKey != p.keyPath ||
+		!reflect.DeepEqual(state.Manifest, p.Manifest) {
+		return ErrRestorePreview
+	}
+	baseline, err := baselineMap(state.Snapshots, state.Items)
+	if err != nil {
+		return err
+	}
+	p.Items = state.Items
+	p.baseline = baseline
+	return nil
 }
 
 func (p *RestorePlan) buildItems(ctx context.Context) error {
@@ -295,7 +399,7 @@ func (p *RestorePlan) buildItems(ctx context.Context) error {
 		}
 		p.current[target] = snapshot
 		item := RestoreItem{Role: entry.Role, ArchivePath: entry.ArchivePath, RelativePath: entry.RelativePath, TargetPath: target, Size: entry.Size}
-		item.Action = actionFor(snapshot, stagePath)
+		item.Action = actionFor(snapshot, stagePath, fs.FileMode(entry.Mode))
 		if snapshot.exists {
 			item.CurrentSize = int64(len(snapshot.data))
 		}
@@ -324,7 +428,11 @@ func (p *RestorePlan) Apply(ctx context.Context, confirm bool) error {
 		if err != nil {
 			return err
 		}
-		if !sameSnapshot(current, p.current[item.TargetPath]) {
+		if expected, ok := p.baseline[item.TargetPath]; ok {
+			if !matchesPersistedSnapshot(current, expected) {
+				return fmt.Errorf("%w: %s", ErrRestoreChanged, item.TargetPath)
+			}
+		} else if !sameSnapshot(current, p.current[item.TargetPath]) {
 			return fmt.Errorf("%w: %s", ErrRestoreChanged, item.TargetPath)
 		}
 	}
@@ -394,6 +502,7 @@ func PreviewSidecarRestore(ctx context.Context, archivePath, mediaRoot, relative
 	if filter == "." {
 		filter = ""
 	}
+	plan.relativeFile = filter
 	for _, entry := range manifest.Entries {
 		if entry.Role != "sidecar" {
 			return nil, fmt.Errorf("unsupported sidecar entry role %q", entry.Role)
@@ -414,7 +523,7 @@ func PreviewSidecarRestore(ctx context.Context, archivePath, mediaRoot, relative
 			return nil, err
 		}
 		plan.current[target] = snapshot
-		item := RestoreItem{Role: entry.Role, ArchivePath: entry.ArchivePath, RelativePath: entry.RelativePath, TargetPath: target, Size: entry.Size, Action: actionFor(snapshot, stagePath)}
+		item := RestoreItem{Role: entry.Role, ArchivePath: entry.ArchivePath, RelativePath: entry.RelativePath, TargetPath: target, Size: entry.Size, Action: actionFor(snapshot, stagePath, fs.FileMode(entry.Mode))}
 		if snapshot.exists {
 			item.CurrentSize = int64(len(snapshot.data))
 		}
@@ -434,6 +543,56 @@ func PreviewSidecarRestore(ctx context.Context, archivePath, mediaRoot, relative
 	return plan, nil
 }
 
+// SavePreview persists the exact sidecar actions and target snapshots shown by
+// a preview so a later CLI invocation can apply only that reviewed range.
+func (p *SidecarRestorePlan) SavePreview(path string) error {
+	if p == nil || p.stageDir == "" {
+		return ErrRestorePreview
+	}
+	archiveDigest, err := digestFile(p.archivePath)
+	if err != nil {
+		return err
+	}
+	return writePersistedRestorePlan(path, persistedRestorePlan{
+		Version:       restorePlanVersion,
+		Kind:          p.Manifest.Kind,
+		ArchivePath:   absolutePath(p.archivePath),
+		ArchiveDigest: archiveDigest,
+		MediaRoot:     p.mediaRoot,
+		RelativeFile:  p.relativeFile,
+		Manifest:      p.Manifest,
+		Items:         p.Items,
+		Snapshots:     persistedSnapshots(p.current),
+	})
+}
+
+// LoadPreview attaches a persisted sidecar preview baseline to a newly
+// extracted archive while retaining the new target bytes for preservation.
+func (p *SidecarRestorePlan) LoadPreview(path string) error {
+	state, err := readPersistedRestorePlan(path)
+	if err != nil {
+		return err
+	}
+	archiveDigest, err := digestFile(p.archivePath)
+	if err != nil {
+		return err
+	}
+	if state.Kind != "sidecar" || state.Version != restorePlanVersion ||
+		state.ArchivePath != absolutePath(p.archivePath) ||
+		state.ArchiveDigest == "" || state.ArchiveDigest != archiveDigest ||
+		state.MediaRoot != p.mediaRoot || state.RelativeFile != p.relativeFile ||
+		!reflect.DeepEqual(state.Manifest, p.Manifest) {
+		return ErrRestorePreview
+	}
+	baseline, err := baselineMap(state.Snapshots, state.Items)
+	if err != nil {
+		return err
+	}
+	p.Items = state.Items
+	p.baseline = baseline
+	return nil
+}
+
 func (p *SidecarRestorePlan) Apply(ctx context.Context, confirm bool) error {
 	if !confirm {
 		return ErrConfirmationRequired
@@ -449,7 +608,11 @@ func (p *SidecarRestorePlan) Apply(ctx context.Context, confirm bool) error {
 		if err != nil {
 			return err
 		}
-		if !sameSnapshot(current, p.current[item.TargetPath]) {
+		if expected, ok := p.baseline[item.TargetPath]; ok {
+			if !matchesPersistedSnapshot(current, expected) {
+				return fmt.Errorf("%w: %s", ErrRestoreChanged, item.TargetPath)
+			}
+		} else if !sameSnapshot(current, p.current[item.TargetPath]) {
 			return fmt.Errorf("%w: %s", ErrRestoreChanged, item.TargetPath)
 		}
 	}
@@ -504,6 +667,12 @@ func collectTree(root, current, prefix, role string) ([]sourceFile, error) {
 			return err
 		}
 		if entry.IsDir() {
+			if path != root && isPreservationPath(root, path) {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if isPreservationPath(root, path) {
 			return nil
 		}
 		if entry.Type()&os.ModeSymlink != 0 {
@@ -553,6 +722,9 @@ func collectSidecars(root string, paths []string) ([]sourceFile, error) {
 			return nil, err
 		}
 		if info.IsDir() {
+			if isPreservationPath(root, path) {
+				continue
+			}
 			items, walkErr := collectSidecarsTree(root, path)
 			if walkErr != nil {
 				return nil, walkErr
@@ -569,6 +741,9 @@ func collectSidecars(root string, paths []string) ([]sourceFile, error) {
 		if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
 			return nil, fmt.Errorf("sidecar path is not a regular file: %s", raw)
 		}
+		if isPreservationPath(root, path) {
+			continue
+		}
 		if !isSidecar(path) {
 			continue
 		}
@@ -584,12 +759,18 @@ func collectSidecars(root string, paths []string) ([]sourceFile, error) {
 }
 
 func collectSidecarsTree(root, start string) ([]sourceFile, error) {
+	if isPreservationPath(root, start) {
+		return nil, nil
+	}
 	var files []sourceFile
 	err := filepath.WalkDir(start, func(path string, entry fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
 		if entry.IsDir() {
+			if isPreservationPath(root, path) {
+				return filepath.SkipDir
+			}
 			return nil
 		}
 		if entry.Type()&os.ModeSymlink != 0 {
@@ -972,12 +1153,12 @@ func sameSnapshot(a, b fileSnapshot) bool {
 	return string(a.data) == string(b.data)
 }
 
-func actionFor(snapshot fileSnapshot, staged string) string {
+func actionFor(snapshot fileSnapshot, staged string, mode fs.FileMode) string {
 	if !snapshot.exists {
 		return "create"
 	}
 	data, err := os.ReadFile(staged)
-	if err == nil && string(data) == string(snapshot.data) {
+	if err == nil && mode.Perm() == snapshot.mode.Perm() && string(data) == string(snapshot.data) {
 		return "unchanged"
 	}
 	return "replace"
@@ -1052,16 +1233,195 @@ func isSidecar(path string) bool {
 	}
 }
 
+func isPreservationPath(root, path string) bool {
+	rel, err := filepath.Rel(root, path)
+	if err != nil || rel == "." || !isLocalRelative(rel) {
+		return false
+	}
+	for _, part := range strings.Split(rel, string(filepath.Separator)) {
+		if strings.HasPrefix(part, ".mediagrap-sidecar-backup-") ||
+			strings.HasPrefix(part, ".mediagrap-restore-backup-") ||
+			strings.HasPrefix(part, configPlanPrefix) || strings.HasPrefix(part, sidecarPlanPrefix) {
+			return true
+		}
+	}
+	return false
+}
+
 func isLocalRelative(path string) bool {
 	path = filepath.Clean(path)
 	return path != "." && path != ".." && !filepath.IsAbs(path) && !strings.HasPrefix(path, ".."+string(filepath.Separator))
 }
 
 func isWithin(path, root string) bool {
-	path, _ = filepath.Abs(filepath.Clean(path))
-	root, _ = filepath.Abs(filepath.Clean(root))
+	path, pathErr := canonicalPath(path)
+	root, rootErr := canonicalPath(root)
+	if pathErr != nil || rootErr != nil {
+		return false
+	}
 	rel, err := filepath.Rel(root, path)
 	return err == nil && (rel == "." || isLocalRelative(rel))
+}
+
+func canonicalPath(path string) (string, error) {
+	absPath, err := filepath.Abs(filepath.Clean(path))
+	if err != nil {
+		return "", err
+	}
+	missing := make([]string, 0, 4)
+	current := absPath
+	for {
+		if _, statErr := os.Lstat(current); statErr == nil {
+			resolved, evalErr := filepath.EvalSymlinks(current)
+			if evalErr != nil {
+				return "", evalErr
+			}
+			resolved, err = filepath.Abs(filepath.Clean(resolved))
+			if err != nil {
+				return "", err
+			}
+			for i := len(missing) - 1; i >= 0; i-- {
+				resolved = filepath.Join(resolved, missing[i])
+			}
+			return filepath.Clean(resolved), nil
+		} else if !errors.Is(statErr, os.ErrNotExist) {
+			return "", statErr
+		}
+		next := filepath.Dir(current)
+		if next == current {
+			return "", os.ErrNotExist
+		}
+		missing = append(missing, filepath.Base(current))
+		current = next
+	}
+}
+
+func writePersistedRestorePlan(path string, state persistedRestorePlan) error {
+	if strings.TrimSpace(path) == "" {
+		return ErrRestorePreview
+	}
+	data, err := json.MarshalIndent(state, "", "  ")
+	if err != nil {
+		return err
+	}
+	path = filepath.Clean(path)
+	if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
+		return err
+	}
+	temp, err := os.CreateTemp(filepath.Dir(path), ".mediagrap-plan-*.tmp")
+	if err != nil {
+		return err
+	}
+	tempName := temp.Name()
+	defer os.Remove(tempName)
+	if err := temp.Chmod(0o600); err != nil {
+		temp.Close()
+		return err
+	}
+	if _, err := temp.Write(data); err != nil {
+		temp.Close()
+		return err
+	}
+	if err := temp.Sync(); err != nil {
+		temp.Close()
+		return err
+	}
+	if err := temp.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tempName, path)
+}
+
+func readPersistedRestorePlan(path string) (persistedRestorePlan, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return persistedRestorePlan{}, ErrRestorePreview
+		}
+		return persistedRestorePlan{}, err
+	}
+	var state persistedRestorePlan
+	if err := json.Unmarshal(data, &state); err != nil {
+		return persistedRestorePlan{}, fmt.Errorf("read restore preview: %w", err)
+	}
+	return state, nil
+}
+
+func persistedSnapshots(current map[string]fileSnapshot) []persistedSnapshot {
+	paths := make([]string, 0, len(current))
+	for path := range current {
+		paths = append(paths, path)
+	}
+	sort.Strings(paths)
+	result := make([]persistedSnapshot, 0, len(paths))
+	for _, path := range paths {
+		snapshot := current[path]
+		item := persistedSnapshot{TargetPath: path, Exists: snapshot.exists, Mode: uint32(snapshot.mode.Perm())}
+		if snapshot.exists {
+			item.Size = int64(len(snapshot.data))
+			item.Digest = digestBytes(snapshot.data)
+		}
+		result = append(result, item)
+	}
+	return result
+}
+
+func baselineMap(snapshots []persistedSnapshot, items []RestoreItem) (map[string]persistedSnapshot, error) {
+	if len(snapshots) != len(items) {
+		return nil, ErrRestorePreview
+	}
+	result := make(map[string]persistedSnapshot, len(snapshots))
+	for _, snapshot := range snapshots {
+		if snapshot.TargetPath == "" {
+			return nil, ErrRestorePreview
+		}
+		if _, exists := result[snapshot.TargetPath]; exists {
+			return nil, ErrRestorePreview
+		}
+		result[snapshot.TargetPath] = snapshot
+	}
+	for _, item := range items {
+		if _, exists := result[item.TargetPath]; !exists {
+			return nil, ErrRestorePreview
+		}
+	}
+	return result, nil
+}
+
+func matchesPersistedSnapshot(snapshot fileSnapshot, expected persistedSnapshot) bool {
+	if snapshot.exists != expected.Exists || uint32(snapshot.mode.Perm()) != expected.Mode {
+		return false
+	}
+	if !snapshot.exists {
+		return true
+	}
+	return int64(len(snapshot.data)) == expected.Size && digestBytes(snapshot.data) == expected.Digest
+}
+
+func digestBytes(data []byte) string {
+	digest := sha256.Sum256(data)
+	return hex.EncodeToString(digest[:])
+}
+
+func digestFile(path string) (string, error) {
+	input, err := os.Open(path)
+	if err != nil {
+		return "", err
+	}
+	defer input.Close()
+	hasher := sha256.New()
+	if _, err := io.Copy(hasher, input); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(hasher.Sum(nil)), nil
+}
+
+func absolutePath(path string) string {
+	absolute, err := filepath.Abs(filepath.Clean(path))
+	if err != nil {
+		return filepath.Clean(path)
+	}
+	return absolute
 }
 
 func randomSuffix() string {
