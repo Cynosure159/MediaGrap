@@ -29,6 +29,7 @@ type TVRecord struct {
 	Cast          []Person           `json:"cast"`
 	Seasons       []TVSeasonDetails  `json:"seasons"`
 	Episodes      []TVEpisodeDetails `json:"episodes"`
+	LockedFields  []string           `json:"lockedFields"`
 	UpdatedAt     string             `json:"updatedAt"`
 }
 
@@ -44,6 +45,21 @@ func (s *Service) SearchTV(ctx context.Context, query string, year *int) ([]Cand
 		return nil, errors.New("TV metadata provider is unavailable")
 	}
 	return provider.SearchTV(ctx, strings.TrimSpace(query), year)
+}
+
+// SelectTV replaces matched metadata without writing files. The normal
+// candidate click path calls SelectTVAndWrite and keeps its immediate NFO
+// publication behavior.
+func (s *Service) SelectTV(ctx context.Context, showID int64, providerID string, seasons []int) (TVRecord, error) {
+	record, err := s.fetchTVShow(ctx, showID, providerID, seasons)
+	if err != nil {
+		return TVRecord{}, err
+	}
+	saved, err := s.repo.ReplaceTVRecord(ctx, record)
+	if err != nil {
+		return TVRecord{}, err
+	}
+	return saved, nil
 }
 
 func (s *Service) fetchTVShow(ctx context.Context, showID int64, providerID string, seasons []int) (TVRecord, error) {
@@ -266,5 +282,32 @@ func normalizedTV(record TVRecord) TVRecord {
 	if record.Episodes == nil {
 		record.Episodes = []TVEpisodeDetails{}
 	}
+	if record.LockedFields == nil {
+		record.LockedFields = []string{}
+	}
 	return record
+}
+
+// TVCandidateComparison is a read-only view of the current local draft and
+// provider search results. Selecting a candidate continues to use the normal
+// immediate replacement and NFO write path.
+type TVCandidateComparison struct {
+	Local        TVRecord    `json:"local"`
+	LockedFields []string    `json:"lockedFields"`
+	Items        []Candidate `json:"items"`
+}
+
+func (s *Service) CompareTVCandidates(ctx context.Context, showID int64, query string, year *int) (TVCandidateComparison, error) {
+	local, err := s.TVRecord(ctx, showID)
+	if err != nil {
+		return TVCandidateComparison{}, err
+	}
+	items, err := s.SearchTV(ctx, query, year)
+	if err != nil {
+		return TVCandidateComparison{}, err
+	}
+	if items == nil {
+		items = []Candidate{}
+	}
+	return TVCandidateComparison{Local: local, LockedFields: append([]string(nil), local.LockedFields...), Items: items}, nil
 }

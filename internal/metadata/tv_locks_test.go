@@ -1,0 +1,65 @@
+package metadata
+
+import (
+	"context"
+	"os"
+	"strings"
+	"testing"
+)
+
+func TestTVLocksPreserveProviderFieldsAndRejectReadOnlyDirectWrite(t *testing.T) {
+	batch, _, db, root := newTVBatchFixture(t, 1)
+	service := batch.metadata
+	year := 2024
+	providerYear := 2025
+	service.provider = staticTVProvider{details: TVDetails{
+		Candidate: Candidate{ID: "42", Title: "Provider title", OriginalTitle: "Provider original", Year: &providerYear, Overview: "Provider plot"},
+		Network:   "Provider network",
+		Genres:    []string{"Provider genre"},
+	}}
+	locked := TVRecord{ShowID: 1, Provider: "tmdb", ProviderID: "old", Title: "Saved title", OriginalTitle: "Saved original", Year: &year, Overview: "Saved plot", Genres: []string{"Saved genre"}, Network: "Saved network", LockedFields: []string{"title", "overview"}}
+	if _, err := service.SaveTV(t.Context(), locked); err != nil {
+		t.Fatal(err)
+	}
+	selected, err := service.SelectTV(t.Context(), 1, "42", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if selected.Title != "Saved title" || selected.Overview != "Saved plot" || selected.Network != "Provider network" || len(selected.LockedFields) != 2 {
+		t.Fatalf("provider replacement ignored TV locks: %+v", selected)
+	}
+	if _, err := service.SelectTVAndWrite(t.Context(), 1, "42", nil, []TVNFOInput{{MediaItemID: 1, Kind: "show", TargetPath: root + "/Show/tvshow.nfo"}}, false, func(string) bool { return true }); err == nil {
+		t.Fatal("read-only direct TV write was accepted")
+	}
+	var lockJSON string
+	if err := db.QueryRow(`SELECT locked_fields_json FROM tv_metadata WHERE show_id=1`).Scan(&lockJSON); err != nil || lockJSON != `["title","overview"]` {
+		t.Fatalf("locks not persisted: %s %v", lockJSON, err)
+	}
+}
+
+func TestTVSeasonJobHonorsLockedEpisodes(t *testing.T) {
+	f := newTVJobFixture(t, 1)
+	f.exec(t, `INSERT INTO tv_episode_metadata(show_id,season_number,episode_number,title,overview) VALUES(1,1,1,'Local episode','Local plot')`)
+	f.exec(t, `UPDATE tv_metadata SET locked_fields_json='["episodes"]' WHERE show_id=1`)
+	f.p.fetch = func(_ context.Context) ([]TVEpisodeDetails, error) {
+		return []TVEpisodeDetails{{SeasonNumber: 1, EpisodeNumber: 1, Title: "Provider episode", Overview: "Provider plot"}}, nil
+	}
+	result := f.enqueue(t)
+	if err := f.run(t, result.Job.ID, func(int, string) {}); err != nil {
+		t.Fatal(err)
+	}
+	var title, overview string
+	if err := f.db.QueryRow(`SELECT title,overview FROM tv_episode_metadata WHERE show_id=1 AND season_number=1 AND episode_number=1`).Scan(&title, &overview); err != nil {
+		t.Fatal(err)
+	}
+	if title != "Local episode" || overview != "Local plot" {
+		t.Fatalf("locked episode metadata changed: %q %q", title, overview)
+	}
+	data, err := os.ReadFile(f.root + "/Show/Season 01/Show.S01E01.nfo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(data), "Local episode") || strings.Contains(string(data), "Provider episode") {
+		t.Fatalf("locked episode NFO used provider data: %s", data)
+	}
+}

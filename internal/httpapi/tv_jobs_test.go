@@ -27,7 +27,7 @@ func (tvJobHTTPProvider) Movie(context.Context, string) (metadata.Details, error
 	return metadata.Details{}, nil
 }
 func (tvJobHTTPProvider) SearchTV(context.Context, string, *int) ([]metadata.Candidate, error) {
-	return nil, nil
+	return []metadata.Candidate{{ID: "42", Title: "Synthetic provider"}}, nil
 }
 func (tvJobHTTPProvider) TV(_ context.Context, id string) (metadata.TVDetails, error) {
 	if id == "offline" {

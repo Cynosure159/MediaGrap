@@ -99,6 +99,7 @@ type MetadataService interface {
 	QueueTVArtwork(ctx context.Context, id string, allowed func(string) bool) (metadata.TVArtworkPlan, error)
 	RetryTVArtworkIndex(ctx context.Context, id string) (metadata.TVArtworkPlan, error)
 	SearchTV(ctx context.Context, query string, year *int) ([]metadata.Candidate, error)
+	CompareTVCandidates(ctx context.Context, showID int64, query string, year *int) (metadata.TVCandidateComparison, error)
 	TVRecord(ctx context.Context, showID int64) (metadata.TVRecord, error)
 	TVTracking(ctx context.Context, showID int64) (metadata.TVTrackingSummary, error)
 	RefreshTVTracking(ctx context.Context, showID int64) (metadata.TVTrackingSummary, error)

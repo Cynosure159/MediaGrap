@@ -290,6 +290,22 @@ func (s *TVJobService) executeTarget(ctx context.Context, job jobs.Job, b tvJobS
 	if t.Kind == "episode" && !found {
 		return fail("episode_unavailable")
 	}
+	if t.Kind == "episode" && tvFieldLocked(b.LockedFields, "episodes") {
+		var current TVEpisodeDetails
+		var runtime sql.NullInt64
+		err = s.db.QueryRowContext(ctx, `SELECT season_number,episode_number,title,overview,air_date,runtime_minutes,still_url FROM tv_episode_metadata WHERE show_id=? AND season_number=? AND episode_number=?`, b.ShowID, b.Season, t.EpisodeNumber).Scan(&current.SeasonNumber, &current.EpisodeNumber, &current.Title, &current.Overview, &current.AirDate, &runtime, &current.StillURL)
+		if errors.Is(err, sql.ErrNoRows) {
+			return fail("episode_locked_unavailable")
+		}
+		if err != nil {
+			return fail("episode_locked_unavailable")
+		}
+		if runtime.Valid {
+			value := int(runtime.Int64)
+			current.RuntimeMinutes = &value
+		}
+		ep, found = current, true
+	}
 	record := TVRecord{Episodes: []TVEpisodeDetails{ep}}
 	if t.Kind == "season" {
 		season := TVSeasonDetails{SeasonNumber: b.Season}
@@ -401,7 +417,7 @@ func (s *TVJobService) persistIntent(ctx context.Context, job jobs.Job, b tvJobS
 	if err = s.checkDatabase(ctx, tx, b, &t.snapshot); err != nil {
 		return err
 	}
-	if t.Kind == "episode" {
+	if t.Kind == "episode" && !tvFieldLocked(b.LockedFields, "episodes") {
 		_, err = tx.ExecContext(ctx, `INSERT INTO tv_episode_metadata(show_id,season_number,episode_number,title,overview,air_date,runtime_minutes,still_url) VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(show_id,season_number,episode_number) DO UPDATE SET title=excluded.title,overview=excluded.overview,air_date=excluded.air_date,runtime_minutes=excluded.runtime_minutes,still_url=excluded.still_url`, b.ShowID, b.Season, t.EpisodeNumber, ep.Title, ep.Overview, ep.AirDate, ep.RuntimeMinutes, ep.StillURL)
 		if err != nil {
 			return err

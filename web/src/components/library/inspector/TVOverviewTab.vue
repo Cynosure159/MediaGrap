@@ -1,13 +1,13 @@
 <script setup lang="ts">
 import { formatFileSize } from "./formatFileSize"
 import { computed } from 'vue'
-import type { TVEditFields, MediaInspection, TVShowDetail, TVEpisode, TVSelection, TVTrackingSummary } from '@/api/types'
-import TVTrackingPanel from './TVTrackingPanel.vue'
+import type { TVEditFields, MediaInspection, TVShowDetail, TVEpisode, TVSelection } from '@/api/types'
+import MovieFieldLock from './MovieFieldLock.vue'
 
 const props = withDefaults(defineProps<{
   selection: TVSelection | null
   detail: TVShowDetail
-  draft: TVEditFields
+  draft: TVEditFields & { lockedFields: string[] }
   saving: boolean
   isEditing: boolean
   selectedUnitEpisode: TVEpisode | null
@@ -20,28 +20,23 @@ const props = withDefaults(defineProps<{
   inspectionLoading?: boolean
   inspectionError?: string | null
   labels: Record<string, string>
-  tracking?: TVTrackingSummary
-  trackingRefreshing?: boolean
-  canRefreshTracking?: boolean
-  trackingError?: string | null
+  locksDisabled?: boolean
 }>(), {
   inspection: null,
   inspectionLoading: false,
   inspectionError: null,
-  tracking: undefined,
-  trackingRefreshing: false,
-  canRefreshTracking: false,
-  trackingError: null,
+  locksDisabled: false,
 })
 
 const emit = defineEmits<{
   (e: 'update:overview', value: string): void
   (e: 'update:selectedEpisodeId', id: number): void
   (e: 'selectEpisode', episode: TVEpisode): void
-  (e: 'refreshTracking'): void
+  (e: 'toggleLock', field: string): void
 }>()
 
 const metadata = computed(() => props.detail.metadata)
+const lockedFields = computed(() => props.draft.lockedFields || [])
 const overview = computed({
   get: () => props.draft.overview,
   set: (value: string) => emit('update:overview', value),
@@ -54,7 +49,7 @@ function formatEpisodeCode(ep: TVEpisode): string {
 }
 
 function episodeTitle(ep: TVEpisode): string {
-  const remote = metadata.value.episodes.find(
+  const remote = metadata.value.episodes?.find(
     item => item.seasonNumber === ep.seasonNumber && item.episodeNumber === ep.episodeStart
   )
   return remote?.title || ep.titleHint || ep.relativePath.split('/').pop() || ''
@@ -65,7 +60,7 @@ function seasonName(number: number) {
 }
 
 function nfoState(ep: TVEpisode): string {
-  return ep.sidecars.some(sidecar => sidecar.kind === 'nfo' && sidecar.valid !== false) ? (props.labels.nfoFound || 'NFO Present') : (props.labels.nfoMissing || 'NFO Missing')
+  return ep.sidecars.some(sidecar => sidecar.kind === 'nfo') ? (props.labels.nfoFound || 'NFO Present') : (props.labels.nfoMissing || 'NFO Missing')
 }
 
 const streamSummary = computed(() => {
@@ -80,15 +75,6 @@ const streamSummary = computed(() => {
 
 <template>
   <section class="overview-view">
-    <TVTrackingPanel
-      :tracking="tracking"
-      :labels="labels"
-      :refreshing="trackingRefreshing"
-      :can-refresh="canRefreshTracking"
-      :error="trackingError"
-      @refresh="emit('refreshTracking')"
-    />
-
     <!-- Seasons & Episodes Section -->
     <div v-if="selection?.kind !== 'episode' && !isEditing" class="seasons-container">
       <div class="seasons-header-title">
@@ -149,14 +135,14 @@ const streamSummary = computed(() => {
       <div class="details-container">
         <div v-if="!selectedUnitEpisode && !isEditing" class="meta-blocks-grid">
           <div class="meta-card">
-            <span class="card-label-caps">{{ labels.releaseDate || '首播年份' }}</span>
+            <div class="card-label-with-lock"><span class="card-label-caps">{{ labels.releaseDate || '首播年份' }}</span><MovieFieldLock field="year" :field-label="labels.releaseDate || 'Year'" :locked-fields="lockedFields" :disabled="!isEditing || locksDisabled" :labels="labels" @toggle="emit('toggleLock', $event)" /></div>
             <div class="meta-val font-code">
               {{ metadata.year ?? detail.show.yearHint ?? '—' }}
             </div>
           </div>
 
           <div class="meta-card">
-            <span class="card-label-caps">{{ labels.genres || '类型' }}</span>
+            <div class="card-label-with-lock"><span class="card-label-caps">{{ labels.genres || '类型' }}</span><MovieFieldLock field="genres" :field-label="labels.genres || 'Genres'" :locked-fields="lockedFields" :disabled="!isEditing || locksDisabled" :labels="labels" @toggle="emit('toggleLock', $event)" /></div>
             <div class="genres-pills-list">
               <span v-for="g in metadata.genres" :key="g" class="genre-tag-pill">
                 {{ g }}
@@ -168,14 +154,14 @@ const streamSummary = computed(() => {
           </div>
 
           <div class="meta-card">
-            <span class="card-label-caps">NETWORK / 平台</span>
+            <div class="card-label-with-lock"><span class="card-label-caps">NETWORK / 平台</span><MovieFieldLock field="network" field-label="Network" :locked-fields="lockedFields" :disabled="!isEditing || locksDisabled" :labels="labels" @toggle="emit('toggleLock', $event)" /></div>
             <div class="meta-val meta-val-highlight">
               {{ metadata.network || '—' }}
             </div>
           </div>
 
           <div class="meta-card">
-            <span class="card-label-caps">STATUS / 连载状态</span>
+            <div class="card-label-with-lock"><span class="card-label-caps">STATUS / 连载状态</span><MovieFieldLock field="status" field-label="Status" :locked-fields="lockedFields" :disabled="!isEditing || locksDisabled" :labels="labels" @toggle="emit('toggleLock', $event)" /></div>
             <div class="meta-val">
               {{ metadata.status || '—' }}
             </div>
@@ -192,7 +178,7 @@ const streamSummary = computed(() => {
         <div class="plot-card">
           <div class="plot-box">
             <div class="plot-header">
-              <span class="card-label-caps">{{ labels.plotSummary || '剧情简介' }}</span>
+            <div class="plot-header-title"><span class="card-label-caps">{{ labels.plotSummary || '剧情简介' }}</span><MovieFieldLock field="overview" :field-label="labels.plotSummary || 'Overview'" :locked-fields="lockedFields" :disabled="!isEditing || locksDisabled" :labels="labels" @toggle="emit('toggleLock', $event)" /></div>
             </div>
             <p v-if="!isEditing" class="plot-paragraph">
               {{ draft.overview || labels.noOverview || '暂无剧情简介。' }}
@@ -608,5 +594,6 @@ const streamSummary = computed(() => {
 }
 
 .ep-title-main { background: transparent; padding: 0; border: 0; font: inherit; text-align: start; color: var(--on-surface); cursor: pointer; }
+.card-label-with-lock, .plot-header-title { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 @media (max-width: 760px) { .ep-directory { display: none; } }
 </style>

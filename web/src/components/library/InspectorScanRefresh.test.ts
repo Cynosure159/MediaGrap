@@ -57,6 +57,7 @@ describe.each(["movie", "TV"] as const)("%s scan refresh", (kind) => {
       exists: false,
       targetPath: "",
     });
+    vi.mocked(api.saveTVMetadata).mockResolvedValue(record().metadata as never);
     const wrapper = shallowMount(
       kind === "movie" ? MovieInspector : TVShowInspector,
       {

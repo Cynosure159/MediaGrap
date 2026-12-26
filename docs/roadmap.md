@@ -12,6 +12,7 @@ Product priorities: **Data safety → Low resource use → Smooth desktop & mobi
 - Movie and TV NFO comparisons, stale preview detection and individual file retries after a library save.
 - Previewable artwork writes and movie/TV rename templates with optional affixes. Rename previews show subtitle suffixes, multi-episode ranges and files carried by folder moves. Background jobs report per-path results.
 - Background TV season scrape-and-write jobs with per-target status, cancellation, and failed-only retry.
+- Read-only TV candidate comparison, persisted TV field locks, and missing-only batch NFO/artwork fill with preview conflicts, selected enqueue, cancellation, failed-only retry, and review links.
 - Persisted job queue with SSE updates, scheduled scans, outbound proxies, Webhooks, and source-scoped MCP automation with browser approval for movie file plans.
 - Offline config backups and restore previews include SQLite WAL state, the separately mounted Webhook key, source/lock/job verification, and the recorded image build. Sidecar archives keep NFO/artwork separate and require an inspected, explicit per-file restore confirmation.
 - Fresh instances require a mode `0600` one-time setup credential before the first administrator can be created.
@@ -27,9 +28,9 @@ Product priorities: **Data safety → Low resource use → Smooth desktop & mobi
 ## Next workflow improvements
 
 - **TV missing-episode tracking**: Compare local files against matched provider episode lists (handling specials and multi-episode files cleanly).
-- **Broader TV editing & locks**: Field-by-field metadata diff/merge, TV field locks, and controlled raw NFO XML editing with validation.
+- **Broader TV editing**: Field-by-field metadata diff/merge and controlled raw NFO XML editing with validation.
 - **Artwork & cast ergonomics**: Safe local artwork upload/crop, richer cast editing/ordering, and bounded local portrait downloads.
-- **Batch ergonomics**: Expand batch operations without weakening preview, conflict, or permission checks.
+- **Batch ergonomics**: Extend missing-only batch targets beyond TV show NFO/poster/fanart without weakening preview, conflict, or permission checks.
 
 ## Operations & integrations
 

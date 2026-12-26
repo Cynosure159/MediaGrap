@@ -136,6 +136,25 @@ Once a TV show is matched to TMDb:
 | `GET /api/v1/tv/scrape-jobs/{jobId}` | Returns full job details and per-target results |
 | `POST /api/v1/tv/scrape-jobs/{jobId}/retry-failed` | `202`, requeues only eligible `failed` targets |
 
+### TV candidate comparison and missing-only batch fill
+
+`GET /api/v1/tv/shows/{id}/candidate-comparison` is a read-only comparison of the saved local TV record, its `lockedFields`, and provider search results. It does not change metadata or files. Selecting a candidate from the normal picker keeps the existing immediate metadata replacement and NFO write behavior.
+
+`POST /api/v1/tv/shows/{id}/metadata` saves the edited TV fields and explicit `lockedFields` to the local database. Provider replacement and season synchronization honor those locks.
+
+Batch fill uses a separate preview and persisted job flow:
+
+| Endpoint | Behavior |
+| --- | --- |
+| `POST /api/v1/tv/batch-plans` | Preview `{ "targets": [{"showId": 1, "scope": "show|season|episode", "seasonNumber": 1, "episodeId": 2, "nfo": true, "artworkKinds": ["poster", "fanart"]}] }`; returns relative target paths, executable targets, and conflicts. |
+| `GET /api/v1/tv/batch-plans/{planId}` | Reloads the persisted preview and current per-target decisions. |
+| `POST /api/v1/tv/batch-plans/{planId}/enqueue` | Confirms selected `targetIds` and queues only those executable missing targets. Omitted target IDs remain out of the job. |
+| `GET /api/v1/tv/batch-jobs/{jobId}` | Returns counts and each target status. |
+| `POST /api/v1/tv/batch-jobs/{jobId}/retry-failed` | Requeues only safely failed targets. Successful and `needs_review` targets are never replayed. |
+| `GET /api/v1/tv/batch-jobs/{jobId}/targets/{targetId}/review` | Returns the persisted target result for manual inspection. |
+
+The first batch fills only missing regular NFO and show poster/fanart files. Existing regular files are omitted from the executable range. Symlinks, non-regular targets, read-only directories, unmatched shows, changed targets, and unavailable artwork are shown as conflicts or failures. Cancellation keeps completed writes. A publication or result error whose filesystem effect cannot be classified becomes `needs_review` and exposes a review link. A restart marks in-flight targets `needs_review`; completed targets remain succeeded.
+
 Cancellation uses `POST /api/v1/jobs/{id}/cancel`. Browser session + CSRF are required for all POST calls.
 
 ## Artwork

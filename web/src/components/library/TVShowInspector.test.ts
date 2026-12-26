@@ -35,6 +35,9 @@ describe('TVShowInspector background season jobs', () => {
     vi.useFakeTimers()
     vi.spyOn(api, 'tvShowDetail').mockResolvedValue(structuredClone(detail))
     vi.spyOn(api, 'tvNfoRaw').mockResolvedValue({ exists: false, targetPath: '', content: '' })
+    vi.spyOn(api, 'saveTVMetadata').mockResolvedValue(detail.metadata as never)
+    vi.spyOn(api, 'saveTVRecordMetadata').mockResolvedValue(detail.metadata)
+    vi.spyOn(api, 'previewTVNfoPlans').mockResolvedValue({ items: [] })
     vi.spyOn(api, 'tvSeasonJobs').mockResolvedValue({ items: [] })
     vi.spyOn(api, 'tvSeasonJob').mockResolvedValue(running)
     vi.spyOn(api, 'enqueueTVSeasonJob').mockResolvedValue(running)
@@ -268,6 +271,21 @@ describe('TVShowInspector background season jobs', () => {
     await wrapper.setProps({ selection: { kind: 'season', showId: 1, seasonNumber: 0 } })
     await flushPromises()
     expect(wrapper.get<HTMLInputElement>('.edit-title-input').element.value).toBe('Unpublished season')
+  })
+
+  it('submits TV field locks with the metadata save', async () => {
+    await open()
+    await heroButton(wrapper, labels.edit).trigger('click')
+    const lock = wrapper.findAll('button').find(button => button.attributes('aria-label')?.startsWith(labels.movieFieldLock))
+    expect(lock).toBeDefined()
+    await lock!.trigger('click')
+    const draft = wrapper.getComponent(TVOverviewTab).props('draft')
+    expect(draft.lockedFields.length).toBe(1)
+    const expectedLocks = [...draft.lockedFields]
+    await heroButton(wrapper, labels.saveToLibrary).trigger('click')
+    await flushPromises()
+    expect(api.saveTVRecordMetadata).toHaveBeenCalled()
+    expect(vi.mocked(api.saveTVRecordMetadata).mock.calls.at(-1)?.[2].lockedFields).toEqual(expectedLocks)
   })
 
   it('blocks background writes for a bookmarked season absent from initial details', async () => {

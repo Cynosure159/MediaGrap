@@ -1,8 +1,11 @@
 package httpapi
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"path/filepath"
 	"strconv"
@@ -20,6 +23,46 @@ type tvEditRequest struct {
 }
 
 func (s *server) saveTVMetadata(w http.ResponseWriter, r *http.Request) {
+	body, err := io.ReadAll(r.Body)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_tv_metadata", "Unable to read TV metadata")
+		return
+	}
+	var marker struct {
+		Kind *string `json:"kind"`
+	}
+	if err := json.Unmarshal(body, &marker); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_tv_metadata", "Invalid TV metadata")
+		return
+	}
+	if marker.Kind == nil {
+		if _, ok := s.requireSession(w, r, true); !ok {
+			return
+		}
+		id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+		if err != nil || id < 1 {
+			writeError(w, http.StatusBadRequest, "invalid_show", "Invalid TV show id")
+			return
+		}
+		if _, err := s.library.TVShow(r.Context(), id); err != nil {
+			writeError(w, http.StatusNotFound, "show_not_found", "TV show not found")
+			return
+		}
+		var record metadata.TVRecord
+		if err := json.Unmarshal(body, &record); err != nil {
+			writeError(w, http.StatusBadRequest, "invalid_tv_metadata", "Invalid TV metadata")
+			return
+		}
+		record.ShowID = id
+		saved, err := s.metadata.SaveTV(r.Context(), record)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "tv_metadata_save_failed", err.Error())
+			return
+		}
+		writeJSON(w, http.StatusOK, saved)
+		return
+	}
+	r.Body = io.NopCloser(bytes.NewReader(body))
 	edit, input, ok := s.tvEditRequest(w, r, false)
 	if !ok {
 		return

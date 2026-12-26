@@ -2,6 +2,7 @@
 import { computed } from 'vue'
 import InspectorHero from './InspectorHero.vue'
 import TechSpecGrid from './TechSpecGrid.vue'
+import MovieFieldLock from './MovieFieldLock.vue'
 import type { MediaInspection, TVEpisode, TVSelection, TVShowDetail } from '@/api/types'
 
 const props = withDefaults(defineProps<{
@@ -17,12 +18,16 @@ const props = withDefaults(defineProps<{
   inspection?: MediaInspection | null
   inspectionLoading?: boolean
   inspectionError?: string | null
+  lockedFields?: string[]
   labels: Record<string, string>
 }>(), {
   inspection: null,
   inspectionLoading: false,
   inspectionError: null,
+  lockedFields: () => [],
 })
+
+const emit = defineEmits<{ toggleLock: [field: string] }>()
 
 const title = defineModel<string>('title', { required: true })
 const metadata = computed(() => props.detail.metadata)
@@ -51,7 +56,7 @@ const techSpecs = computed(() => {
 
 const episodeMetadata = computed(() => {
   const episode = props.selectedUnitEpisode
-  return episode && metadata.value.episodes.find(item =>
+  return episode && metadata.value.episodes?.find(item =>
     item.seasonNumber === episode.seasonNumber && item.episodeNumber === episode.episodeStart)
 })
 </script>
@@ -71,7 +76,7 @@ const episodeMetadata = computed(() => {
           </p>
         </template>
         <template v-else>
-          <input v-model="title" type="text" class="edit-title-input" :disabled="saving" :aria-label="labels.titlePlaceholder" :placeholder="labels.titlePlaceholder" required />
+          <div class="title-input-row"><input v-model="title" type="text" class="edit-title-input" :disabled="saving" :aria-label="labels.titlePlaceholder" :placeholder="labels.titlePlaceholder" required /><MovieFieldLock field="title" :field-label="labels.titlePlaceholder || 'Title'" :locked-fields="lockedFields" :disabled="!isEditing" :labels="labels" @toggle="emit('toggleLock', $event)" /></div>
         </template>
       </div>
 
@@ -118,6 +123,9 @@ const episodeMetadata = computed(() => {
   min-width: 0;
   flex: 1;
 }
+
+.title-input-row { display: flex; align-items: center; gap: 8px; }
+.title-input-row > input { flex: 1; min-width: 0; }
 
 .title-cluster {
   display: flex;

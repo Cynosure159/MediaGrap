@@ -350,7 +350,56 @@ export interface TVMetadata {
   cast: CastMember[];
   seasons?: (TVEditFields & { seasonNumber: number })[];
   episodes: TVEpisodeMetadata[];
+  lockedFields?: string[];
   updatedAt?: string;
+}
+
+
+export interface TVCandidateComparison {
+  local: TVMetadata;
+  lockedFields: string[];
+  items: Candidate[];
+}
+
+export type TVBatchTargetStatus = "executable" | "conflict" | "pending" | "running" | "succeeded" | "failed" | "needs_review";
+export interface TVBatchTarget {
+  id: number;
+  showId: number;
+  mediaItemId?: number;
+  targetKind: "nfo" | "artwork";
+  assetKind?: string;
+  scope: "show" | "season" | "episode";
+  seasonNumber?: number;
+  episodeNumber?: number;
+  targetPath: string;
+  sourceUrl?: string;
+  status: TVBatchTargetStatus;
+  conflictCode?: string;
+  errorCode?: string;
+  willCreate?: boolean;
+  reviewUrl?: string;
+  metadataSaved?: boolean;
+  nfoWritten?: boolean;
+  imageWritten?: boolean;
+}
+export interface TVBatchPlan {
+  id: string;
+  state: string;
+  sourceId: number;
+  createdAt: string;
+  expiresAt: string;
+  executable: number;
+  conflicts: number;
+  targets: TVBatchTarget[];
+}
+export interface TVBatchJobResult {
+  job: Job;
+  planId: string;
+  sourceId: number;
+  counts: Record<string, number>;
+  needsReview: boolean;
+  retryEligible: boolean;
+  targets: TVBatchTarget[];
 }
 
 export interface TVEpisodeMetadata {

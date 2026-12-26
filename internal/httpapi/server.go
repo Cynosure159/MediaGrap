@@ -31,6 +31,7 @@ type BuildInfo struct {
 
 type RuntimePaths struct {
 	TVJobs              *metadata.TVJobService
+	TVBatch             *metadata.TVBatchService
 	SecureSessionCookie bool
 	Automation          *automation.Service
 	ConfigDir           string
@@ -85,6 +86,7 @@ func NewServer(
 	mux := http.NewServeMux()
 	application.integrationRoutes(mux)
 	application.tvJobRoutes(mux)
+	application.tvBatchRoutes(mux)
 	if application.runtime.MCP != nil {
 		mux.Handle("/mcp", application.runtime.MCP)
 	}
@@ -154,6 +156,7 @@ func NewServer(
 	mux.HandleFunc("GET /api/v1/tv/shows/{id}/tracking", application.getTVTracking)
 	mux.HandleFunc("POST /api/v1/tv/shows/{id}/tracking/refresh", application.refreshTVTracking)
 	mux.HandleFunc("GET /api/v1/tv/shows/{id}/candidates", application.getTVShowCandidates)
+	mux.HandleFunc("GET /api/v1/tv/shows/{id}/candidate-comparison", application.getTVCandidateComparison)
 	mux.HandleFunc("POST /api/v1/tv/shows/{id}/select", application.selectTVShowCandidate)
 	mux.HandleFunc("POST /api/v1/tv/shows/{id}/seasons/{season}/scrape", application.scrapeTVSeason)
 	mux.HandleFunc("POST /api/v1/tv/shows/{id}/seasons/{season}/episodes/{episode}/scrape", application.scrapeTVEpisode)

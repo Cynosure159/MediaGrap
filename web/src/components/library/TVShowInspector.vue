@@ -12,6 +12,8 @@ import MobileEditActions from './inspector/MobileEditActions.vue'
 import InspectorToolbar from './inspector/InspectorToolbar.vue'
 import type { InspectorTab } from '@/router'
 import TVSeasonJobPanel from './inspector/TVSeasonJobPanel.vue'
+import TVCandidateComparison from './inspector/TVCandidateComparison.vue'
+import TVBatchPanel from './inspector/TVBatchPanel.vue'
 import { useTVSeasonJob } from '@/composables/useTVSeasonJob'
 import { logoArtworkKind } from './inspector/logoArtwork'
 import HeroAssetStatus from './inspector/HeroAssetStatus.vue'
@@ -24,7 +26,6 @@ import MovieNfoTab from './inspector/MovieNfoTab.vue'
 import ScraperModal from './ScraperModal.vue'
 import { useInspectorScanRefresh } from '@/composables/useInspectorScanRefresh'
 import { useMediaInspection } from '@/composables/useMediaInspection'
-import { requestTVShowDetail } from '@/composables/tvShowDetailRequest'
 
 const props = defineProps<{
   selection: api.TVSelection | null
@@ -48,6 +49,9 @@ const localActiveTab = shallowRef<InspectorTab>('overview')
 const activeTab = computed(() => props.activeTab ?? localActiveTab.value)
 const seasonPanelOpen = shallowRef(false)
 const showScraperModal = shallowRef(false)
+const showCandidateComparison = shallowRef(false)
+const showBatchPanel = shallowRef(false)
+const candidateComparison = shallowRef<api.TVCandidateComparison | null>(null)
 const selectedEpisodeId = shallowRef<number | null>(null)
 const isEditing = shallowRef(false)
 const isSaving = shallowRef(false)
@@ -55,21 +59,12 @@ const writePlan = shallowRef<api.WritePlan | null>(null)
 const previewOpener = shallowRef<HTMLElement | null>(null)
 const savedMessage = shallowRef('')
 const isLoading = shallowRef(false)
-const trackingRefreshing = shallowRef(false)
-const trackingError = shallowRef<string | null>(null)
-const draftSavePending = shallowRef(false)
 const error = shallowRef<string | null>(null)
 const isLocked = shallowRef(false)
 const availability = shallowRef<'ready' | 'checking' | 'missing' | 'uncertain'>('ready')
 const mutationsBlocked = computed(() => availability.value !== 'ready' || seasonJob.busy.value ||
   (props.selection?.kind === 'season' && (!seasonJob.verified.value || seasonJob.hasActive.value)))
-defineExpose({
-  scrapeBlocked: computed(() => mutationsBlocked.value || isSaving.value || isLoading.value || !!writePlan.value || !detail.value?.writable),
-  isDraftDirty: () => draftIsDirty.value,
-  isDraftSavePending: () => draftSavePending.value,
-  saveDraftToLibrary,
-  discardDraft: cancelEditing,
-})
+defineExpose({ scrapeBlocked: computed(() => mutationsBlocked.value || isSaving.value || isLoading.value || !!writePlan.value || !detail.value?.writable) })
 let selectionGeneration = 0
 let initializingScope = false
 let mutationSequence = 0
@@ -109,6 +104,22 @@ const directWrite = computed(() => {
 
 const seasonName = (number: number) => (props.labels.seasonFormat || 'Season {n}').replace('{n}', String(number))
 const { draft, draftIsDirty, resetDraft, refreshDraft, markSaved } = useTVEditDraft(() => props.selection, () => detail.value, seasonName)
+
+function toggleTVLock(field: string) {
+  draft.value.lockedFields = draft.value.lockedFields.includes(field)
+    ? draft.value.lockedFields.filter(value => value !== field)
+    : [...draft.value.lockedFields, field]
+}
+
+async function openCandidateComparison() {
+  if (!showId.value || isSaving.value) return
+  try {
+    candidateComparison.value = await api.tvCandidateComparison(showId.value, draft.value.title || detail.value?.show.titleHint || '', detail.value?.metadata.year ?? detail.value?.show.yearHint ?? undefined)
+    showCandidateComparison.value = true
+  } catch (caught) {
+    error.value = caught instanceof Error ? caught.message : props.labels.errorApplyCandidate
+  }
+}
 const nfoWarning = computed(() => {
   const selection = props.selection
   return selection && detail.value?.nfoWarnings?.some(item => item.kind === selection.kind &&
@@ -359,7 +370,7 @@ async function loadDetail(id: number, preserveDraft = false) {
   isLoading.value = true
   error.value = null
   try {
-    const result = await requestTVShowDetail(id, undefined, 'inspector')
+    const result = await api.tvShowDetail(id)
     if (disposed || generation !== selectionGeneration || requestSequence !== detailRequestSequence || props.selection?.showId !== id) return
     const selection = props.selection
     availability.value = hasTarget(result, selection) ? 'ready' : 'missing'
@@ -394,7 +405,7 @@ const { retry: retryScanRefresh } = useInspectorScanRefresh(
     const sequence = detailRequestSequence
     availability.value = 'checking'
     try {
-      const result = await requestTVShowDetail(id, signal, 'inspector')
+      const result = await api.tvShowDetail(id, signal)
       if (!isCurrent() || signal.aborted || sequence !== detailRequestSequence || showId.value !== id) return
       if (generation !== selectionGeneration) return
       const missing = !hasTarget(result, selection)
@@ -412,8 +423,7 @@ const { retry: retryScanRefresh } = useInspectorScanRefresh(
           // Keep the editor's metadata, but disclose the latest file set before a direct write.
           detail.value = {
             ...detail.value, show: result.show, episodes: result.episodes, writable: result.writable,
-            writeBlocked: result.writeBlocked,
-            nfoWarnings: result.nfoWarnings, sharedSeasonNumbers: result.sharedSeasonNumbers, tracking: result.tracking,
+            nfoWarnings: result.nfoWarnings, sharedSeasonNumbers: result.sharedSeasonNumbers,
           }
         }
         return
@@ -458,8 +468,6 @@ watch([
   writePlan.value = null
   savedMessage.value = ''
   error.value = null
-  trackingError.value = null
-  trackingRefreshing.value = false
   selectionGeneration++
   if (selection?.kind === 'episode') selectedEpisodeId.value = selection.episodeId
   outcome.value = null
@@ -493,31 +501,10 @@ function selectTab(tab: InspectorTab) {
   emit('selectTab', tab)
 }
 
-async function refreshTracking() {
-  const selection = props.selection
-  const id = showId.value
-  if (!id || selection?.kind !== 'show' || trackingRefreshing.value || isSaving.value || !detail.value) return
-  const generation = selectionGeneration
-  trackingRefreshing.value = true
-  trackingError.value = null
-  try {
-    const tracking = await api.refreshTVTracking(props.csrfToken, id)
-    if (disposed || generation !== selectionGeneration || showId.value !== id) return
-    detail.value = { ...detail.value, tracking }
-    emit('metadataSaved')
-  } catch (caught) {
-    if (disposed || generation !== selectionGeneration) return
-    trackingError.value = caught instanceof Error ? caught.message : props.labels.tvTrackingRefreshFailed || 'Unable to refresh tracking'
-  } finally {
-    if (generation === selectionGeneration) trackingRefreshing.value = false
-  }
-}
-
 function cancelEditing() {
   if (isSaving.value) return
   resetDraft()
   error.value = null
-  trackingError.value = null
   isEditing.value = false
 }
 
@@ -603,7 +590,6 @@ async function submitEdit(action: 'save' | 'preview' | 'apply') {
   const current = () => !disposed && generation === selectionGeneration
   const operation = ++mutationSequence
   isSaving.value = true
-  draftSavePending.value = true
   error.value = null
   savedMessage.value = ''
   try {
@@ -622,7 +608,23 @@ async function submitEdit(action: 'save' | 'preview' | 'apply') {
     outcome.value = null
     const result = plan ? await nfoResult(api.applyNfo(props.csrfToken, plan.id)) : null
     if (result) report(target, result, current())
-    else await api.saveTVMetadata(props.csrfToken, edit)
+    else {
+      const savedLocks = detail.value.metadata.lockedFields || []
+      const locksChanged = savedLocks.length !== draft.value.lockedFields.length ||
+        savedLocks.some((field, index) => field !== draft.value.lockedFields[index])
+      if (locksChanged) {
+        await api.saveTVRecordMetadata(props.csrfToken, selection.showId, {
+          ...detail.value.metadata,
+          showId: selection.showId,
+          title: selection.kind === 'show' ? draft.value.title.trim() : detail.value.metadata.title,
+          overview: selection.kind === 'show' ? draft.value.overview.trim() : detail.value.metadata.overview,
+          lockedFields: [...draft.value.lockedFields],
+          seasons: detail.value.metadata.seasons || [],
+          episodes: detail.value.metadata.episodes || [],
+        })
+      }
+      if (selection.kind !== 'show' || !locksChanged) await api.saveTVMetadata(props.csrfToken, edit)
+    }
     if (disposed) return
     markSaved(selection)
     if (!plan || current() || !props.reportWrite) emit('metadataSaved')
@@ -639,15 +641,8 @@ async function submitEdit(action: 'save' | 'preview' | 'apply') {
     if (plan) void loadNfoRaw()
     error.value = nfoMessage(caught, props.labels)
   } finally {
-    draftSavePending.value = false
     if (!disposed && operation === mutationSequence) isSaving.value = false
   }
-}
-
-async function saveDraftToLibrary(): Promise<boolean> {
-  if (!draftIsDirty.value) return true
-  await submitEdit('save')
-  return !draftIsDirty.value
 }
 
 const seasonPanelProps = computed(() => {
@@ -757,7 +752,9 @@ const canWrite = computed(() => Boolean(detail.value?.writable && !mutationsBloc
           :inspection="inspection"
           :inspection-loading="isInspectionLoading"
           :inspection-error="inspectionError"
+          :locked-fields="draft.lockedFields"
           :labels="labels"
+          @toggle-lock="toggleTVLock"
         >
           <template #actions>
             <span v-if="isEditing && !draft.title.trim()" role="alert">{{ labels.tvTitleRequired }}</span>
@@ -770,7 +767,9 @@ const canWrite = computed(() => Boolean(detail.value?.writable && !mutationsBloc
                 <small v-if="directWrite">{{ directWrite }}</small>
               </button>
               <button v-if="!isEditing" class="btn btn-outline" :disabled="isSaving || mutationsBlocked" @click="startEditing">{{ labels.edit }}</button>
+              <button class="btn btn-outline" :disabled="isSaving || mutationsBlocked" @click="openCandidateComparison">{{ labels.tvCandidateComparison || 'Compare candidates' }}</button>
               <button v-if="!isEditing" class="btn btn-outline" :aria-pressed="isLocked" :title="labels.temporaryMetadataMarkerHelp" @click="isLocked = !isLocked">{{ labels.temporaryMetadataMarker }}</button>
+              <button class="btn btn-outline" :disabled="isSaving || mutationsBlocked || selection?.kind !== 'show'" @click="showBatchPanel = true">{{ labels.tvBatchTitle || 'Batch fill' }}</button>
               <button v-if="selection?.kind === 'season'" class="btn btn-outline" aria-controls="season-jobs" :aria-expanded="seasonPanelOpen" @click="seasonPanelOpen = !seasonPanelOpen">{{ labels.tvJobTitle }}</button>
             </div>
           </template>
@@ -803,13 +802,10 @@ const canWrite = computed(() => Boolean(detail.value?.writable && !mutationsBloc
             :inspection-loading="isInspectionLoading"
             :inspection-error="inspectionError"
             :labels="labels"
-            :tracking="detail.tracking"
-            :tracking-refreshing="trackingRefreshing"
-            :can-refresh-tracking="selection?.kind === 'show' && !!detail.metadata.providerId && detail.metadata.provider === 'tmdb' && !mutationsBlocked"
-            :tracking-error="trackingError"
+            :locks-disabled="!canWrite"
+            @toggle-lock="toggleTVLock"
             @select-episode="emit('selectEpisode', { kind: 'episode', showId: detail.show.id, seasonNumber: $event.seasonNumber, episodeId: $event.id })"
             @update:selected-episode-id="selectedEpisodeId = $event"
-            @refresh-tracking="refreshTracking"
           />
 
           <TVArtworkTab
@@ -887,6 +883,22 @@ const canWrite = computed(() => Boolean(detail.value?.writable && !mutationsBloc
       :disabled="!canWrite || isSaving"
       @close="showScraperModal = false"
       @select="handleScrape"
+    />
+
+    <TVCandidateComparison
+      v-if="showCandidateComparison && candidateComparison"
+      :local="candidateComparison.local"
+      :items="candidateComparison.items"
+      :locked-fields="candidateComparison.lockedFields"
+      :labels="labels"
+      @close="showCandidateComparison = false"
+    />
+    <TVBatchPanel
+      v-if="showBatchPanel && showId"
+      :show-id="showId"
+      :csrf-token="props.csrfToken"
+      :labels="labels"
+      @close="showBatchPanel = false"
     />
   </main>
 </template>

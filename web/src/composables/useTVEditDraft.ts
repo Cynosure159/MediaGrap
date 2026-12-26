@@ -1,6 +1,8 @@
 import { computed, reactive, shallowRef, watch } from 'vue'
 import type { TVEditFields, TVSelection, TVShowDetail } from '@/api/types'
 
+type TVDraftState = TVEditFields & { lockedFields: string[] }
+
 export function tvScopeKey(selection: TVSelection) {
   if (selection.kind === 'show') return `show:${selection.showId}`
   const season = `${selection.showId}:${selection.seasonNumber}`
@@ -13,23 +15,23 @@ export function useTVEditDraft(
   seasonName: (number: number) => string,
 ) {
   const pending = new Map<string, Partial<TVEditFields>>()
-  const draft = shallowRef(reactive({ title: '', overview: '' }))
+  const draft = shallowRef(reactive<TVDraftState>({ title: '', overview: '', lockedFields: [] }))
   const clean = shallowRef({ ...draft.value })
   const draftIsDirty = computed(() =>
     draft.value.title !== clean.value.title || draft.value.overview !== clean.value.overview,
   )
 
-  function fields(): TVEditFields {
+  function fields(): TVDraftState {
     const target = selection()
     const data = detail()
-    if (!target || !data || data.show.id !== target.showId) return { title: '', overview: '' }
+    if (!target || !data || data.show.id !== target.showId) return { title: '', overview: '', lockedFields: [] }
     const meta = data.metadata
     if (target.kind === 'show') {
-      return { title: meta.title || data.show.titleHint, overview: meta.overview || '' }
+      return { title: meta.title || data.show.titleHint, overview: meta.overview || '', lockedFields: [...(meta.lockedFields || [])] }
     }
     if (target.kind === 'season') {
       const season = meta.seasons?.find(item => item.seasonNumber === target.seasonNumber)
-      return { title: season?.title || seasonName(target.seasonNumber), overview: season?.overview || '' }
+      return { title: season?.title || seasonName(target.seasonNumber), overview: season?.overview || '', lockedFields: [...(meta.lockedFields || [])] }
     }
     const file = data.episodes.find(item => item.id === target.episodeId && item.seasonNumber === target.seasonNumber)
     const episode = meta.episodes.find(item =>
@@ -38,6 +40,7 @@ export function useTVEditDraft(
     return {
       title: episode?.title || file?.titleHint || file?.relativePath.split('/').pop() || '',
       overview: episode?.overview || '',
+      lockedFields: [...(meta.lockedFields || [])],
     }
   }
 

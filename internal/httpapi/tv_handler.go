@@ -691,3 +691,38 @@ func tvSeasonNFOInputs(root string, detail library.TVShowDetail, seasonNumber in
 func (s *server) deleteTVShow(w http.ResponseWriter, r *http.Request) {
 	s.deleteCatalog(w, r, s.library.DeleteTVShow)
 }
+
+func (s *server) getTVCandidateComparison(w http.ResponseWriter, r *http.Request) {
+	if _, ok := s.requireSession(w, r, false); !ok {
+		return
+	}
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil || id < 1 {
+		writeError(w, http.StatusBadRequest, "invalid_show", "Invalid TV show id")
+		return
+	}
+	show, err := s.library.TVShow(r.Context(), id)
+	if err != nil {
+		writeError(w, http.StatusNotFound, "show_not_found", "TV show not found")
+		return
+	}
+	query := strings.TrimSpace(r.URL.Query().Get("q"))
+	year := show.Show.YearHint
+	if raw := strings.TrimSpace(r.URL.Query().Get("year")); raw != "" {
+		value, parseErr := strconv.Atoi(raw)
+		if parseErr != nil {
+			writeError(w, http.StatusBadRequest, "invalid_year", "Invalid TV year")
+			return
+		}
+		year = &value
+	}
+	if query == "" {
+		query = show.Show.TitleHint
+	}
+	comparison, err := s.metadata.CompareTVCandidates(r.Context(), id, query, year)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "provider_unavailable", err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, comparison)
+}
