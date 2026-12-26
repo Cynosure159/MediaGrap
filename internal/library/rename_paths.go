@@ -2,12 +2,12 @@ package library
 
 import (
 	"context"
-	"database/sql"
 	"errors"
 	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"syscall"
 
@@ -49,33 +49,95 @@ func movedPath(path string, dirs []RenamePlanItem, reverse bool) string {
 	return path
 }
 
+func separateTrees(a, b string) bool {
+	return a != "." && b != "." && a != b &&
+		!strings.HasPrefix(a, b+string(filepath.Separator)) &&
+		!strings.HasPrefix(b, a+string(filepath.Separator))
+}
+
+func (p *RenamePlan) checkSharedAssets(root *os.Root, dir string) error {
+	entries, err := fs.ReadDir(root.FS(), dir)
+	if err != nil {
+		return err
+	}
+	leaving := dir != p.baseline.ShowPath || (dir == "." && p.baseline.TargetShow != ".")
+	for _, entry := range entries {
+		name := strings.ToLower(entry.Name())
+		sharedImage := auditExtensions[filepath.Ext(name)] == "image" && (isStandardDirectorySidecar(name) || strings.HasPrefix(name, "season"))
+		if name == "season.nfo" || (leaving && (name == "tvshow.nfo" || sharedImage)) {
+			p.conflict(nil, "ambiguous_owner")
+			break
+		}
+	}
+	return nil
+}
+
 func (s *Service) addRenameDirectories(ctx context.Context, root *os.Root, p *RenamePlan) error {
+	b := p.baseline
 	var dirs []RenamePlanItem
 	selected := make(map[string]bool)
+	moves := make(map[string]string)
 	addDir := func(from, to string) {
-		if selected[from] {
-			for _, dir := range dirs {
-				if dir.CurrentPath == from && dir.PlannedPath != to {
-					p.conflict(nil, "scope_changed")
-				}
+		if previous, ok := moves[from]; ok {
+			if previous != to {
+				p.conflict(nil, "scope_changed")
 			}
 			return
 		}
 		selected[from] = true
+		moves[from] = to
 		dir := renameItem("directory", from, to)
 		dir.Operation = "rename_dir"
 		dirs = append(dirs, dir)
 	}
-	b := p.baseline
-	for _, item := range p.Items {
-		selected[item.CurrentPath] = true
-		if item.Kind == "video" {
-			from, to := filepath.Dir(item.CurrentPath), filepath.Dir(item.PlannedPath)
-			if siblingMove(movedPath(from, dirs, false), to) {
-				addDir(from, to)
-			}
+	shared := make(map[string]bool)
+	if b.ShowID != 0 && b.ShowPath != b.TargetShow {
+		if b.ShowPath == "." {
+			shared["."] = true
+		} else if !separateTrees(b.ShowPath, b.TargetShow) {
+			p.conflict(nil, "scope_changed")
+		} else {
+			// The parent moves first, including tvshow.nfo and artwork. A
+			// nested season move still uses its original path in the preview.
+			addDir(b.ShowPath, b.TargetShow)
 		}
 	}
+	for _, item := range p.Items {
+		selected[item.CurrentPath] = true
+		if item.Kind != "video" {
+			continue
+		}
+		from, to := filepath.Dir(item.CurrentPath), filepath.Dir(item.PlannedPath)
+		if b.ShowID == 0 {
+			if siblingMove(from, to) {
+				addDir(from, to)
+			}
+			continue
+		}
+		mapped := movedPath(from, dirs, false)
+		if from == b.ShowPath {
+			mapped = b.TargetShow
+		}
+		if mapped == to {
+			continue
+		}
+		if from != b.ShowPath && separateTrees(mapped, to) {
+			addDir(from, to)
+			continue
+		}
+		// The source root cannot move, nor can a season directory be
+		// renamed over its parent. Leave no known shared asset behind.
+		shared[from] = true
+	}
+	for dir := range shared {
+		if err := p.checkSharedAssets(root, dir); err != nil {
+			return err
+		}
+	}
+	sort.SliceStable(dirs, func(i, j int) bool {
+		return strings.Count(dirs[i].CurrentPath, "/") < strings.Count(dirs[j].CurrentPath, "/")
+	})
+
 	if len(dirs) == 0 {
 		return nil
 	}
@@ -85,13 +147,19 @@ func (s *Service) addRenameDirectories(ctx context.Context, root *os.Root, p *Re
 		if movedPath(dir.CurrentPath, dirs[:i], false) != dir.CurrentPath {
 			continue // already covered by the outer directory walk
 		}
-		err := fs.WalkDir(root.FS(), dir.CurrentPath, func(path string, entry fs.DirEntry, err error) error {
+		indexed, err := s.renameDirectoryVideos(ctx, p, dir)
+		if err != nil {
+			return err
+		}
+		err = fs.WalkDir(root.FS(), dir.CurrentPath, func(path string, entry fs.DirEntry, err error) error {
 			if err != nil {
 				return err
 			}
 			if err := ctx.Err(); err != nil {
 				return err
 			}
+			id := indexed[path]
+			delete(indexed, path)
 			if selected[path] {
 				return nil
 			}
@@ -122,16 +190,10 @@ func (s *Service) addRenameDirectories(ctx context.Context, root *os.Root, p *Re
 			item := renameItem(kind, path, movedPath(path, dirs, false))
 			item.Operation = "move_with_dir"
 			if kind == "video" {
-				var missing bool
-				err := s.db.QueryRowContext(ctx, `SELECT id,missing FROM media_items WHERE source_id=? AND relative_path=?`, b.SourceID, path).Scan(&item.MediaItemID, &missing)
-				if err != nil && !errors.Is(err, sql.ErrNoRows) {
-					return err
-				}
+				item.MediaItemID = id
 				_, _, _, episode := parseEpisodeHint(name)
 				if b.ShowID != 0 || episode {
 					p.conflict(&item, "scope_changed")
-				} else if missing {
-					p.conflict(&item, "source_changed")
 				}
 			}
 			p.Items = append(p.Items, item)
@@ -140,9 +202,38 @@ func (s *Service) addRenameDirectories(ctx context.Context, root *os.Root, p *Re
 		if err != nil {
 			return errors.New("cannot verify the complete directory rename")
 		}
+		if len(indexed) > 0 {
+			p.conflict(dir, "source_changed")
+		}
 	}
 	p.Items = append(dirs, p.Items...)
 	return nil
+}
+
+// Every catalog path advanced by the directory UPDATE must be present in the
+// preview. A sibling can disappear on disk before a scan marks it missing.
+func (s *Service) renameDirectoryVideos(ctx context.Context, p *RenamePlan, dir *RenamePlanItem) (map[string]int64, error) {
+	prefix := dir.CurrentPath + string(filepath.Separator)
+	rows, err := s.db.QueryContext(ctx, `SELECT id,relative_path,missing FROM media_items
+		WHERE source_id=? AND substr(relative_path,1,length(?))=?`, p.baseline.SourceID, prefix, prefix)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	indexed := map[string]int64{}
+	for rows.Next() {
+		var id int64
+		var path string
+		var missing bool
+		if err = rows.Scan(&id, &path, &missing); err != nil {
+			return nil, err
+		}
+		if missing {
+			p.conflict(dir, "source_changed")
+		}
+		indexed[path] = id
+	}
+	return indexed, rows.Err()
 }
 
 // A preview checks up to the nearest existing ancestor. Only execution may
@@ -231,10 +322,21 @@ func (s *Service) checkRenamePaths(ctx context.Context, root *os.Root, p *Rename
 				p.conflict(it, "target_conflict")
 			}
 		}
+		if it.Operation == "rename_dir" {
+			// Even an empty destination on disk can have indexed paths.
+			// Check each intermediate tree before moving the outer directory.
+			prefix := target + string(filepath.Separator)
+			var occupied bool
+			if err := s.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM media_items WHERE source_id=? AND substr(relative_path,1,length(?))=?)`, p.baseline.SourceID, prefix, prefix).Scan(&occupied); err != nil {
+				return err
+			}
+			if occupied {
+				p.conflict(it, "target_conflict")
+			}
+		}
 		if it.Kind == "video" {
 			var occupied bool
-			if err := s.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM media_items WHERE source_id=? AND relative_path=?)`,
-				p.baseline.SourceID, target).Scan(&occupied); err != nil {
+			if err := s.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM media_items WHERE source_id=? AND relative_path=?)`, p.baseline.SourceID, target).Scan(&occupied); err != nil {
 				return err
 			}
 			if occupied {

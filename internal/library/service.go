@@ -875,10 +875,6 @@ func (s *Service) scan(ctx context.Context, jobID, sourceID int64, mode string, 
 	}
 	return nil
 }
-func (s *Service) recordSidecars(ctx context.Context, itemID int64, root, relative string) error {
-	// Finish filesystem work before acquiring a connection/transaction.
-	return s.recordSidecarAssets(ctx, itemID, s.currentSidecarsForMedia(root, relative))
-}
 
 func (s *Service) recordSidecarAssets(ctx context.Context, itemID int64, assets []Sidecar) error {
 	tx, err := s.db.BeginTx(ctx, nil)

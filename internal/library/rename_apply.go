@@ -131,6 +131,8 @@ func (s *Service) executeRename(ctx context.Context, root *os.Root, p *RenamePla
 	// Once an operation publishes, cancellation must still record its outcome.
 	recordCtx := context.WithoutCancel(ctx)
 	var movedDirs []RenamePlanItem
+	b := p.baseline
+	movedShow := false
 	changed := false
 	failed := false
 	for i := range p.Items {
@@ -144,6 +146,9 @@ func (s *Service) executeRename(ctx context.Context, root *os.Root, p *RenamePla
 				changed = true
 				if item.Operation == "rename_dir" {
 					movedDirs = append(movedDirs, *item)
+					if item.CurrentPath == b.ShowPath {
+						movedShow = true
+					}
 				}
 				if recordErr := s.recordRename(recordCtx, p, item, current); recordErr != nil {
 					err = recordErr
@@ -165,12 +170,12 @@ func (s *Service) executeRename(ctx context.Context, root *os.Root, p *RenamePla
 		}
 		progress(i+1, len(p.Items), "Renamed "+item.Kind)
 	}
-	b := p.baseline
-	if !failed && b.ShowID != 0 && b.ShowPath != b.TargetShow {
+	if !failed && !movedShow && b.ShowID != 0 && b.ShowPath != b.TargetShow {
 		if err := s.updateRenameShow(recordCtx, b); err != nil {
 			failed = true
 		}
 	}
+	snapshots := make(map[string]directorySnapshot)
 	for i := range p.Items {
 		item := &p.Items[i]
 		path := movedPath(item.CurrentPath, movedDirs, false)
@@ -187,7 +192,19 @@ func (s *Service) executeRename(ctx context.Context, root *os.Root, p *RenamePla
 			}
 		}
 		if item.MediaItemID != 0 && item.Kind == "video" && path != item.CurrentPath {
-			if err := s.recordSidecars(recordCtx, item.MediaItemID, b.Root, path); err != nil {
+			dir := filepath.Dir(path)
+			snapshot, ok := snapshots[dir]
+			if !ok {
+				entries, err := s.readDirectory(filepath.Join(b.Root, dir))
+				if err != nil {
+					item.Status, item.Reason = "needs_review", "needs_review"
+					failed = true
+					continue
+				}
+				snapshot = newDirectorySnapshot(entries)
+				snapshots[dir] = snapshot
+			}
+			if err := s.recordSidecarAssets(recordCtx, item.MediaItemID, snapshot.sidecars(b.Root, path)); err != nil {
 				item.Status, item.Reason = "needs_review", "needs_review"
 				failed = true
 			}
@@ -218,6 +235,11 @@ func (s *Service) recordRename(ctx context.Context, p *RenamePlan, item *RenameP
 			item.PlannedPath, current, b.SourceID, prefix, prefix)
 		if err != nil {
 			return err
+		}
+		if item.CurrentPath == b.ShowPath {
+			if err := s.updateRenameShow(ctx, b); err != nil {
+				return err
+			}
 		}
 	case "video":
 		mediaID = item.MediaItemID

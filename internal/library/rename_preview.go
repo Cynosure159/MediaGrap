@@ -109,6 +109,7 @@ func (s *Service) buildRename(ctx context.Context, selection RenamePlan, allowDi
 	}
 
 	dirs := make(map[string]map[string][]auditSidecar)
+	claimed := make(map[string]bool)
 	for _, v := range c.videos {
 		if !p.selected(v) {
 			continue
@@ -159,6 +160,10 @@ func (s *Service) buildRename(ctx context.Context, selection RenamePlan, allowDi
 			}
 			item := renameItem(asset.kind, filepath.Join(dir, asset.name), filepath.Join(folder, name))
 			if asset.ambiguous {
+				if claimed[item.CurrentPath] {
+					continue
+				}
+				claimed[item.CurrentPath] = true
 				p.conflict(&item, "ambiguous_owner")
 			}
 			p.Items = append(p.Items, item)
@@ -260,10 +265,31 @@ func (p *RenamePlan) checkEpisode(v renameVideo, item *RenamePlanItem) {
 	}
 }
 
+func episodeSeriesName(path string) string {
+	stem := fileStem(path)
+	match := episodePattern.FindStringIndex(stem)
+	if match == nil {
+		match = episodeXPattern.FindStringIndex(stem)
+	}
+	if match == nil {
+		return ""
+	}
+	// Keep every part of a dotted release title, including the year.
+	prefix := strings.NewReplacer(".", " ", "_", " ", "-", " ").Replace(stem[:match[0]])
+	return strings.Join(strings.Fields(prefix), " ")
+}
+
 func (s *Service) checkShowScope(ctx context.Context, p *RenamePlan, c renameCatalog) error {
 	b := p.baseline
 	moving := b.ShowPath != b.TargetShow
 	if moving {
+		// A slice cannot reassign the show. A flat source can still be
+		// organized into its own named folder if all episodes move together.
+		scoped := p.SeasonNumber != nil || p.EpisodeID != nil
+		flatFolder := b.ShowPath == "." && strings.EqualFold(filepath.Base(b.TargetShow), renamepattern.SanitizeFilename(c.title))
+		if p.MediaItemID != nil || (scoped && !flatFolder) {
+			p.conflict(nil, "scope_changed")
+		}
 		var occupied bool
 		if err := s.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM tv_shows WHERE source_id=? AND relative_path=? AND id<>?)`,
 			b.SourceID, b.TargetShow, b.ShowID).Scan(&occupied); err != nil {
@@ -298,7 +324,7 @@ func (s *Service) checkShowScope(ctx context.Context, p *RenamePlan, c renameCat
 		if b.ShowPath == "." {
 			dir = "."
 		}
-		_, name, _ := tvShowHint(filepath.Base(v.path))
+		name := episodeSeriesName(v.path)
 		if name != "" {
 			if prev := names[dir]; prev != "" && !strings.EqualFold(prev, name) {
 				p.conflict(nil, "ambiguous_owner")

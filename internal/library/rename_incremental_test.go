@@ -199,17 +199,18 @@ func TestTVRenamePlanDoesNotMoveOuterShowAssetsIntoSeason(t *testing.T) {
 	// Preview rename with template that moves episodes into Season folders
 	pattern := "${showTitle}/Season ${seasonNumber}/${showTitle}.S${seasonNumberPad}E${episodeNumberPad}"
 	plan, err := s.PreviewTVRenamePlan(t.Context(), shows[0].ID, nil, nil, pattern)
-	if err != nil {
-		t.Fatalf("preview error: %v", err)
+	if err != nil || plan.HasConflicts {
+		t.Fatalf("preview error: %+v %v", plan, err)
 	}
 
 	for _, item := range plan.Items {
-		// Verify that no show-level asset was included in the rename plan!
 		base := filepath.Base(item.CurrentPath)
 		switch base {
 		case "banner.jpg", "clearlogo.png", "fanart.jpg", "poster.jpg",
 			"season-specials-poster.jpg", "season01-poster.jpg", "season02-poster.jpg", "tvshow.nfo":
-			t.Errorf("outer show asset %q was erroneously included in rename plan: %+v", base, item)
+			if item.Operation != "move_with_dir" || item.PlannedPath != filepath.Join("The Gentlemen", base) {
+				t.Errorf("outer show asset moved out of the show root: %+v", item)
+			}
 		}
 	}
 }
