@@ -44,14 +44,17 @@ type MediaVersionTechnical struct {
 }
 
 type MediaVersion struct {
-	ID            int64                 `json:"id"`
-	RelativePath  string                `json:"relativePath"`
-	FileSize      int64                 `json:"fileSize"`
-	ModifiedAt    string                `json:"modifiedAt"`
-	Sidecars      []Sidecar             `json:"sidecars"`
-	Inspection    MediaInspection       `json:"inspection"`
-	Technical     MediaVersionTechnical `json:"technical"`
-	DuplicateWith []int64               `json:"duplicateWith"`
+	ID             int64                 `json:"id"`
+	SourceID       int64                 `json:"sourceId"`
+	SourceName     string                `json:"sourceName"`
+	SourceRootPath string                `json:"sourceRootPath"`
+	RelativePath   string                `json:"relativePath"`
+	FileSize       int64                 `json:"fileSize"`
+	ModifiedAt     string                `json:"modifiedAt"`
+	Sidecars       []Sidecar             `json:"sidecars"`
+	Inspection     MediaInspection       `json:"inspection"`
+	Technical      MediaVersionTechnical `json:"technical"`
+	DuplicateWith  []int64               `json:"duplicateWith"`
 }
 
 type MediaVersionDuplicateReport struct {
@@ -91,7 +94,7 @@ func (s *Service) GetMediaVersionGroup(ctx context.Context, mediaID int64, filte
 		SELECT COALESCE(mm.provider,''), COALESCE(mm.provider_id,''),
 		       COALESCE(mm.title,''), COALESCE(mm.original_title,''), mm.year
 		FROM media_items m
-		JOIN media_metadata mm ON mm.media_item_id=m.id
+		LEFT JOIN media_metadata mm ON mm.media_item_id=m.id
 		WHERE m.id=? AND m.missing=0
 		  AND NOT EXISTS(SELECT 1 FROM tv_episodes e WHERE e.media_item_id=m.id)`, mediaID).
 		Scan(&selected.provider, &selected.providerID, &selected.title, &selected.originalTitle, &selected.year)
@@ -106,36 +109,55 @@ func (s *Service) GetMediaVersionGroup(ctx context.Context, mediaID int64, filte
 		return MediaVersionGroup{}, ErrMediaVersionUnconfirmed
 	}
 
-	rows, err := s.db.QueryContext(ctx, `
-		SELECT m.id, m.source_id, m.relative_path, m.title_hint, m.year_hint,
-		       m.file_size, m.modified_at, COALESCE(mm.title,''),
-		       COALESCE(mm.poster_url,''), mm.year
-		FROM media_items m
-		JOIN media_metadata mm ON mm.media_item_id=m.id
-		WHERE m.missing=0 AND mm.provider_id=?
-		  AND NOT EXISTS(SELECT 1 FROM tv_episodes e WHERE e.media_item_id=m.id)
-		ORDER BY m.relative_path COLLATE NOCASE, m.id`, selected.providerID)
+	type versionCandidate struct {
+		item           MediaItem
+		sourceName     string
+		sourceRootPath string
+	}
+	candidates, err := func() ([]versionCandidate, error) {
+		rows, err := s.db.QueryContext(ctx, `
+			SELECT m.id, m.source_id, s.name, s.root_path, m.relative_path, m.title_hint, m.year_hint,
+			       m.file_size, m.modified_at, COALESCE(mm.title,''),
+			       COALESCE(mm.poster_url,''), mm.year
+			FROM media_items m
+			JOIN sources s ON s.id=m.source_id
+			JOIN media_metadata mm ON mm.media_item_id=m.id
+			WHERE m.missing=0 AND mm.provider_id=?
+			  AND NOT EXISTS(SELECT 1 FROM tv_episodes e WHERE e.media_item_id=m.id)
+			ORDER BY m.relative_path COLLATE NOCASE, m.id`, selected.providerID)
+		if err != nil {
+			return nil, err
+		}
+		defer rows.Close()
+
+		candidates := make([]versionCandidate, 0)
+		for rows.Next() {
+			var candidate versionCandidate
+			var yearHint, metadataYear sql.NullInt64
+			if err := rows.Scan(&candidate.item.ID, &candidate.item.SourceID, &candidate.sourceName, &candidate.sourceRootPath,
+				&candidate.item.RelativePath, &candidate.item.TitleHint, &yearHint, &candidate.item.FileSize,
+				&candidate.item.ModifiedAt, &candidate.item.Title, &candidate.item.PosterURL, &metadataYear); err != nil {
+				return nil, err
+			}
+			if yearHint.Valid {
+				value := int(yearHint.Int64)
+				candidate.item.YearHint = &value
+			}
+			if metadataYear.Valid {
+				value := int(metadataYear.Int64)
+				candidate.item.Year = &value
+			}
+			candidates = append(candidates, candidate)
+		}
+		return candidates, rows.Err()
+	}()
 	if err != nil {
 		return MediaVersionGroup{}, err
 	}
-	defer rows.Close()
 
-	versions := make([]MediaVersion, 0)
-	for rows.Next() {
-		var item MediaItem
-		var yearHint, metadataYear sql.NullInt64
-		if err := rows.Scan(&item.ID, &item.SourceID, &item.RelativePath, &item.TitleHint, &yearHint,
-			&item.FileSize, &item.ModifiedAt, &item.Title, &item.PosterURL, &metadataYear); err != nil {
-			return MediaVersionGroup{}, err
-		}
-		if yearHint.Valid {
-			value := int(yearHint.Int64)
-			item.YearHint = &value
-		}
-		if metadataYear.Valid {
-			value := int(metadataYear.Int64)
-			item.Year = &value
-		}
+	versions := make([]MediaVersion, 0, len(candidates))
+	for _, candidate := range candidates {
+		item := candidate.item
 		inspection, inspectErr := s.InspectMedia(ctx, item.ID)
 		if inspectErr != nil {
 			if errors.Is(inspectErr, context.Canceled) || errors.Is(inspectErr, context.DeadlineExceeded) {
@@ -148,14 +170,12 @@ func (s *Service) GetMediaVersionGroup(ctx context.Context, mediaID int64, filte
 		}
 		item.Sidecars = versionSidecars(inspection.Files)
 		version := MediaVersion{
-			ID: item.ID, RelativePath: item.RelativePath, FileSize: item.FileSize,
-			ModifiedAt: item.ModifiedAt, Sidecars: item.Sidecars, Inspection: inspection,
+			ID: item.ID, SourceID: item.SourceID, SourceName: candidate.sourceName,
+			SourceRootPath: candidate.sourceRootPath, RelativePath: item.RelativePath,
+			FileSize: item.FileSize, ModifiedAt: item.ModifiedAt, Sidecars: item.Sidecars, Inspection: inspection,
 			Technical: summarizeMediaVersion(item, inspection), DuplicateWith: []int64{},
 		}
 		versions = append(versions, version)
-	}
-	if err := rows.Err(); err != nil {
-		return MediaVersionGroup{}, err
 	}
 	if len(versions) == 0 {
 		return MediaVersionGroup{}, errors.New("media item not found")
@@ -212,7 +232,9 @@ func summarizeMediaVersion(item MediaItem, inspection MediaInspection) MediaVers
 	if inspection.ProbeStatus == "ready" {
 		technical.AudioStatus = "ready"
 		technical.SubtitleStatus = "ready"
-		technical.HDR = "SDR"
+		if len(inspection.Video) > 0 {
+			technical.HDR = "SDR"
+		}
 	} else {
 		technical.AudioStatus = "unprobed"
 		technical.SubtitleStatus = "unprobed"
@@ -242,6 +264,9 @@ func summarizeMediaVersion(item MediaItem, inspection MediaInspection) MediaVers
 	}
 	for _, file := range inspection.Files {
 		if file.Kind != "audio" && file.Kind != "subtitle" {
+			continue
+		}
+		if !file.Valid {
 			continue
 		}
 		language, status := filenameTrackLanguage(file.RelativePath)

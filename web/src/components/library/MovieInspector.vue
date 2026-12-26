@@ -445,6 +445,7 @@ function openScraper() {
           v-if="activeTab === 'overview' && detail.metadata.providerId"
           :media-id="detail.item.id"
           :provider-id="detail.metadata.providerId"
+          :scan-revision="scanRevision"
           :csrf-token="csrfToken"
           :labels="labels"
         />

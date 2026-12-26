@@ -7,6 +7,7 @@ import { formatFileSize } from './inspector/formatFileSize'
 const props = defineProps<{
   mediaId: number
   providerId: string
+  scanRevision?: number
   csrfToken: string
   labels: Record<string, string>
 }>()
@@ -25,18 +26,28 @@ let controller: AbortController | undefined
 
 onBeforeUnmount(() => controller?.abort())
 
-watch([() => props.mediaId, () => props.providerId], () => {
+function clearLoadedData() {
   controller?.abort()
   controller = undefined
-  opened.value = false
   loading.value = false
   group.value = null
   filters.value = []
+  error.value = null
+}
+
+watch([() => props.mediaId, () => props.providerId], () => {
+  clearLoadedData()
+  opened.value = false
   activeFilterId.value = null
   hasChineseAudio.value = false
   missingChineseSubtitles.value = false
   filterName.value = ''
-  error.value = null
+})
+
+watch(() => props.scanRevision, () => {
+  if (!opened.value) return
+  clearLoadedData()
+  void open()
 })
 
 const activeFilter = computed<Pick<MediaVersionFilter, 'hasChineseAudio' | 'missingChineseSubtitles'> | null>(() => {
@@ -63,6 +74,20 @@ const visibleVersions = computed(() => group.value?.versions.filter(matches) ?? 
 
 function label(key: string, fallback: string) {
   return props.labels[key] || fallback
+}
+
+function statusLabel(status: string) {
+  switch (status) {
+    case 'ready': return label('versionStatusReady', 'Ready')
+    case 'unavailable': return label('versionStatusUnavailable', 'Unavailable')
+    case 'failed': return label('versionStatusFailed', 'Failed')
+    case 'unprobed': return label('versionStatusUnprobed', 'Unprobed')
+    default: return label('versionStatusUnknown', 'Unknown')
+  }
+}
+
+function valueLabel(value: string) {
+  return value === 'unknown' ? label('versionUnknown', 'Unknown') : value
 }
 
 async function open() {
@@ -211,24 +236,28 @@ function duplicateReport(version: MediaVersion) {
         <article v-for="version in visibleVersions" :key="version.id" class="version-card">
           <header class="version-card-header">
             <div class="version-path-wrap">
-              <span class="spec-badge font-code">{{ version.technical.resolution }}</span>
+              <span class="version-source-context">
+                <span class="version-source-name">{{ version.sourceName || label('versionSourceUnknown', 'Unknown source') }}</span>
+                <span class="font-code version-source-root" :title="version.sourceRootPath">{{ version.sourceRootPath }}</span>
+              </span>
+              <span class="spec-badge font-code">{{ valueLabel(version.technical.resolution) }}</span>
               <strong class="font-code version-path" :title="version.relativePath">{{ version.relativePath }}</strong>
             </div>
             <span class="font-code version-size">{{ formatFileSize(version.fileSize) }}</span>
           </header>
           <div class="version-facts">
-            <span>{{ label('versionHdr', 'HDR') }}: <b>{{ version.technical.hdr || label('versionUnknown', 'Unknown') }}</b></span>
-            <span>{{ label('versionProbe', 'Probe') }}: <b>{{ version.technical.probeStatus }}</b></span>
+            <span>{{ label('versionHdr', 'HDR') }}: <b>{{ valueLabel(version.technical.hdr) }}</b></span>
+            <span>{{ label('versionProbe', 'Probe') }}: <b>{{ statusLabel(version.technical.probeStatus) }}</b></span>
             <span v-if="version.duplicateWith.length" class="version-warning">{{ label('versionPossibleDuplicate', 'Possible duplicate') }}</span>
           </div>
           <div class="version-stream-columns">
             <div>
-              <h3>{{ label('versionAudio', 'Audio') }} <small>{{ version.technical.audioStatus }}</small></h3>
+              <h3>{{ label('versionAudio', 'Audio') }} <small>{{ statusLabel(version.technical.audioStatus) }}</small></h3>
               <p v-if="!version.technical.audio.length" class="version-muted">{{ version.technical.audioStatus === 'unprobed' ? label('versionUnprobed', 'Unprobed') : label('versionNone', 'None detected') }}</p>
               <p v-for="(track, index) in version.technical.audio" :key="`audio-${version.id}-${index}`" class="version-track font-code" :title="track.path">{{ formatTrack(track) }}<small v-if="trackStatus(track)">{{ trackStatus(track) }}</small></p>
             </div>
             <div>
-              <h3>{{ label('versionSubtitles', 'Subtitles') }} <small>{{ version.technical.subtitleStatus }}</small></h3>
+              <h3>{{ label('versionSubtitles', 'Subtitles') }} <small>{{ statusLabel(version.technical.subtitleStatus) }}</small></h3>
               <p v-if="!version.technical.subtitles.length" class="version-muted">{{ version.technical.subtitleStatus === 'unprobed' ? label('versionUnprobed', 'Unprobed') : label('versionNone', 'None detected') }}</p>
               <p v-for="(track, index) in version.technical.subtitles" :key="`subtitle-${version.id}-${index}`" class="version-track font-code" :title="track.path">{{ formatTrack(track) }}<small v-if="trackStatus(track)">{{ trackStatus(track) }}</small></p>
             </div>
@@ -267,6 +296,9 @@ function duplicateReport(version: MediaVersion) {
 .version-card-header, .version-path-wrap, .version-facts { display: flex; align-items: center; gap: 7px; }
 .version-card-header { justify-content: space-between; }
 .version-path-wrap { min-width: 0; }
+.version-source-context { display: flex; min-width: 0; flex: 1 1 100%; align-items: center; gap: 6px; color: var(--on-surface-variant); font-size: 10px; }
+.version-source-name { flex: none; color: var(--secondary); font-weight: 600; }
+.version-source-root { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .version-path { min-width: 0; overflow: hidden; color: var(--on-surface); font-size: 11px; text-overflow: ellipsis; white-space: nowrap; }
 .version-size { flex: none; color: var(--secondary); font-size: 10px; }
 .version-facts { flex-wrap: wrap; margin-top: 8px; color: var(--on-surface-variant); font-size: 10px; }

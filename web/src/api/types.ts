@@ -171,6 +171,9 @@ export interface MediaVersionTechnical {
 
 export interface MediaVersion {
   id: number;
+  sourceId: number;
+  sourceName: string;
+  sourceRootPath: string;
   relativePath: string;
   fileSize: number;
   modifiedAt: string;

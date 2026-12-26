@@ -60,6 +60,9 @@ func TestMediaVersionGroupAndSavedFilters(t *testing.T) {
 	if group.ProviderID != "42" || len(group.Versions) != 2 || len(group.MatchingVersionIDs) != 2 {
 		t.Fatalf("unexpected version group: %+v", group)
 	}
+	if group.Versions[0].SourceID != sourceID || group.Versions[0].SourceName != "Versions" || group.Versions[0].SourceRootPath != tc.mediaRoot {
+		t.Fatalf("source context missing from version API: %+v", group.Versions[0])
+	}
 	if group.Versions[0].RelativePath == group.Versions[1].RelativePath || len(group.Versions[0].Inspection.Files) == 0 {
 		t.Fatalf("versions did not retain independent paths and attachments: %+v", group.Versions)
 	}
@@ -121,9 +124,6 @@ func TestMediaVersionGroupRequiresConfirmedID(t *testing.T) {
 		t.Fatal(err)
 	}
 	id, _ := result.LastInsertId()
-	if _, err := tc.db.ExecContext(t.Context(), `INSERT INTO media_metadata(media_item_id,title) VALUES(?,?)`, id, "Film"); err != nil {
-		t.Fatal(err)
-	}
 	req := httptest.NewRequest(http.MethodGet, fmt.Sprintf("/api/v1/media/%d/versions", id), nil)
 	rec := tc.doRequest(req, true, false)
 	if rec.Code != http.StatusConflict || !bytes.Contains(rec.Body.Bytes(), []byte(`"media_unconfirmed"`)) {

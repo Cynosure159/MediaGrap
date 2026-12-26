@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/mediagrap/mediagrap/internal/platform/database"
 )
@@ -43,6 +44,9 @@ func TestMediaVersionGroupKeepsIndependentFilesAndUsesProbeCache(t *testing.T) {
 		byPath[version.RelativePath] = version
 	}
 	fourK := byPath["Film/Film.4K.mkv"]
+	if fourK.SourceID != 1 || fourK.SourceName != "Versions" || fourK.SourceRootPath != root {
+		t.Fatalf("source context lost: %+v", fourK)
+	}
 	if fourK.Technical.Resolution != "2160p" || fourK.Technical.HDR != "HDR10" {
 		t.Fatalf("4K technical summary lost: %+v", fourK.Technical)
 	}
@@ -83,6 +87,90 @@ func TestMediaVersionGroupKeepsIndependentFilesAndUsesProbeCache(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(root, "Film", "Film.4K.mkv")); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestMediaVersionGroupClosesRowsBeforeInspectionAtPoolLimits(t *testing.T) {
+	s, db, _, ids, _ := mediaVersionFixture(t)
+	db.SetMaxOpenConns(1)
+	db.SetMaxIdleConns(1)
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	if _, err := s.GetMediaVersionGroup(ctx, ids[0], nil); err != nil {
+		t.Fatal(err)
+	}
+	if ctx.Err() != nil {
+		t.Fatalf("single-connection version comparison exhausted its pool: %v", ctx.Err())
+	}
+
+	db.SetMaxOpenConns(database.MaxOpenConns)
+	db.SetMaxIdleConns(database.MaxOpenConns)
+	errs := make(chan error, database.MaxOpenConns)
+	for range database.MaxOpenConns {
+		go func() {
+			_, err := s.GetMediaVersionGroup(t.Context(), ids[0], nil)
+			errs <- err
+		}()
+	}
+	for range database.MaxOpenConns {
+		if err := <-errs; err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestMediaVersionGroupKeepsSourceContextForSameRelativePath(t *testing.T) {
+	s, db, root, ids, prober := mediaVersionFixture(t)
+	secondRoot := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(secondRoot, "Film"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	s.roots = append(s.roots, secondRoot)
+	secondPath := filepath.Join(secondRoot, "Film", "Film.4K.mkv")
+	if err := os.WriteFile(secondPath, []byte("second source video"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	secondSource, err := s.CreateSource(t.Context(), "Archive", secondRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(secondPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, err := db.Exec(`INSERT INTO media_items(source_id,relative_path,title_hint,file_size,modified_at) VALUES(?,?,?,?,?)`, secondSource.ID, "Film/Film.4K.mkv", "Film", info.Size(), info.ModTime().UTC().Format("2006-01-02T15:04:05.999999999Z07:00"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	secondID, err := result.LastInsertId()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO media_metadata(media_item_id,provider,provider_id,title,year) VALUES(?,?,?,?,?)`, secondID, "tmdb", "42", "Film", 2024); err != nil {
+		t.Fatal(err)
+	}
+	prober.mu.Lock()
+	prober.items[secondPath] = MediaInspection{ProbeStatus: "ready", Format: ProbeFormat{DurationSeconds: 121}, Video: []VideoStream{{Width: 3840, Height: 2160}}}
+	prober.mu.Unlock()
+
+	group, err := s.GetMediaVersionGroup(t.Context(), ids[0], nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var foundFirst, foundSecond bool
+	for _, version := range group.Versions {
+		if version.RelativePath != "Film/Film.4K.mkv" {
+			continue
+		}
+		switch version.SourceID {
+		case secondSource.ID:
+			foundSecond = version.SourceName == "Archive" && version.SourceRootPath == secondRoot
+		case 1:
+			foundFirst = version.SourceName == "Versions" && version.SourceRootPath == root
+		}
+	}
+	if !foundFirst || !foundSecond {
+		t.Fatalf("same relative path lost source context: %+v", group.Versions)
 	}
 }
 
@@ -134,6 +222,31 @@ func TestMediaVersionLanguageNormalizationKeepsUnknownAndUnprobedStates(t *testi
 	}
 	if language, status := normalizedTrackLanguage("eng", "unavailable"); language != "unknown" || status != "unprobed" {
 		t.Fatalf("expected unavailable probe to remain unprobed: %q/%q", language, status)
+	}
+}
+
+func TestMediaVersionTracksIgnoreInvalidExternalSidecars(t *testing.T) {
+	inspection := MediaInspection{
+		ProbeStatus: "ready",
+		Video:       []VideoStream{{Width: 1920, Height: 1080}},
+		Files: []FileAuditEntry{
+			{RelativePath: "Film.zh.ac3", Kind: "audio", Valid: false, Warnings: []string{"symlink"}},
+			{RelativePath: "Film.zh.srt", Kind: "subtitle", Valid: false, Warnings: []string{"unreadable"}},
+		},
+	}
+	technical := summarizeMediaVersion(MediaItem{FileSize: 4}, inspection)
+	if len(technical.Audio) != 0 || len(technical.Subtitles) != 0 {
+		t.Fatalf("invalid sidecars entered track filters: %+v", technical)
+	}
+	if sidecars := versionSidecars(inspection.Files); len(sidecars) != 2 {
+		t.Fatalf("invalid sidecars should remain visible in audit attachments: %+v", sidecars)
+	}
+}
+
+func TestMediaVersionReadyProbeWithoutVideoKeepsHDRUnknown(t *testing.T) {
+	technical := summarizeMediaVersion(MediaItem{FileSize: 4}, MediaInspection{ProbeStatus: "ready"})
+	if technical.HDR != "unknown" {
+		t.Fatalf("ready probe without video must keep HDR unknown: %+v", technical)
 	}
 }
 

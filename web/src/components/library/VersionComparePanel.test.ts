@@ -21,6 +21,9 @@ const group = {
   versions: [
     {
       id: 1,
+      sourceId: 1,
+      sourceName: "Library",
+      sourceRootPath: "/media/library",
       relativePath: "Film/Film.4K.mkv",
       fileSize: 1024,
       modifiedAt: "now",
@@ -31,6 +34,9 @@ const group = {
     },
     {
       id: 2,
+      sourceId: 1,
+      sourceName: "Library",
+      sourceRootPath: "/media/library",
       relativePath: "Film/Film.1080p.mkv",
       fileSize: 512,
       modifiedAt: "now",
@@ -55,6 +61,11 @@ describe("version comparison", () => {
     expect(wrapper.text()).toContain("Film/Film.1080p.mkv");
     expect(wrapper.text()).toContain("2160p");
     expect(wrapper.text()).toContain("HDR10");
+    expect(wrapper.text()).toContain("Library");
+    expect(wrapper.text()).toContain("/media/library");
+    expect(wrapper.text()).toContain("Unavailable");
+    expect(wrapper.text()).toContain("Unprobed");
+    expect(wrapper.text()).not.toContain("unavailable");
 
     await wrapper.findAll(".filter-chip")[0].trigger("click");
     expect(wrapper.text()).toContain("1 / 2");
@@ -63,6 +74,11 @@ describe("version comparison", () => {
     await flushPromises();
     expect(api.saveMediaVersionFilter).toHaveBeenCalledWith("csrf", { name: "Family", hasChineseAudio: true, missingChineseSubtitles: false });
     expect(wrapper.find("select").text()).toContain("Family");
+
+    const requestsBeforeRefresh = vi.mocked(api.mediaVersionGroup).mock.calls.length;
+    await wrapper.setProps({ scanRevision: 1 });
+    await flushPromises();
+    expect(vi.mocked(api.mediaVersionGroup).mock.calls.length).toBeGreaterThan(requestsBeforeRefresh);
   });
 
   it("keeps comparison hidden until a confirmed provider id exists", () => {
@@ -82,5 +98,28 @@ describe("version comparison", () => {
     await wrapper.setProps({ mediaId: 2, providerId: "99" });
     expect(wrapper.text()).not.toContain("Film/Film.4K.mkv");
     expect(wrapper.text()).toContain("Compare movie versions");
+  });
+
+  it("uses localized labels for probe states", async () => {
+    vi.mocked(api.mediaVersionGroup).mockResolvedValue(group);
+    vi.mocked(api.mediaVersionFilters).mockResolvedValue({ items: [] });
+    const wrapper = mount(VersionComparePanel, {
+      props: {
+        mediaId: 1,
+        providerId: "42",
+        csrfToken: "csrf",
+        labels: {
+          versionStatusUnavailable: "不可用",
+          versionStatusUnprobed: "未探测",
+        },
+      },
+    });
+
+    await wrapper.get("button").trigger("click");
+    await flushPromises();
+    expect(wrapper.text()).toContain("不可用");
+    expect(wrapper.text()).toContain("未探测");
+    expect(wrapper.text()).not.toContain("unavailable");
+    expect(wrapper.text()).not.toContain("unprobed");
   });
 });
