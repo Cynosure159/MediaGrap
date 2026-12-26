@@ -668,10 +668,15 @@ func (s *Service) TVShow(ctx context.Context, id int64) (TVShowDetail, error) {
 	root := s.sourceRoot(ctx, show.SourceID)
 	detail.WriteBlocked = s.sourceWriteBlocked(ctx, show.SourceID)
 	detail.Writable = !detail.WriteBlocked && isWritable(root)
+	snapshots := newDirectorySnapshotCache(ctx, s.readDirectory)
 	for i := range detail.Episodes {
-		detail.Episodes[i].Sidecars = s.sidecarsForMedia(ctx, detail.Episodes[i].ID, root, detail.Episodes[i].RelativePath)
+		directory := filepath.Dir(filepath.Join(root, detail.Episodes[i].RelativePath))
+		snapshot, snapshotErr := snapshots.snapshot(directory)
+		if snapshotErr == nil {
+			detail.Episodes[i].Sidecars = snapshot.sidecars(root, detail.Episodes[i].RelativePath)
+		}
 	}
-	detail.Artwork = s.tvArtwork(ctx, detail)
+	detail.Artwork = s.tvArtwork(ctx, detail, snapshots)
 	return detail, nil
 }
 
@@ -721,7 +726,7 @@ func directoryHasOneVideo(entries []os.DirEntry) bool {
 	return count == 1
 }
 
-func (s *Service) tvArtwork(ctx context.Context, detail TVShowDetail) []TVArtwork {
+func (s *Service) tvArtwork(ctx context.Context, detail TVShowDetail, snapshots *directorySnapshotCache) []TVArtwork {
 	var root string
 	if err := s.db.QueryRowContext(ctx, `SELECT root_path FROM sources WHERE id=?`, detail.Show.SourceID).Scan(&root); err != nil {
 		return []TVArtwork{}
@@ -733,11 +738,11 @@ func (s *Service) tvArtwork(ctx context.Context, detail TVShowDetail) []TVArtwor
 	assets := []TVArtwork{}
 	seen := make(map[string]struct{})
 	for directory := range directories {
-		entries, err := os.ReadDir(directory)
+		snapshot, err := snapshots.snapshot(directory)
 		if err != nil {
 			continue
 		}
-		for _, entry := range entries {
+		for _, entry := range snapshot.entries {
 			if entry.IsDir() || entry.Type()&os.ModeSymlink != 0 {
 				continue
 			}
