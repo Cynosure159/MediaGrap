@@ -232,3 +232,34 @@ func TestRenameUpgradeExpiresIncompletePreviews(t *testing.T) {
 		t.Fatalf("upgraded rename plans: count=%d err=%v", matched, err)
 	}
 }
+
+func TestScanWorkScopeMigrationPreservesDeletedTVEpisode(t *testing.T) {
+	db := openBeforeMigration(t, "0027")
+	if _, err := db.Exec(`
+		INSERT INTO sources(id,name,root_path) VALUES(1,'legacy','/fixture');
+		INSERT INTO jobs(id,kind,source_id,state) VALUES(2,'scan',1,'succeeded');
+		INSERT INTO tv_shows(id,source_id,relative_path,title_hint) VALUES(3,1,'Show','Show');
+		INSERT INTO tv_seasons(id,show_id,season_number) VALUES(4,3,1);
+		INSERT INTO media_items(id,source_id,relative_path,title_hint,file_size,modified_at)
+			VALUES(5,1,'Show/S01E01.mkv','Episode',7,'old');
+		INSERT INTO tv_episodes(media_item_id,show_id,season_id,season_number,episode_start,episode_end,title_hint)
+			VALUES(5,3,4,1,1,1,'Episode');
+		INSERT INTO scan_work_items(id,scan_job_id,source_id,media_item_id,show_id,episode_id,season_number,change_type,reasons_json,affected_files_json,next_action,status)
+			VALUES(6,2,1,5,3,5,1,'missing','["missing"]','["Show/S01E01.mkv"]','verify_source','pending');
+		DELETE FROM media_items WHERE id=5;
+	`); err != nil {
+		t.Fatal(err)
+	}
+	if err := Migrate(t.Context(), db); err != nil {
+		t.Fatal(err)
+	}
+	var mediaKind, scope string
+	var showID, episodeID sql.NullInt64
+	var season int
+	if err := db.QueryRow(`SELECT media_kind,scope,show_id,episode_id,season_number FROM scan_work_items WHERE id=6`).Scan(&mediaKind, &scope, &showID, &episodeID, &season); err != nil {
+		t.Fatal(err)
+	}
+	if mediaKind != "tv" || scope != "episode" || !showID.Valid || showID.Int64 != 3 || episodeID.Valid || season != 1 {
+		t.Fatalf("deleted TV episode lost its scope: kind=%q scope=%q show=%v episode=%v season=%d", mediaKind, scope, showID, episodeID, season)
+	}
+}

@@ -23,6 +23,10 @@ Add mounted container paths in **Settings → Library Sources** (paths must stay
 
 When a source is offline or awaiting empty-source confirmation, its indexed records remain browseable and all NFO, artwork, and rename writes are disabled. A new empty source can complete its first scan without confirmation.
 
+### Scan results and review queue
+
+After a rescan, the Jobs page links added, restored, and newly missing totals to durable review items. Each item keeps its source, media kind and scope, indexed path, affected files, reasons, and next action. Missing rows remain in Jobs even when the catalog media record was deleted, and deleted TV episode rows retain their episode scope and season number.
+
 ### Moving a source to a new mount
 
 In **Settings → Library Sources**, expand **Missing files and source relocation**:
