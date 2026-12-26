@@ -6,6 +6,8 @@ import type {
   TVDiscoveryCandidate,
   MediaItem,
   MediaInspection,
+  MediaVersionGroup,
+  MediaVersionFilter,
   NamingPreview,
   TVShow,
   TVShowDetail,
@@ -212,6 +214,37 @@ export const mediaDetail = (id: number, signal?: AbortSignal) =>
 
 export const mediaInspection = (id: number, signal?: AbortSignal) =>
   request<MediaInspection>(`/api/v1/media/${id}/inspection`, { signal });
+
+export const mediaVersionGroup = (
+  id: number,
+  options: { filterId?: number; filter?: "has_chinese_audio" | "missing_chinese_subtitles" } = {},
+  signal?: AbortSignal,
+) => {
+  const params = new URLSearchParams();
+  if (options.filterId) params.set("filterId", String(options.filterId));
+  if (options.filter) params.set("filter", options.filter);
+  const suffix = params.toString() ? `?${params.toString()}` : "";
+  return request<MediaVersionGroup>(`/api/v1/media/${id}/versions${suffix}`, { signal });
+};
+
+export const mediaVersionFilters = (signal?: AbortSignal) =>
+  request<{ items: MediaVersionFilter[] }>("/api/v1/media/version-filters", { signal });
+
+export const saveMediaVersionFilter = (
+  csrf: string,
+  filter: Pick<MediaVersionFilter, "name" | "hasChineseAudio" | "missingChineseSubtitles">,
+) =>
+  request<MediaVersionFilter>("/api/v1/media/version-filters", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "X-CSRF-Token": csrf },
+    body: JSON.stringify(filter),
+  });
+
+export const deleteMediaVersionFilter = (csrf: string, id: number) =>
+  request<void>(`/api/v1/media/version-filters/${id}`, {
+    method: "DELETE",
+    headers: { "X-CSRF-Token": csrf },
+  });
 
 export const previewMediaNaming = (id: number, pattern: string) =>
   request<NamingPreview>(`/api/v1/media/${id}/naming-preview`, {

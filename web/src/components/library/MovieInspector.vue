@@ -16,6 +16,7 @@ import MovieArtworkTab from './inspector/MovieArtworkTab.vue'
 import MovieCastTab, { type CastMember } from './inspector/MovieCastTab.vue'
 import MovieNfoTab from './inspector/MovieNfoTab.vue'
 import MovieFileAuditTab from './inspector/MovieFileAuditTab.vue'
+import VersionComparePanel from './VersionComparePanel.vue'
 import { useInspectorScanRefresh } from '@/composables/useInspectorScanRefresh'
 import { useMediaInspection } from '@/composables/useMediaInspection'
 
@@ -438,6 +439,14 @@ function openScraper() {
           :labels="labels"
           @toggle-lock="toggleFieldLock"
           :inspection="inspection"
+        />
+
+        <VersionComparePanel
+          v-if="activeTab === 'overview' && detail.metadata.providerId"
+          :media-id="detail.item.id"
+          :provider-id="detail.metadata.providerId"
+          :csrf-token="csrfToken"
+          :labels="labels"
         />
 
         <MovieArtworkTab

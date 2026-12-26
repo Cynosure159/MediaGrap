@@ -127,9 +127,13 @@ func NewServer(
 
 	// Media (Movies)
 	mux.HandleFunc("GET /api/v1/media", application.listMedia)
+	mux.HandleFunc("GET /api/v1/media/version-filters", application.listMediaVersionFilters)
+	mux.HandleFunc("POST /api/v1/media/version-filters", application.saveMediaVersionFilter)
+	mux.HandleFunc("DELETE /api/v1/media/version-filters/{id}", application.deleteMediaVersionFilter)
 	mux.HandleFunc("DELETE /api/v1/media/{id}", application.deleteMedia)
 	mux.HandleFunc("GET /api/v1/media/{id}", application.getMedia)
 	mux.HandleFunc("GET /api/v1/media/{id}/inspection", application.getMediaInspection)
+	mux.HandleFunc("GET /api/v1/media/{id}/versions", application.getMediaVersionGroup)
 	mux.HandleFunc("POST /api/v1/media/{id}/naming-preview", application.previewMediaNaming)
 	mux.HandleFunc("GET /api/v1/media/{id}/candidates", application.getMediaCandidates)
 	mux.HandleFunc("GET /api/v1/media/{id}/artwork-candidates", application.getMediaArtworkCandidates)

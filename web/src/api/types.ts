@@ -147,6 +147,64 @@ export interface MediaInspection {
   supplementalWarning?: string;
 }
 
+export interface MediaVersionTrack {
+  source: "embedded" | "external";
+  path?: string;
+  language: string;
+  languageStatus: "known" | "unknown" | "unprobed" | string;
+  codec?: string;
+  title?: string;
+}
+
+export interface MediaVersionTechnical {
+  sizeBytes: number;
+  resolution: string;
+  width: number;
+  height: number;
+  hdr: string;
+  probeStatus: string;
+  audioStatus: string;
+  subtitleStatus: string;
+  audio: MediaVersionTrack[];
+  subtitles: MediaVersionTrack[];
+}
+
+export interface MediaVersion {
+  id: number;
+  relativePath: string;
+  fileSize: number;
+  modifiedAt: string;
+  sidecars: SidecarAsset[];
+  inspection: MediaInspection;
+  technical: MediaVersionTechnical;
+  duplicateWith: number[];
+}
+
+export interface MediaVersionDuplicateReport {
+  mediaItemId: number;
+  otherMediaItemId: number;
+  reason: string;
+}
+
+export interface MediaVersionFilter {
+  id: number;
+  name: string;
+  hasChineseAudio: boolean;
+  missingChineseSubtitles: boolean;
+}
+
+export interface MediaVersionGroup {
+  provider: string;
+  providerId: string;
+  title: string;
+  originalTitle: string;
+  year: number | null;
+  versions: MediaVersion[];
+  matchingVersionIds: number[];
+  duplicateReports: MediaVersionDuplicateReport[];
+  appliedFilter?: MediaVersionFilter;
+}
+
 export interface NamingPreviewItem {
   kind: string;
   currentPath: string;

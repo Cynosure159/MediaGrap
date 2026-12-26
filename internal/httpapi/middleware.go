@@ -48,6 +48,11 @@ type LibraryService interface {
 	ListMedia(ctx context.Context, query string, page, pageSize int, options ...library.CatalogOptions) (library.Page, error)
 	LocateMedia(ctx context.Context, id int64) (library.MediaLocation, error)
 	InspectMedia(ctx context.Context, id int64) (library.MediaInspection, error)
+	GetMediaVersionGroup(ctx context.Context, id int64, filter *library.MediaVersionFilter) (library.MediaVersionGroup, error)
+	ListMediaVersionFilters(ctx context.Context, userID int64) ([]library.MediaVersionFilter, error)
+	GetMediaVersionFilter(ctx context.Context, userID, filterID int64) (library.MediaVersionFilter, error)
+	SaveMediaVersionFilter(ctx context.Context, userID int64, filter library.MediaVersionFilter) (library.MediaVersionFilter, error)
+	DeleteMediaVersionFilter(ctx context.Context, userID, filterID int64) error
 	PreviewNaming(ctx context.Context, id int64, pattern string, values library.NamingValues) (library.NamingPreview, error)
 	MetadataSearchHint(item library.MediaItem) (string, *int, string)
 	ListTVShows(ctx context.Context, query string) ([]library.TVShow, error)

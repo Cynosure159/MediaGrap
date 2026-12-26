@@ -30,6 +30,12 @@ type namingPreviewRequest struct {
 	Pattern string `json:"pattern"`
 }
 
+type mediaVersionFilterRequest struct {
+	Name                    string `json:"name"`
+	HasChineseAudio         bool   `json:"hasChineseAudio"`
+	MissingChineseSubtitles bool   `json:"missingChineseSubtitles"`
+}
+
 func (s *server) listMedia(w http.ResponseWriter, r *http.Request) {
 	if _, ok := s.requireSession(w, r, false); !ok {
 		return
@@ -135,6 +141,113 @@ func (s *server) getMediaInspection(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, inspection)
+}
+
+func (s *server) getMediaVersionGroup(w http.ResponseWriter, r *http.Request) {
+	session, ok := s.requireSession(w, r, false)
+	if !ok {
+		return
+	}
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil || id < 1 {
+		writeError(w, http.StatusBadRequest, "invalid_media", "Invalid media id")
+		return
+	}
+	var filter *library.MediaVersionFilter
+	if rawID := strings.TrimSpace(r.URL.Query().Get("filterId")); rawID != "" {
+		filterID, parseErr := strconv.ParseInt(rawID, 10, 64)
+		if parseErr != nil || filterID < 1 {
+			writeError(w, http.StatusBadRequest, "invalid_filter", "Invalid saved filter")
+			return
+		}
+		saved, filterErr := s.library.GetMediaVersionFilter(r.Context(), session.User.ID, filterID)
+		if filterErr != nil {
+			writeError(w, http.StatusNotFound, "filter_not_found", "Saved filter not found")
+			return
+		}
+		filter = &saved
+	} else {
+		switch strings.TrimSpace(r.URL.Query().Get("filter")) {
+		case "", "all":
+		case "has_chinese_audio":
+			filter = &library.MediaVersionFilter{HasChineseAudio: true}
+		case "missing_chinese_subtitles":
+			filter = &library.MediaVersionFilter{MissingChineseSubtitles: true}
+		default:
+			writeError(w, http.StatusBadRequest, "invalid_filter", "Unknown version filter")
+			return
+		}
+	}
+	group, err := s.library.GetMediaVersionGroup(r.Context(), id, filter)
+	if errors.Is(err, library.ErrMediaVersionUnconfirmed) {
+		writeError(w, http.StatusConflict, "media_unconfirmed", "Confirm a provider match before comparing versions")
+		return
+	}
+	if err != nil && strings.Contains(err.Error(), "media item not found") {
+		writeError(w, http.StatusNotFound, "media_not_found", "Media item not found")
+		return
+	}
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "internal_error", "Unable to compare media versions")
+		return
+	}
+	writeJSON(w, http.StatusOK, group)
+}
+
+func (s *server) listMediaVersionFilters(w http.ResponseWriter, r *http.Request) {
+	session, ok := s.requireSession(w, r, false)
+	if !ok {
+		return
+	}
+	filters, err := s.library.ListMediaVersionFilters(r.Context(), session.User.ID)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "internal_error", "Unable to load saved version filters")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"items": filters})
+}
+
+func (s *server) saveMediaVersionFilter(w http.ResponseWriter, r *http.Request) {
+	session, ok := s.requireSession(w, r, true)
+	if !ok {
+		return
+	}
+	var body mediaVersionFilterRequest
+	if !decodeJSON(w, r, &body) {
+		return
+	}
+	filter, err := s.library.SaveMediaVersionFilter(r.Context(), session.User.ID, library.MediaVersionFilter{
+		Name: body.Name, HasChineseAudio: body.HasChineseAudio, MissingChineseSubtitles: body.MissingChineseSubtitles,
+	})
+	if err != nil {
+		status := http.StatusBadRequest
+		if strings.Contains(err.Error(), "already exists") {
+			status = http.StatusConflict
+		}
+		writeError(w, status, "invalid_filter", err.Error())
+		return
+	}
+	writeJSON(w, http.StatusCreated, filter)
+}
+
+func (s *server) deleteMediaVersionFilter(w http.ResponseWriter, r *http.Request) {
+	session, ok := s.requireSession(w, r, true)
+	if !ok {
+		return
+	}
+	filterID, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil || filterID < 1 {
+		writeError(w, http.StatusBadRequest, "invalid_filter", "Invalid saved filter")
+		return
+	}
+	if err := s.library.DeleteMediaVersionFilter(r.Context(), session.User.ID, filterID); errors.Is(err, library.ErrMediaVersionFilterNotFound) {
+		writeError(w, http.StatusNotFound, "filter_not_found", "Saved filter not found")
+		return
+	} else if err != nil {
+		writeError(w, http.StatusInternalServerError, "internal_error", "Unable to delete saved version filter")
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
 }
 
 func (s *server) previewMediaNaming(w http.ResponseWriter, r *http.Request) {

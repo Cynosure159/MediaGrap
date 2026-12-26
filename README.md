@@ -12,6 +12,7 @@ It manages metadata and sidecar files only—it is not a media player, downloade
 
 - **Movie & TV catalogs**: Browse movies and `Show → Season → Episode` trees, with automatic discovery of existing NFO files and local artwork.
 - **Metadata & artwork**: TMDb matching, manual editing, persisted movie field locks, optional Fanart.tv artwork, and cached `ffprobe` media inspection.
+- **Movie versions**: Compare confirmed same-work movie files with independent paths, sidecars, technical details, tracks, and saved family filters. Possible duplicates are reported without deleting files.
 - **Safe file operations**: Previewable NFO/artwork write plans, movie/TV rename templates with dry-run previews, persisted jobs, and an audit log.
 - **Background TV season scraping**: Scrape and write a full season's NFOs in the background with per-target status, cancellation, and failed-only retry.
 - **Automation & integrations**: Scheduled scans, outbound HTTP/SOCKS5 proxy, Webhooks, and source-scoped MCP automation (movie file writes require browser approval).

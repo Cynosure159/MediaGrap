@@ -27,6 +27,8 @@ var (
 	auditExtensions = map[string]string{
 		".nfo": "nfo", ".jpg": "image", ".jpeg": "image", ".png": "image", ".webp": "image",
 		".srt": "subtitle", ".ass": "subtitle", ".ssa": "subtitle", ".sub": "subtitle", ".idx": "subtitle",
+		".mka": "audio", ".aac": "audio", ".ac3": "audio", ".dts": "audio", ".eac3": "audio",
+		".flac": "audio", ".m4a": "audio", ".mp3": "audio", ".ogg": "audio", ".opus": "audio", ".wav": "audio",
 	}
 )
 
