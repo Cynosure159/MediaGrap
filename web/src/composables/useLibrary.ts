@@ -270,7 +270,10 @@ export function useLibrary(csrfToken: () => string) {
     return jobRequest;
   }
 
-  async function refresh(query = "") {
+  async function refresh(
+    query = "",
+    options: api.CatalogOptions = mediaOptions,
+  ) {
     if (disposed) return;
     isLoading.value = true;
     error.value = null;
@@ -278,7 +281,7 @@ export function useLibrary(csrfToken: () => string) {
     // job scheduler (and never mistakes "still loading" for "no sources").
     await Promise.allSettled([
       refreshSources(),
-      refreshMedia(query),
+      refreshMedia(query, options),
       refreshTVShows(query),
       refreshJobs(),
     ]);

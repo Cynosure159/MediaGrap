@@ -45,6 +45,7 @@ type Repository interface {
 	UpdateTVArtworkPlanState(ctx context.Context, id, state string) error
 	ClaimTVArtworkPlan(ctx context.Context, id string) (bool, error)
 	SetTVArtworkAsset(ctx context.Context, asset TVArtworkAsset, showID int64) error
+	SetTVArtworkAssets(ctx context.Context, assets []TVArtworkAsset, showID int64) error
 	SetTVArtworkPlanAssetIdentity(ctx context.Context, planID string, asset TVArtworkAsset) error
 	SetTVArtworkPlanIndexState(ctx context.Context, id, state, detail string) error
 	InsertAuditEntry(ctx context.Context, action string, mediaItemID int64, targetPath, detail string) error
@@ -580,8 +581,22 @@ func (r *sqliteRepository) ClaimTVArtworkPlan(ctx context.Context, id string) (b
 }
 
 func (r *sqliteRepository) SetTVArtworkAsset(ctx context.Context, asset TVArtworkAsset, showID int64) error {
-	_, err := r.db.ExecContext(ctx, `INSERT INTO tv_artwork_assets(show_id,scope,season_number,kind,provider,provider_asset_id,target_path) VALUES(?,?,?,?,?,?,?) ON CONFLICT(show_id,scope,season_number,kind) DO UPDATE SET provider=excluded.provider,provider_asset_id=excluded.provider_asset_id,target_path=excluded.target_path,updated_at=datetime('now')`, showID, asset.Scope, nullableSeason(asset.SeasonNumber), asset.Kind, asset.Provider, asset.ProviderAssetID, asset.TargetPath)
-	return err
+	return r.SetTVArtworkAssets(ctx, []TVArtworkAsset{asset}, showID)
+}
+
+func (r *sqliteRepository) SetTVArtworkAssets(ctx context.Context, assets []TVArtworkAsset, showID int64) error {
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	const query = `INSERT INTO tv_artwork_assets(show_id,scope,season_number,kind,provider,provider_asset_id,target_path) VALUES(?,?,?,?,?,?,?) ON CONFLICT(show_id,scope,season_number,kind) DO UPDATE SET provider=excluded.provider,provider_asset_id=excluded.provider_asset_id,target_path=excluded.target_path,updated_at=datetime('now')`
+	for _, asset := range assets {
+		if _, err := tx.ExecContext(ctx, query, showID, asset.Scope, nullableSeason(asset.SeasonNumber), asset.Kind, asset.Provider, asset.ProviderAssetID, asset.TargetPath); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
 
 func (r *sqliteRepository) SetTVArtworkPlanAssetIdentity(ctx context.Context, planID string, asset TVArtworkAsset) error {

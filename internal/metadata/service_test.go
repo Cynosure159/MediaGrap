@@ -589,6 +589,74 @@ func TestRetryTVArtworkIndexRejectsDeletedTarget(t *testing.T) {
 	}
 }
 
+func TestRetryTVArtworkIndexRollsBackPartialIndexUpdate(t *testing.T) {
+	ctx := t.Context()
+	root := t.TempDir()
+	db, err := database.Open(filepath.Join(t.TempDir(), "tv-artwork-atomic.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if err := database.Migrate(ctx, db); err != nil {
+		t.Fatal(err)
+	}
+	result, err := db.ExecContext(ctx, `INSERT INTO sources(name,root_path) VALUES(?,?)`, "TV", root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sourceID, _ := result.LastInsertId()
+	result, err = db.ExecContext(ctx, `INSERT INTO tv_shows(source_id,relative_path,title_hint) VALUES(?,?,?)`, sourceID, "Example Show", "Example Show")
+	if err != nil {
+		t.Fatal(err)
+	}
+	showID, _ := result.LastInsertId()
+	showDirectory := filepath.Join(root, "Example Show")
+	if err := os.MkdirAll(showDirectory, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	season := 1
+	assets := make([]TVArtworkAsset, 0, 2)
+	for _, item := range []struct {
+		kind string
+		name string
+	}{
+		{kind: "season_poster", name: "season01-poster.jpg"},
+		{kind: "season_banner", name: "season01-banner.jpg"},
+	} {
+		target := filepath.Join(showDirectory, item.name)
+		if err := os.WriteFile(target, []byte(item.kind), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		info, err := os.Stat(target)
+		if err != nil {
+			t.Fatal(err)
+		}
+		assets = append(assets, TVArtworkAsset{
+			ArtworkAsset: ArtworkAsset{Kind: item.kind, CandidateID: item.kind, Provider: "fanart.tv", ProviderAssetID: item.kind, SourceURL: "https://assets.fanart.tv/" + item.name, PreviewURL: "https://assets.fanart.tv/preview/" + item.name, MimeType: "image/jpeg", TargetPath: target},
+			Scope:        "season", SeasonNumber: &season, TargetSize: info.Size(), TargetModifiedAt: info.ModTime().UnixNano(),
+		})
+	}
+	service := NewService(db, nil)
+	plan := TVArtworkPlan{ID: "atomic-retry", ShowID: showID, State: "failed", IndexState: "pending", Assets: assets}
+	if err := service.repo.SaveTVArtworkPlan(ctx, plan); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, `CREATE TRIGGER fail_tv_artwork_banner BEFORE INSERT ON tv_artwork_assets WHEN NEW.kind='season_banner' BEGIN SELECT RAISE(FAIL, 'forced artwork index failure'); END`); err != nil {
+		t.Fatal(err)
+	}
+	retried, err := service.RetryTVArtworkIndex(ctx, plan.ID)
+	if err == nil || retried.IndexState != "pending" || retried.State != "failed" {
+		t.Fatalf("index failure was not retained: %+v %v", retried, err)
+	}
+	var indexed int
+	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM tv_artwork_assets WHERE show_id=?`, showID).Scan(&indexed); err != nil {
+		t.Fatal(err)
+	}
+	if indexed != 0 {
+		t.Fatalf("retry left partial artwork index rows: %d", indexed)
+	}
+}
+
 func TestOpenArtworkPreviewUsesServerArtworkClient(t *testing.T) {
 	ctx := context.Background()
 	root := t.TempDir()

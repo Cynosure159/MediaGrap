@@ -138,6 +138,10 @@ export interface TVShow {
   relativePath: string;
   titleHint: string;
   title?: string;
+  originalTitle?: string;
+  providerId?: string;
+  tvdbId?: string;
+  imdbId?: string;
   year?: number | null;
   yearHint: number | null;
   episodeCount: number;

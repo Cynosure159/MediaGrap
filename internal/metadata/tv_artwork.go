@@ -198,12 +198,10 @@ func (s *Service) RetryTVArtworkIndex(ctx context.Context, id string) (TVArtwork
 			return plan, errors.New(detail)
 		}
 	}
-	for _, asset := range plan.Assets {
-		if err := s.repo.SetTVArtworkAsset(ctx, asset, plan.ShowID); err != nil {
-			plan.IndexState, plan.IndexError, plan.Retryable = "pending", err.Error(), true
-			_ = s.repo.SetTVArtworkPlanIndexState(ctx, plan.ID, plan.IndexState, plan.IndexError)
-			return plan, err
-		}
+	if err := s.repo.SetTVArtworkAssets(ctx, plan.Assets, plan.ShowID); err != nil {
+		plan.IndexState, plan.IndexError, plan.Retryable = "pending", err.Error(), true
+		_ = s.repo.SetTVArtworkPlanIndexState(ctx, plan.ID, plan.IndexState, plan.IndexError)
+		return plan, err
 	}
 	plan.IndexState, plan.IndexError, plan.Retryable = "updated", "", false
 	if err := s.repo.SetTVArtworkPlanIndexState(ctx, plan.ID, plan.IndexState, ""); err != nil {
