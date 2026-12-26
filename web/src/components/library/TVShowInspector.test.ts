@@ -99,6 +99,22 @@ describe('TVShowInspector background season jobs', () => {
     expect(wrapper.getComponent(TVOverviewTab).props('draft').title).toBe('Season 0')
   })
 
+  it('marks a library save as pending until the response arrives', async () => {
+    let finish!: (edit: api.TVEdit) => void
+    const save = vi.spyOn(api, 'saveTVMetadata').mockReturnValue(new Promise(resolve => { finish = resolve }))
+    await open()
+    await heroButton(wrapper, labels.edit).trigger('click')
+    await wrapper.get('.edit-title-input').setValue('Pending save')
+    const saveClick = heroButton(wrapper, labels.saveToLibrary).trigger('click')
+    await flushPromises()
+    expect((wrapper.vm as unknown as { isDraftSavePending: () => boolean }).isDraftSavePending()).toBe(true)
+    finish({ kind: 'season', showId: 1, seasonNumber: 0, title: 'Pending save', overview: '' })
+    await saveClick
+    await flushPromises()
+    expect(save).toHaveBeenCalledOnce()
+    expect((wrapper.vm as unknown as { isDraftSavePending: () => boolean }).isDraftSavePending()).toBe(false)
+  })
+
   it('keeps scoped title and overview after closing a preview or failing to apply it', async () => {
     const edit: api.TVEdit = { kind: 'season', seasonNumber: 0, showId: 1, title: 'Specials', overview: 'One & two' }
     const plan: api.WritePlan = { ...previewPlan, id: 'season-only', tvEdit: edit, mediaItemId: 3, targetPath: 'Synthetic/season.nfo',

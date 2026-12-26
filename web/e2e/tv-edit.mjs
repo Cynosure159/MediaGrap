@@ -78,6 +78,7 @@ test('TV edits from the embedded inspector through SQLite and NFO', { timeout: 6
   await button('Save to library only').click()
   assert.equal(await saveDone.promise, 200)
   await page.locator('.media-row .title-primary', { hasText: 'Flat' }).click()
+  assert.equal(await page.getByRole('dialog').count(), 0)
   await page.locator('h1.main-title', { hasText: 'Flat' }).waitFor()
   deliver.resolve()
   await page.locator('.media-row .title-primary', { hasText: '雾中小镇' }).waitFor()

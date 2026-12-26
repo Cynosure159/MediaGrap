@@ -96,21 +96,22 @@ func (s *server) getMedia(w http.ResponseWriter, r *http.Request) {
 	origin := "draft"
 	warning := ""
 	if record.Title == "" {
-		err = s.metadata.HydrateExistingNFO(r.Context(), id, location.AbsolutePath)
-		if errors.Is(err, metadata.ErrExistingNFO) {
-			// A rejected sidecar must not hide this item's indexed identity/artwork.
+		hydrateErr := s.metadata.HydrateExistingNFO(r.Context(), id, location.AbsolutePath)
+		_, mediaStatErr := os.Stat(location.AbsolutePath)
+		sourceUnavailable := mediaStatErr != nil
+		switch {
+		case sourceUnavailable && (hydrateErr == nil || errors.Is(hydrateErr, metadata.ErrExistingNFO)):
+			record = mergeIndexedMetadata(record, location.Item)
+			warning = "source_unavailable"
+			s.logger.Warn("movie detail falling back to indexed data", "media_item_id", id, "code", warning)
+		case errors.Is(hydrateErr, metadata.ErrExistingNFO):
+			// A readable media target with rejected XML is a real sidecar problem.
 			// Do not expose paths or raw XML/parser content in responses or logs.
 			warning = "invalid_nfo"
 			s.logger.Warn("movie detail falling back to indexed data", "media_item_id", id, "code", warning)
-		} else if err != nil {
-			if _, statErr := os.Stat(location.AbsolutePath); statErr != nil {
-				record = indexedMetadata(location.Item)
-				warning = "source_unavailable"
-				s.logger.Warn("movie detail falling back to indexed data", "media_item_id", id, "code", warning)
-			} else {
-				writeError(w, http.StatusInternalServerError, "internal_error", "Unable to load metadata")
-				return
-			}
+		case hydrateErr != nil:
+			writeError(w, http.StatusInternalServerError, "internal_error", "Unable to load metadata")
+			return
 		}
 		if warning != "source_unavailable" {
 			record, err = s.metadata.Record(r.Context(), id)
@@ -149,6 +150,19 @@ func indexedMetadata(item library.MediaItem) metadata.Record {
 		Cast:         []metadata.Person{},
 		LockedFields: []string{},
 	}
+}
+
+func mergeIndexedMetadata(record metadata.Record, item library.MediaItem) metadata.Record {
+	if record.MediaItemID == 0 {
+		record.MediaItemID = item.ID
+	}
+	if strings.TrimSpace(record.Title) == "" {
+		record.Title = item.TitleHint
+	}
+	if record.Year == nil {
+		record.Year = item.YearHint
+	}
+	return record
 }
 
 func (s *server) getMediaInspection(w http.ResponseWriter, r *http.Request) {

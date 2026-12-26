@@ -24,7 +24,8 @@ func (s *server) saveTVMetadata(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if err := s.metadata.SaveTVEdit(r.Context(), edit, input); err != nil {
+	const saveLibraryOnly = true
+	if err := s.metadata.SaveTVEdit(r.Context(), edit, input, saveLibraryOnly); err != nil {
 		s.logger.Warn("TV metadata save failed", "show_id", edit.ShowID, "kind", input.Kind, "media_item_id", input.MediaItemID, "error", err)
 		writeError(w, http.StatusBadRequest, "tv_save_failed", err.Error())
 		return

@@ -3,6 +3,7 @@ import { useRouter } from 'vue-router'
 
 export interface DraftGuardInspector {
   isDraftDirty: () => boolean
+  isDraftSavePending?: () => boolean
   saveDraftToLibrary: () => Promise<boolean>
   discardDraft: () => void
 }
@@ -21,7 +22,7 @@ export function useDraftGuard(getInspector: () => DraftGuardInspector | null) {
     removeGuard = router.beforeEach((to, from) => {
       if (to.fullPath === from.fullPath) return true
       const inspector = getInspector()
-      if (!inspector || typeof inspector.isDraftDirty !== 'function' || !inspector.isDraftDirty()) return true
+      if (!inspector || typeof inspector.isDraftDirty !== 'function' || inspector.isDraftSavePending?.() || !inspector.isDraftDirty()) return true
       dialogOpen.value = true
       return new Promise<boolean>((resolve) => {
         resolveNavigation = resolve

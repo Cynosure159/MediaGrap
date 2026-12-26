@@ -98,7 +98,7 @@ type MetadataService interface {
 	TVRecord(ctx context.Context, showID int64) (metadata.TVRecord, error)
 	TVTracking(ctx context.Context, showID int64) (metadata.TVTrackingSummary, error)
 	RefreshTVTracking(ctx context.Context, showID int64) (metadata.TVTrackingSummary, error)
-	SaveTVEdit(ctx context.Context, edit metadata.TVEdit, input metadata.TVNFOInput) error
+	SaveTVEdit(ctx context.Context, edit metadata.TVEdit, input metadata.TVNFOInput, saveLibraryOnly bool) error
 	SaveTV(ctx context.Context, record metadata.TVRecord) (metadata.TVRecord, error)
 	SelectTVAndWrite(ctx context.Context, showID int64, providerID string, seasons []int, inputs []metadata.TVNFOInput, writable bool, allowed func(string) bool) (metadata.TVSelection, error)
 	ScrapeTVSeasonAndWrite(ctx context.Context, showID int64, seasonNumber int, inputs []metadata.TVNFOInput, writable bool, allowed func(string) bool) (metadata.TVSelection, error)

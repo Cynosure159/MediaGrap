@@ -56,6 +56,7 @@ const savedMessage = shallowRef('')
 const isLoading = shallowRef(false)
 const trackingRefreshing = shallowRef(false)
 const trackingError = shallowRef<string | null>(null)
+const draftSavePending = shallowRef(false)
 const error = shallowRef<string | null>(null)
 const isLocked = shallowRef(false)
 const availability = shallowRef<'ready' | 'checking' | 'missing' | 'uncertain'>('ready')
@@ -64,6 +65,7 @@ const mutationsBlocked = computed(() => availability.value !== 'ready' || season
 defineExpose({
   scrapeBlocked: computed(() => mutationsBlocked.value || isSaving.value || isLoading.value || !!writePlan.value || !detail.value?.writable),
   isDraftDirty: () => draftIsDirty.value,
+  isDraftSavePending: () => draftSavePending.value,
   saveDraftToLibrary,
   discardDraft: cancelEditing,
 })
@@ -600,6 +602,7 @@ async function submitEdit(action: 'save' | 'preview' | 'apply') {
   const current = () => !disposed && generation === selectionGeneration
   const operation = ++mutationSequence
   isSaving.value = true
+  draftSavePending.value = true
   error.value = null
   savedMessage.value = ''
   try {
@@ -635,6 +638,7 @@ async function submitEdit(action: 'save' | 'preview' | 'apply') {
     if (plan) void loadNfoRaw()
     error.value = nfoMessage(caught, props.labels)
   } finally {
+    draftSavePending.value = false
     if (!disposed && operation === mutationSequence) isSaving.value = false
   }
 }

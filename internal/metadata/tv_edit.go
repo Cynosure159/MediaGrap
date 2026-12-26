@@ -3,6 +3,8 @@ package metadata
 import (
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 )
 
@@ -56,8 +58,13 @@ func (s *Service) tvEditRecord(ctx context.Context, edit TVEdit, input TVNFOInpu
 	return record, nil
 }
 
-func (s *Service) SaveTVEdit(ctx context.Context, edit TVEdit, input TVNFOInput) error {
-	record, err := s.tvEditRecord(ctx, edit, input, true)
+func (s *Service) SaveTVEdit(ctx context.Context, edit TVEdit, input TVNFOInput, saveLibraryOnly bool) error {
+	loadLocal := true
+	if saveLibraryOnly {
+		_, statErr := os.Stat(filepath.Dir(input.TargetPath))
+		loadLocal = statErr == nil
+	}
+	record, err := s.tvEditRecord(ctx, edit, input, loadLocal)
 	if err != nil {
 		return err
 	}

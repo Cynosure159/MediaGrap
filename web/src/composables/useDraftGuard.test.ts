@@ -63,4 +63,36 @@ describe('useDraftGuard', () => {
     expect(state.router.currentRoute.value.path).toBe('/shows')
     state.wrapper.unmount()
   })
+
+  it('allows navigation while a TV library save is still pending', async () => {
+    const state = await setupGuard({
+      isDraftDirty: () => true,
+      isDraftSavePending: () => true,
+      saveDraftToLibrary: vi.fn(async () => true),
+      discardDraft: vi.fn(),
+    })
+    await state.router.push('/shows')
+    expect(state.router.currentRoute.value.path).toBe('/shows')
+    expect(state.wrapper.vm.dialogOpen).toBe(false)
+    state.wrapper.unmount()
+  })
+
+  it('guards a mobile back navigation with the same draft choices', async () => {
+    const state = await setupGuard(null)
+    await state.router.push('/shows')
+    state.current.value = {
+      isDraftDirty: () => true,
+      saveDraftToLibrary: vi.fn(async () => true),
+      discardDraft: vi.fn(),
+    }
+    const nav = state.router.back()
+    await new Promise(resolve => setTimeout(resolve, 10))
+    await nextTick()
+    expect(state.wrapper.vm.dialogOpen).toBe(true)
+    expect(state.router.currentRoute.value.path).toBe('/shows')
+    await state.wrapper.vm.choose('continue')
+    await nav
+    expect(state.router.currentRoute.value.path).toBe('/shows')
+    state.wrapper.unmount()
+  })
 })
