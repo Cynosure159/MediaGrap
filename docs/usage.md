@@ -164,6 +164,10 @@ Default templates are saved in **Settings → Rename Patterns** (`/settings?sect
 
 Settings saved in the UI override environment fallbacks; clearing a saved field disables it. Secrets are write-only via the API and redacted from logs.
 
+### Jellyfin refresh
+
+The **Settings → Integrations & API** page has an optional Jellyfin section. Enter the Jellyfin HTTP(S) URL and API key, then enable **Targeted media refresh**. After a successful local NFO, artwork, rename, TV season, or approved automation write, or a recorded partial publication, MediaGrap sends only the affected indexed file paths or show directory to Jellyfin's `Library/Media/Updated` endpoint. A disabled or unconfigured integration makes no request. Refresh retries are bounded and never repeat the local file operation when the remote request fails.
+
 | Environment fallback | Default / purpose |
 | --- | --- |
 | `MEDIAGRAP_TMDB_API_KEY` | TMDb v3 API key |

@@ -180,6 +180,10 @@ type Service struct {
 		PrepareExistingNFO(context.Context, int64, string) (metadata.Record, bool, error)
 		HydratePreparedNFO(context.Context, metadata.Record) error
 	}
+	mediaRefresher interface {
+		RefreshMediaItems(context.Context, []int64) error
+		RefreshTVShow(context.Context, int64) error
+	}
 }
 
 func NewService(db *sql.DB, roots []string) *Service {
@@ -227,6 +231,129 @@ func (s *Service) SetMetadataHydrator(hydrator interface {
 	HydratePreparedNFO(context.Context, metadata.Record) error
 }) {
 	s.metadataHydrator = hydrator
+}
+
+// SetMediaRefresher connects committed write jobs to the optional media
+// service. The callback runs after the job transaction has committed and is
+// never allowed to replay a filesystem handler.
+func (s *Service) SetMediaRefresher(refresher interface {
+	RefreshMediaItems(context.Context, []int64) error
+	RefreshTVShow(context.Context, int64) error
+}) {
+	s.mediaRefresher = refresher
+	if s.jobs == nil {
+		return
+	}
+	s.jobs.SetTerminalObserver(func(ctx context.Context, job Job) {
+		s.refreshCompletedJob(ctx, job)
+	})
+}
+
+func (s *Service) SetPublicURL(value string) {
+	if s.jobs != nil {
+		s.jobs.SetPublicURL(value)
+	}
+}
+
+func (s *Service) refreshCompletedJob(ctx context.Context, job Job) {
+	if s.mediaRefresher == nil || job.State == jobs.StateQueued || job.State == jobs.StateRunning {
+		return
+	}
+	var mediaIDs []int64
+	var showIDs []int64
+	var payload struct {
+		PlanID string `json:"planId"`
+	}
+	_ = json.Unmarshal([]byte(job.Payload), &payload)
+	switch job.Kind {
+	case "rename_execute":
+		var planState, itemsJSON string
+		if err := s.db.QueryRowContext(ctx, `SELECT state,items_json FROM rename_plans WHERE id=?`, payload.PlanID).Scan(&planState, &itemsJSON); err == nil {
+			var items []struct {
+				MediaItemID int64  `json:"mediaItemId"`
+				Status      string `json:"status"`
+				Operation   string `json:"operation"`
+				CurrentPath string `json:"currentPath"`
+				PlannedPath string `json:"plannedPath"`
+			}
+			if json.Unmarshal([]byte(itemsJSON), &items) == nil {
+				for _, item := range items {
+					if item.MediaItemID < 1 || item.Operation == "keep" || (item.Status != "success" && item.Status != "needs_review") {
+						continue
+					}
+					if planState == "applied" || s.renameItemWasPublished(ctx, payload.PlanID, item.MediaItemID, item.CurrentPath, item.PlannedPath) {
+						mediaIDs = appendUniqueID(mediaIDs, item.MediaItemID)
+					}
+				}
+			}
+		}
+	case "artwork_download":
+		var id int64
+		var state string
+		if err := s.db.QueryRowContext(ctx, `SELECT media_item_id,state FROM artwork_plans WHERE id=?`, payload.PlanID).Scan(&id, &state); err == nil && (state == "applied" || s.artworkWasPublished(ctx, payload.PlanID, "artwork.apply")) {
+			mediaIDs = appendUniqueID(mediaIDs, id)
+		}
+	case "tv_artwork_download":
+		var id int64
+		var state string
+		if err := s.db.QueryRowContext(ctx, `SELECT show_id,state FROM tv_artwork_plans WHERE id=?`, payload.PlanID).Scan(&id, &state); err == nil && (state == "applied" || s.artworkWasPublished(ctx, payload.PlanID, "tv.artwork.apply")) {
+			showIDs = appendUniqueID(showIDs, id)
+		}
+	case "tv_season_scrape":
+		var id int64
+		if err := s.db.QueryRowContext(ctx, `SELECT show_id FROM tv_season_jobs WHERE job_id=? AND EXISTS (SELECT 1 FROM tv_season_job_targets WHERE job_id=? AND status IN ('succeeded','needs_review'))`, job.ID, job.ID).Scan(&id); err == nil {
+			showIDs = appendUniqueID(showIDs, id)
+		}
+	case "automation_apply", "automation_task":
+		var id int64
+		if err := s.db.QueryRowContext(ctx, `SELECT media_id FROM automation_plans WHERE job_id=? AND EXISTS (SELECT 1 FROM automation_operations WHERE plan_id=automation_plans.id AND state='done')`, job.ID).Scan(&id); err == nil {
+			mediaIDs = appendUniqueID(mediaIDs, id)
+		}
+	}
+	if len(mediaIDs) > 0 {
+		if err := s.mediaRefresher.RefreshMediaItems(ctx, mediaIDs); err != nil {
+			s.logger.Warn("media server refresh failed after write job", "job_id", job.ID, "kind", job.Kind, "error", err)
+		}
+	}
+	for _, id := range showIDs {
+		if err := s.mediaRefresher.RefreshTVShow(ctx, id); err != nil {
+			s.logger.Warn("media server refresh failed after TV write job", "job_id", job.ID, "kind", job.Kind, "show_id", id, "error", err)
+		}
+	}
+}
+
+func appendUniqueID(values []int64, id int64) []int64 {
+	if id < 1 {
+		return values
+	}
+	for _, value := range values {
+		if value == id {
+			return values
+		}
+	}
+	return append(values, id)
+}
+
+func (s *Service) artworkWasPublished(ctx context.Context, planID, action string) bool {
+	var published bool
+	if err := s.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM audit_entries WHERE action=? AND detail LIKE ?)`, action, "%plan="+planID+"%").Scan(&published); err != nil {
+		return false
+	}
+	return published
+}
+
+func (s *Service) renameItemWasPublished(ctx context.Context, planID string, mediaID int64, currentPath, plannedPath string) bool {
+	var published bool
+	if err := s.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM audit_entries WHERE action='file_rename' AND media_item_id=? AND detail LIKE ?)`, mediaID, "Plan "+planID+",%").Scan(&published); err == nil && published {
+		return true
+	}
+	if currentPath == plannedPath || plannedPath == "" {
+		return false
+	}
+	if err := s.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM media_items WHERE id=? AND relative_path=?)`, mediaID, plannedPath).Scan(&published); err != nil {
+		return false
+	}
+	return published
 }
 
 func (s *Service) ListSources(ctx context.Context) ([]Source, error) {

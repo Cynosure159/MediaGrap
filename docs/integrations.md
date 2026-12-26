@@ -52,6 +52,12 @@ sudo chown 65532:65532 webhook.key
   请求头包含 `X-MediaGrap-Event`、`X-MediaGrap-Event-ID`、`X-MediaGrap-Delivery-ID`、`X-MediaGrap-Timestamp`、`X-MediaGrap-Key-ID`。接收端应校验时间窗口、使用常量时间比对，并用 `event ID` 做幂等去重。
 - **重试与保留**：首次发送 + 最多 5 次退避重试（网络错误 / 408 / 429 / 5xx）；支持 `Retry-After`（最长 24 小时）。成功/取消记录保留 7 天，失败（dead）记录保留 30 天。
 
+## Jellyfin 定向刷新
+
+在**设置 → 外部集成**填写 Jellyfin 地址和 API Key，并显式启用开关。配置保存后，NFO、电影或剧集图片、重命名、整季写入以及已批准的自动化写入，在本地文件操作成功或已记录部分发布后向 `/Library/Media/Updated` 发送受影响的媒体文件或剧集目录。一次请求会合并重复路径，网络错误、408、429 和 5xx 最多重试 3 次。
+
+刷新失败只记录为集成告警，不会重放、撤销或覆盖已经成功的本地文件写入。MediaGrap 不通过 Jellyfin 浏览片库或播放，家庭成员继续使用已有的 Jellyfin 客户端。
+
 ## MCP 客户端
 
 使用 Streamable HTTP 传输（协议版本 `2025-11-25`），连接配置如下：

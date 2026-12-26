@@ -51,4 +51,15 @@ describe('URL route state', () => {
     expect(router.currentRoute.value.name).toBe('movies')
     expect(router.currentRoute.value.fullPath).toBe('/movies')
   })
+
+  it('keeps job summary deep-link queries on the reachable jobs route', async () => {
+    await router.push('/jobs?job=17')
+    expect(router.currentRoute.value.name).toBe('jobs')
+    expect(router.currentRoute.value.fullPath).toBe('/jobs?job=17')
+
+    await router.push('/jobs?plan=plan_a%2Fb')
+    expect(router.currentRoute.value.name).toBe('jobs')
+    expect(router.currentRoute.value.query.plan).toBe('plan_a/b')
+    expect(router.currentRoute.value.fullPath).toBe('/jobs?plan=plan_a%2Fb')
+  })
 })

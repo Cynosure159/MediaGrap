@@ -3,6 +3,7 @@ package jobs
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -23,24 +24,27 @@ const (
 )
 
 type Job struct {
-	ScanAdded       *int   `json:"scanAdded,omitempty"`
-	ScanRestored    *int   `json:"scanRestored,omitempty"`
-	ScanMissing     *int   `json:"scanMissing,omitempty"`
-	ID              int64  `json:"id"`
-	Kind            string `json:"kind"`
-	SourceID        *int64 `json:"sourceId"`
-	State           string `json:"state"`
-	ProgressCurrent int    `json:"progressCurrent"`
-	ProgressTotal   int    `json:"progressTotal"`
-	Message         string `json:"message"`
-	ErrorMessage    string `json:"errorMessage"`
-	Payload         string `json:"-"`
-	RetryCount      int    `json:"retryCount"`
-	MaxRetries      int    `json:"maxRetries"`
-	CreatedAt       string `json:"createdAt"`
-	StartedAt       string `json:"startedAt,omitempty"`
-	CompletedAt     string `json:"completedAt,omitempty"`
-	UpdatedAt       string `json:"updatedAt"`
+	ScanAdded       *int    `json:"scanAdded,omitempty"`
+	ScanRestored    *int    `json:"scanRestored,omitempty"`
+	ScanMissing     *int    `json:"scanMissing,omitempty"`
+	ScanAddedIDs    []int64 `json:"-"`
+	ScanRestoredIDs []int64 `json:"-"`
+	ScanMissingIDs  []int64 `json:"-"`
+	ID              int64   `json:"id"`
+	Kind            string  `json:"kind"`
+	SourceID        *int64  `json:"sourceId"`
+	State           string  `json:"state"`
+	ProgressCurrent int     `json:"progressCurrent"`
+	ProgressTotal   int     `json:"progressTotal"`
+	Message         string  `json:"message"`
+	ErrorMessage    string  `json:"errorMessage"`
+	Payload         string  `json:"-"`
+	RetryCount      int     `json:"retryCount"`
+	MaxRetries      int     `json:"maxRetries"`
+	CreatedAt       string  `json:"createdAt"`
+	StartedAt       string  `json:"startedAt,omitempty"`
+	CompletedAt     string  `json:"completedAt,omitempty"`
+	UpdatedAt       string  `json:"updatedAt"`
 }
 
 type Event struct {
@@ -63,12 +67,14 @@ type ProgressFunc func(current, total int, message string)
 type ProgressHandlerFunc func(ctx context.Context, job Job, updateProgress ProgressFunc) error
 
 type Service struct {
-	outboxLimit int
-	db          *sql.DB
-	logger      *slog.Logger
-	handlers    map[string]ProgressHandlerFunc
-	cancels     map[int64]context.CancelFunc
-	mu          sync.RWMutex
+	outboxLimit      int
+	db               *sql.DB
+	logger           *slog.Logger
+	handlers         map[string]ProgressHandlerFunc
+	cancels          map[int64]context.CancelFunc
+	mu               sync.RWMutex
+	publicURL        string
+	terminalObserver func(context.Context, Job)
 }
 
 func NewService(db *sql.DB, logger *slog.Logger) *Service {
@@ -82,6 +88,23 @@ func NewService(db *sql.DB, logger *slog.Logger) *Service {
 		handlers:    make(map[string]ProgressHandlerFunc),
 		cancels:     make(map[int64]context.CancelFunc),
 	}
+}
+
+// SetPublicURL supplies the optional absolute application URL used in
+// outbound library summary links. Empty keeps links relative to the app.
+func (s *Service) SetPublicURL(value string) {
+	s.mu.Lock()
+	s.publicURL = value
+	s.mu.Unlock()
+}
+
+// SetTerminalObserver receives a committed terminal job after its transaction
+// has completed. Observers must treat file writes as already final and must not
+// replay the handler.
+func (s *Service) SetTerminalObserver(observer func(context.Context, Job)) {
+	s.mu.Lock()
+	s.terminalObserver = observer
+	s.mu.Unlock()
 }
 
 // RegisterHandler keeps the legacy current/total-less progress callback for
@@ -175,11 +198,23 @@ func (s *Service) ActiveScans(ctx context.Context, after int64) ([]Job, error) {
 	return s.list(ctx, "WHERE kind='scan' AND state IN ('queued','running') AND id>? ORDER BY id LIMIT 100", after)
 }
 
-const jobColumns = `id, kind, source_id, state, progress_current, progress_total, message, error_message, payload, retry_count, max_retries, created_at, COALESCE(started_at,''), COALESCE(completed_at,''), updated_at,scan_added,scan_restored,scan_missing`
+const jobColumns = `id, kind, source_id, state, progress_current, progress_total, message, error_message, payload, retry_count, max_retries, created_at, COALESCE(started_at,''), COALESCE(completed_at,''), updated_at,scan_added,scan_restored,scan_missing,scan_added_ids,scan_restored_ids,scan_missing_ids`
 
 func scanJob(row interface{ Scan(...any) error }) (Job, error) {
 	var job Job
-	err := row.Scan(&job.ID, &job.Kind, &job.SourceID, &job.State, &job.ProgressCurrent, &job.ProgressTotal, &job.Message, &job.ErrorMessage, &job.Payload, &job.RetryCount, &job.MaxRetries, &job.CreatedAt, &job.StartedAt, &job.CompletedAt, &job.UpdatedAt, &job.ScanAdded, &job.ScanRestored, &job.ScanMissing)
+	var added, restored, missing string
+	err := row.Scan(&job.ID, &job.Kind, &job.SourceID, &job.State, &job.ProgressCurrent, &job.ProgressTotal, &job.Message, &job.ErrorMessage, &job.Payload, &job.RetryCount, &job.MaxRetries, &job.CreatedAt, &job.StartedAt, &job.CompletedAt, &job.UpdatedAt, &job.ScanAdded, &job.ScanRestored, &job.ScanMissing, &added, &restored, &missing)
+	if err == nil {
+		if added != "" && added != "[]" {
+			_ = json.Unmarshal([]byte(added), &job.ScanAddedIDs)
+		}
+		if restored != "" && restored != "[]" {
+			_ = json.Unmarshal([]byte(restored), &job.ScanRestoredIDs)
+		}
+		if missing != "" && missing != "[]" {
+			_ = json.Unmarshal([]byte(missing), &job.ScanMissingIDs)
+		}
+	}
 	return job, err
 }
 
@@ -246,6 +281,11 @@ func (s *Service) Cancel(ctx context.Context, id int64) (Job, error) {
 	s.mu.RUnlock()
 	if cancel != nil {
 		cancel()
+	} else {
+		// Queued jobs have no handler that could publish a file after this
+		// transaction. Running jobs notify again when their cancelled handler
+		// returns so a publication racing with cancellation is observed.
+		s.notifyTerminalObserver(ctx, id)
 	}
 	s.logger.Info("job cancellation requested", "job_id", id, "kind", job.Kind)
 	return job, nil
@@ -284,7 +324,7 @@ func (s *Service) Retry(ctx context.Context, id int64) (Job, error) {
 	if job.State != StateFailed && job.State != StateCancelled && job.State != StateInterrupted {
 		return Job{}, errors.New("only failed, cancelled, or interrupted jobs can be retried")
 	}
-	result, err := s.db.ExecContext(ctx, `UPDATE jobs SET state='queued', progress_current=0, progress_total=CASE WHEN kind='scan' THEN 0 ELSE progress_total END, scan_added=NULL,scan_restored=NULL,scan_missing=NULL,message='Retry queued', error_message='', started_at=NULL, completed_at=NULL, next_run_at=NULL, retry_count=retry_count+1, updated_at=datetime('now') WHERE id=? AND state IN ('failed','cancelled','interrupted') AND (kind!='scan' OR NOT EXISTS(SELECT 1 FROM jobs active WHERE active.kind='scan' AND active.source_id=jobs.source_id AND active.state IN ('queued','running')))`, id)
+	result, err := s.db.ExecContext(ctx, `UPDATE jobs SET state='queued', progress_current=0, progress_total=CASE WHEN kind='scan' THEN 0 ELSE progress_total END, scan_added=NULL,scan_restored=NULL,scan_missing=NULL,scan_added_ids='[]',scan_restored_ids='[]',scan_missing_ids='[]',message='Retry queued', error_message='', started_at=NULL, completed_at=NULL, next_run_at=NULL, retry_count=retry_count+1, updated_at=datetime('now') WHERE id=? AND state IN ('failed','cancelled','interrupted') AND (kind!='scan' OR NOT EXISTS(SELECT 1 FROM jobs active WHERE active.kind='scan' AND active.source_id=jobs.source_id AND active.state IN ('queued','running')))`, id)
 	if err != nil {
 		return Job{}, fmt.Errorf("retry job: %w", err)
 	}
@@ -340,7 +380,30 @@ func (s *Service) RunWorker(ctx context.Context) {
 	// rename. Mark abandoned work explicitly; queued jobs remain idempotent and
 	// can be retried by the operator or a later recovery policy.
 	for {
-		_, err := s.db.ExecContext(ctx, `UPDATE jobs SET state='interrupted', updated_at=datetime('now'), completed_at=datetime('now'), error_message='worker stopped before completion' WHERE state='running'`)
+		rows, err := s.db.QueryContext(ctx, `UPDATE jobs SET state='interrupted', updated_at=datetime('now'), completed_at=datetime('now'), error_message='worker stopped before completion' WHERE state='running' RETURNING id`)
+		if err == nil {
+			var interrupted []int64
+			for rows.Next() {
+				var id int64
+				if scanErr := rows.Scan(&id); scanErr != nil {
+					_ = rows.Close()
+					err = scanErr
+					break
+				}
+				interrupted = append(interrupted, id)
+			}
+			if rowsErr := rows.Err(); err == nil {
+				err = rowsErr
+			}
+			if closeErr := rows.Close(); err == nil {
+				err = closeErr
+			}
+			if err == nil {
+				for _, id := range interrupted {
+					s.notifyTerminalObserver(ctx, id)
+				}
+			}
+		}
 		if err == nil {
 			break
 		}
@@ -382,23 +445,6 @@ func (s *Service) runOne(ctx context.Context) {
 	if changed == 0 {
 		return
 	}
-
-	s.mu.RLock()
-	handler, exists := s.handlers[kind]
-	s.mu.RUnlock()
-
-	job, err := s.Get(ctx, id)
-	if err != nil {
-		return
-	}
-
-	if !exists {
-		s.finish(ctx, id, StateFailed, "no handler registered for job kind")
-		return
-	}
-
-	s.logger.Info("job started", "job_id", id, "kind", kind)
-	s.recordEvent(ctx, job, job.Message)
 	jobCtx, cancel := context.WithCancel(ctx)
 	s.mu.Lock()
 	s.cancels[id] = cancel
@@ -409,6 +455,26 @@ func (s *Service) runOne(ctx context.Context) {
 		delete(s.cancels, id)
 		s.mu.Unlock()
 	}()
+
+	s.mu.RLock()
+	handler, exists := s.handlers[kind]
+	s.mu.RUnlock()
+
+	job, err := s.Get(ctx, id)
+	if err != nil {
+		return
+	}
+	if job.State != StateRunning {
+		return
+	}
+
+	if !exists {
+		s.finish(ctx, id, StateFailed, "no handler registered for job kind")
+		return
+	}
+
+	s.logger.Info("job started", "job_id", id, "kind", kind)
+	s.recordEvent(ctx, job, job.Message)
 	progressFn := func(current, total int, message string) {
 		if current < 0 {
 			current = 0
@@ -475,6 +541,9 @@ func (s *Service) finish(ctx context.Context, id int64, state, detail string) {
 }
 
 func (s *Service) commitTerminal(ctx context.Context, id int64, state, detail string) error {
+	s.mu.RLock()
+	publicURL := s.publicURL
+	s.mu.RUnlock()
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -485,12 +554,25 @@ func (s *Service) commitTerminal(ctx context.Context, id int64, state, detail st
 		return err
 	}
 	n, err := result.RowsAffected()
-	if err != nil || n == 0 {
+	if err != nil {
 		return err
 	}
+	if n == 0 {
+		_ = tx.Rollback()
+		var currentState string
+		if stateErr := s.db.QueryRowContext(ctx, `SELECT state FROM jobs WHERE id=?`, id).Scan(&currentState); stateErr == nil && (currentState == StateCancelled || currentState == StateInterrupted) {
+			s.notifyTerminalObserver(ctx, id)
+		}
+		return nil
+	}
 	if state == StateSucceeded || state == StateFailed {
-		if err = events.JobCompleted(ctx, tx, id); err != nil {
-			return err
+		if err = events.JobCompleted(ctx, tx, id, publicURL); err != nil {
+			var summaryErr *events.SummaryError
+			if errors.As(err, &summaryErr) {
+				s.logger.Warn("library summary event skipped", "job_id", id, "error", summaryErr)
+			} else {
+				return err
+			}
 		}
 	}
 	if _, err = tx.ExecContext(ctx, `INSERT INTO job_events(job_id,state,progress_current,progress_total,message) SELECT id,state,progress_current,progress_total,message FROM jobs WHERE id=?`, id); err != nil {
@@ -500,5 +582,23 @@ func (s *Service) commitTerminal(ctx context.Context, id int64, state, detail st
 		return err
 	}
 	s.logger.Info("job terminal state committed", "job_id", id, "state", state)
+	s.notifyTerminalObserver(ctx, id)
 	return nil
+}
+
+func (s *Service) notifyTerminalObserver(ctx context.Context, id int64) {
+	s.mu.RLock()
+	observer := s.terminalObserver
+	s.mu.RUnlock()
+	if observer == nil {
+		return
+	}
+	observerContext, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
+	defer cancel()
+	job, err := s.Get(observerContext, id)
+	if err != nil {
+		s.logger.Warn("terminal observer could not load job", "job_id", id, "error", err)
+		return
+	}
+	observer(observerContext, job)
 }
