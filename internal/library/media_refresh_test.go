@@ -207,3 +207,30 @@ func TestRefreshRenameRequiresPublishedItem(t *testing.T) {
 		t.Fatalf("published rename refresh %v", recorder.media)
 	}
 }
+
+func TestRefreshTVBatchOnlyAfterPublication(t *testing.T) {
+	service, recorder := refreshFixture(t)
+	if _, err := service.db.Exec(`INSERT INTO tv_shows(id,source_id,relative_path,title_hint) VALUES(2,1,'Show','Show')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := service.db.Exec(`INSERT INTO jobs(id,kind,state,payload) VALUES(5,'tv_batch_fill','failed','{}')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := service.db.Exec(`INSERT INTO tv_batch_jobs(job_id,snapshot_json,snapshot_hash) VALUES(5,'{}','hash')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := service.db.Exec(`INSERT INTO tv_batch_job_targets(job_id,target_id,show_id,target_kind,target_path,snapshot_json,snapshot_hash,status) VALUES(5,1,2,'nfo','Show/tvshow.nfo','{}','hash','failed')`); err != nil {
+		t.Fatal(err)
+	}
+	service.refreshCompletedJob(t.Context(), jobs.Job{ID: 5, Kind: "tv_batch_fill", State: jobs.StateFailed})
+	if len(recorder.shows) != 0 {
+		t.Fatalf("failed TV batch without publication refreshed %v", recorder.shows)
+	}
+	if _, err := service.db.Exec(`UPDATE tv_batch_job_targets SET status='needs_review',error_code='publication_uncertain' WHERE job_id=5 AND target_id=1`); err != nil {
+		t.Fatal(err)
+	}
+	service.refreshCompletedJob(t.Context(), jobs.Job{ID: 5, Kind: "tv_batch_fill", State: jobs.StateInterrupted})
+	if len(recorder.shows) != 1 || recorder.shows[0] != 2 {
+		t.Fatalf("publication-uncertain TV batch did not refresh %v", recorder.shows)
+	}
+}

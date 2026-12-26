@@ -72,7 +72,7 @@ func (s *Service) Configure(config Config) error {
 			return ErrInvalidConfiguration
 		}
 		parsed, err := url.Parse(config.URL)
-		if err != nil || parsed.Hostname() == "" || parsed.User != nil || parsed.Fragment != "" || (parsed.Scheme != "http" && parsed.Scheme != "https") {
+		if err != nil || parsed.Hostname() == "" || parsed.User != nil || parsed.Fragment != "" || parsed.RawQuery != "" || (parsed.Scheme != "http" && parsed.Scheme != "https") {
 			return ErrInvalidConfiguration
 		}
 	}

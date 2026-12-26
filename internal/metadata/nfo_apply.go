@@ -103,6 +103,11 @@ func (s *Service) ApplyBrowserPlan(ctx context.Context, id string, allowed func(
 	} else {
 		s.setWritePlanIndexState(ctx, &p, "updated", "")
 	}
+	if p.TVEdit != nil {
+		s.refreshTVShow(ctx, p.TVEdit.ShowID)
+	} else {
+		s.refreshMediaItem(ctx, p.MediaItemID)
+	}
 	return p, nil
 }
 

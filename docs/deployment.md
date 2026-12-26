@@ -46,6 +46,10 @@ CLI flags override environment variables. Restart the container after changing s
 | `MEDIAGRAP_SECURE_SESSION_COOKIE` | `--secure-session-cookie` | `false` |
 | `MEDIAGRAP_MEDIA_ROOTS` | — | `/media` (comma-separated allowed roots) |
 | `MEDIAGRAP_FFPROBE_PATH` | — | `/usr/bin/ffprobe` in Docker, `ffprobe` natively (`off`/`disabled` turns probing off) |
+| `MEDIAGRAP_PUBLIC_URL` | — | Optional public base URL used in library summary links |
+| `MEDIAGRAP_JELLYFIN_ENABLED` | — | `false`; enable targeted Jellyfin refresh when set to `true` |
+| `MEDIAGRAP_JELLYFIN_URL` | — | Empty; Jellyfin HTTP(S) base URL when the integration is enabled |
+| `MEDIAGRAP_JELLYFIN_API_KEY` | — | Empty; Jellyfin API key fallback (prefer the Settings UI for saved configuration) |
 
 Webhook and MCP env vars are documented in [Integrations](integrations.md#configuration).
 

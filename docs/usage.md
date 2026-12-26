@@ -194,7 +194,7 @@ Settings saved in the UI override environment fallbacks; clearing a saved field 
 
 ### Jellyfin refresh
 
-The **Settings → Integrations & API** page has an optional Jellyfin section. Enter the Jellyfin HTTP(S) URL and API key, then enable **Targeted media refresh**. After a successful local NFO, artwork, rename, TV season, or approved automation write, or a target explicitly recorded as published or publication-uncertain, MediaGrap sends only the affected indexed file paths or show directory to Jellyfin's `Library/Media/Updated` endpoint. Pending intents and interrupted intents do not trigger a refresh. A disabled or unconfigured integration makes no request. Refresh retries are bounded and never repeat the local file operation when the remote request fails.
+The **Settings → Integrations & API** page has an optional Jellyfin section. Enter the Jellyfin HTTP(S) URL and API key, then enable **Targeted media refresh**. After a successful local NFO, artwork, rename, TV season, or approved automation write, or a target explicitly recorded as published, publication-uncertain, or `unresolved_intent`, MediaGrap sends only the affected indexed file paths or show directory to Jellyfin's `Library/Media/Updated` endpoint. Pending intents, pre-publication failures, and `interrupted_intent` do not trigger a refresh. A disabled or unconfigured integration makes no request. Refresh retries are bounded and never repeat the local file operation when the remote request fails.
 
 | Environment fallback | Default / purpose |
 | --- | --- |
@@ -205,6 +205,10 @@ The **Settings → Integrations & API** page has an optional Jellyfin section. E
 | `MEDIAGRAP_FALLBACK_LANGUAGE` | `en-US` (fallback title/overview language) |
 | `MEDIAGRAP_OUTBOUND_PROXY` | Shared HTTP/HTTPS/`socks5`/`socks5h` proxy for providers & artwork |
 | `MEDIAGRAP_NO_PROXY` | Comma-separated bypass hosts/domains/IPs (falls back to `NO_PROXY`) |
+| `MEDIAGRAP_PUBLIC_URL` | Optional base URL used for absolute library summary links |
+| `MEDIAGRAP_JELLYFIN_ENABLED` | `false`; enable targeted Jellyfin refresh at startup |
+| `MEDIAGRAP_JELLYFIN_URL` | Empty; Jellyfin HTTP(S) base URL fallback |
+| `MEDIAGRAP_JELLYFIN_API_KEY` | Empty; Jellyfin API key fallback |
 | `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`, `NO_PROXY` | Standard proxy fallbacks when no MediaGrap proxy is set |
 
 UI language (`en`/`zh`) and theme (`dark`/`light`/`system`) are saved per user independently of TMDb metadata language.

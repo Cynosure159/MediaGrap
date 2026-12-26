@@ -130,6 +130,7 @@ func TestConfigureRejectsCredentialsAndUnsupportedURLs(t *testing.T) {
 		{Enabled: true, URL: "ftp://jellyfin.local", APIKey: "secret"},
 		{Enabled: true, URL: "https://user@example.com", APIKey: "secret"},
 		{Enabled: true, URL: "https://jellyfin.local/#fragment", APIKey: "secret"},
+		{Enabled: true, URL: "https://jellyfin.local?view=all", APIKey: "secret"},
 		{Enabled: true, URL: "https://jellyfin.local", APIKey: ""},
 	} {
 		if err := s.Configure(config); err != ErrInvalidConfiguration {

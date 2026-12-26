@@ -30,6 +30,21 @@ type staticTVProvider struct {
 	episodes []TVEpisodeDetails
 }
 
+type refreshSpy struct {
+	media []int64
+	shows []int64
+}
+
+func (s *refreshSpy) RefreshMediaItems(_ context.Context, ids []int64) error {
+	s.media = append(s.media, ids...)
+	return nil
+}
+
+func (s *refreshSpy) RefreshTVShow(_ context.Context, id int64) error {
+	s.shows = append(s.shows, id)
+	return nil
+}
+
 func (p staticTVProvider) SearchTV(context.Context, string, *int) ([]Candidate, error) {
 	return nil, nil
 }
@@ -65,6 +80,8 @@ func TestSelectAndWriteReplacesMetadataAndWritesNFO(t *testing.T) {
 	itemID, _ := item.LastInsertId()
 	year := 2024
 	service := NewService(db, staticMovieProvider{details: Details{Candidate: Candidate{ID: "42", Title: "Selected title", OriginalTitle: "Original title", Year: &year}}})
+	refresher := &refreshSpy{}
+	service.SetMediaRefresher(refresher)
 	record, err := service.SelectAndWrite(ctx, itemID, "42", media, true, func(path string) bool { return strings.HasPrefix(path, root+string(filepath.Separator)) })
 	if err != nil {
 		t.Fatal(err)
@@ -74,6 +91,9 @@ func TestSelectAndWriteReplacesMetadataAndWritesNFO(t *testing.T) {
 	}
 	if record.Title != "Selected title" || record.ProviderID != "42" {
 		t.Fatalf("unexpected selected record: %#v", record)
+	}
+	if len(refresher.media) != 1 || refresher.media[0] != itemID {
+		t.Fatalf("movie refresh callback: %v", refresher.media)
 	}
 	content, err := os.ReadFile(strings.TrimSuffix(media, ".mkv") + ".nfo")
 	if err != nil {
@@ -128,6 +148,8 @@ func TestSelectTVAndWriteReplacesMetadataAndWritesAllNFOs(t *testing.T) {
 	}
 	provider := staticTVProvider{details: TVDetails{Candidate: Candidate{ID: "10", Title: "Selected Show"}}, episodes: []TVEpisodeDetails{{SeasonNumber: 1, EpisodeNumber: 1, Title: "Pilot"}}}
 	service := NewService(db, provider)
+	refresher := &refreshSpy{}
+	service.SetMediaRefresher(refresher)
 	inputs := []TVNFOInput{
 		{MediaItemID: mediaID, Kind: "show", TargetPath: filepath.Join(root, "Example Show", "tvshow.nfo")},
 		{MediaItemID: mediaID, Kind: "season", SeasonNumber: 1, TargetPath: filepath.Join(seasonDir, "season.nfo")},
@@ -135,6 +157,9 @@ func TestSelectTVAndWriteReplacesMetadataAndWritesAllNFOs(t *testing.T) {
 	}
 	if _, err := service.SelectTVAndWrite(ctx, showID, "10", []int{1}, inputs, true, func(path string) bool { return strings.HasPrefix(path, root+string(filepath.Separator)) }); err != nil {
 		t.Fatal(err)
+	}
+	if len(refresher.shows) != len(inputs) || refresher.shows[0] != showID {
+		t.Fatalf("TV refresh callback: %v", refresher.shows)
 	}
 	for _, target := range []string{inputs[0].TargetPath, inputs[1].TargetPath, inputs[2].TargetPath} {
 		contents, readErr := os.ReadFile(target)

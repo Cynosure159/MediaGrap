@@ -29,6 +29,9 @@ func TestUpdateHidesAPIKeyAndPersistsLanguage(t *testing.T) {
 }
 
 func TestJellyfinSettingsAreValidatedAndRedacted(t *testing.T) {
+	if err := validateJellyfin(true, "https://jellyfin.example?view=all", "local-test-key"); err == nil {
+		t.Fatal("Jellyfin URL with a query was accepted")
+	}
 	db, err := database.Open(t.TempDir() + "/mediagrap.db")
 	if err != nil {
 		t.Fatal(err)

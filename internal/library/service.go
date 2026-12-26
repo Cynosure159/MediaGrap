@@ -316,6 +316,26 @@ func (s *Service) refreshCompletedJob(ctx context.Context, job Job) {
 		)`, job.ID, job.ID).Scan(&id); err == nil {
 			showIDs = appendUniqueID(showIDs, id)
 		}
+	case "tv_batch_fill":
+		rows, err := s.db.QueryContext(ctx, `SELECT DISTINCT show_id FROM tv_batch_job_targets WHERE job_id=? AND (
+			status='succeeded' OR nfo_written=1 OR image_written=1 OR
+			(status='needs_review' AND error_code IN (
+				'publication_uncertain',
+				'publication_sync_uncertain',
+				'publication_verification_failed',
+				'root_changed_after_publication',
+				'unresolved_intent'
+			))
+		) ORDER BY show_id`, job.ID)
+		if err == nil {
+			defer rows.Close()
+			for rows.Next() {
+				var id int64
+				if rows.Scan(&id) == nil {
+					showIDs = appendUniqueID(showIDs, id)
+				}
+			}
+		}
 	case "automation_apply", "automation_task":
 		var id int64
 		if err := s.db.QueryRowContext(ctx, `SELECT media_id FROM automation_plans WHERE job_id=? AND EXISTS (SELECT 1 FROM automation_operations WHERE plan_id=automation_plans.id AND state='done')`, job.ID).Scan(&id); err == nil {

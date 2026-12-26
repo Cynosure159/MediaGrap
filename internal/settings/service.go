@@ -299,7 +299,7 @@ func validateJellyfin(enabled bool, rawURL, apiKey string) error {
 		return errors.New("enable Jellyfin only after setting its URL and API key")
 	}
 	parsed, err := url.Parse(strings.TrimSpace(rawURL))
-	if err != nil || parsed.Hostname() == "" || parsed.User != nil || parsed.Fragment != "" || (parsed.Scheme != "http" && parsed.Scheme != "https") {
+	if err != nil || parsed.Hostname() == "" || parsed.User != nil || parsed.Fragment != "" || parsed.RawQuery != "" || (parsed.Scheme != "http" && parsed.Scheme != "https") {
 		return errors.New("Jellyfin URL must be an HTTP or HTTPS URL without credentials or fragments")
 	}
 	return nil
