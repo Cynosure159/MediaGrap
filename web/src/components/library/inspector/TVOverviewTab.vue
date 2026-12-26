@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { formatFileSize } from "./formatFileSize"
 import { computed } from 'vue'
-import type { TVEditFields, MediaInspection, TVShowDetail, TVEpisode, TVSelection } from '@/api/types'
+import type { TVEditFields, MediaInspection, TVShowDetail, TVEpisode, TVSelection, TVTrackingSummary } from '@/api/types'
+import TVTrackingPanel from './TVTrackingPanel.vue'
 
 const props = withDefaults(defineProps<{
   selection: TVSelection | null
@@ -19,16 +20,25 @@ const props = withDefaults(defineProps<{
   inspectionLoading?: boolean
   inspectionError?: string | null
   labels: Record<string, string>
+  tracking?: TVTrackingSummary
+  trackingRefreshing?: boolean
+  canRefreshTracking?: boolean
+  trackingError?: string | null
 }>(), {
   inspection: null,
   inspectionLoading: false,
   inspectionError: null,
+  tracking: undefined,
+  trackingRefreshing: false,
+  canRefreshTracking: false,
+  trackingError: null,
 })
 
 const emit = defineEmits<{
   (e: 'update:overview', value: string): void
   (e: 'update:selectedEpisodeId', id: number): void
   (e: 'selectEpisode', episode: TVEpisode): void
+  (e: 'refreshTracking'): void
 }>()
 
 const metadata = computed(() => props.detail.metadata)
@@ -70,6 +80,15 @@ const streamSummary = computed(() => {
 
 <template>
   <section class="overview-view">
+    <TVTrackingPanel
+      :tracking="tracking"
+      :labels="labels"
+      :refreshing="trackingRefreshing"
+      :can-refresh="canRefreshTracking"
+      :error="trackingError"
+      @refresh="emit('refreshTracking')"
+    />
+
     <!-- Seasons & Episodes Section -->
     <div v-if="selection?.kind !== 'episode' && !isEditing" class="seasons-container">
       <div class="seasons-header-title">

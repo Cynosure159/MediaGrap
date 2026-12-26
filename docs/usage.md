@@ -33,6 +33,16 @@ In **Settings → Library Sources**, expand **Missing files and source relocatio
 
 Right-click a movie or show to open an inspector tab, copy the relative path, or scrape metadata. **Auto-scrape and replace** immediately applies a unique matching title when the available year information is compatible. Ambiguous results open the candidate picker. Opening a manual match or preview cancels a pending automatic search. Applying a match saves metadata and writes NFO files. If a scan changes the number of files in a show or season, review the new count before choosing again.
 
+### TV episode tracking
+
+The show **Overview** includes a read-only episode coverage summary. It keeps the last successful provider data time and the original show-relative path so the report can be traced back to the indexed show. A show with no successful provider data is shown as **Coverage unknown**.
+
+Use **Refresh tracking** only when you explicitly want a new provider lookup. The action requires the normal browser session and CSRF token, updates SQLite tracking data, and never writes NFOs or media files. The refresh is available for a saved TMDb match and does not replace an edited NFO or start a scrape job.
+
+The summary applies episode air dates and the full range in multi-episode files. It distinguishes **whole season missing**, **aired episode missing**, **unaired**, **insufficient data**, **local file offline**, **special**, and **covered**. Season 0 is always reported as special. Indexed files marked missing are retained in the report as offline, while a season with no indexed file coverage is reported as whole-season missing only when provider data confirms an aired episode. Future air dates are informational and never produce a missing reminder.
+
+The read-only report is available at `GET /api/v1/tv/shows/{id}/tracking`; the explicit update is `POST /api/v1/tv/shows/{id}/tracking/refresh` with browser session + CSRF. A failed provider request leaves the last successful snapshot intact and exposes the provider error for review.
+
 Right-click a movie, show, or episode and confirm **Remove from library** to delete its database record. Removing a show also removes its indexed episodes. Removing its final episode removes the show. Media files and sidecars stay on disk, so a later scan can index them again.
 
 ## Inspect, match, and write

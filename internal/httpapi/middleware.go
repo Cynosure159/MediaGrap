@@ -85,6 +85,8 @@ type MetadataService interface {
 	RetryTVArtworkIndex(ctx context.Context, id string) (metadata.TVArtworkPlan, error)
 	SearchTV(ctx context.Context, query string, year *int) ([]metadata.Candidate, error)
 	TVRecord(ctx context.Context, showID int64) (metadata.TVRecord, error)
+	TVTracking(ctx context.Context, showID int64) (metadata.TVTrackingSummary, error)
+	RefreshTVTracking(ctx context.Context, showID int64) (metadata.TVTrackingSummary, error)
 	SaveTVEdit(ctx context.Context, edit metadata.TVEdit, input metadata.TVNFOInput) error
 	SaveTV(ctx context.Context, record metadata.TVRecord) (metadata.TVRecord, error)
 	SelectTVAndWrite(ctx context.Context, showID int64, providerID string, seasons []int, inputs []metadata.TVNFOInput, writable bool, allowed func(string) bool) (metadata.TVSelection, error)

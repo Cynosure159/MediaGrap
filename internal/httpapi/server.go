@@ -142,6 +142,8 @@ func NewServer(
 	mux.HandleFunc("GET /api/v1/tv/shows", application.listTVShows)
 	mux.HandleFunc("DELETE /api/v1/tv/shows/{id}", application.deleteTVShow)
 	mux.HandleFunc("GET /api/v1/tv/shows/{id}", application.getTVShow)
+	mux.HandleFunc("GET /api/v1/tv/shows/{id}/tracking", application.getTVTracking)
+	mux.HandleFunc("POST /api/v1/tv/shows/{id}/tracking/refresh", application.refreshTVTracking)
 	mux.HandleFunc("GET /api/v1/tv/shows/{id}/candidates", application.getTVShowCandidates)
 	mux.HandleFunc("POST /api/v1/tv/shows/{id}/select", application.selectTVShowCandidate)
 	mux.HandleFunc("POST /api/v1/tv/shows/{id}/seasons/{season}/scrape", application.scrapeTVSeason)

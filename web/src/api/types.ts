@@ -130,6 +130,8 @@ export interface NamingPreview {
 export interface TVShow {
   addedAt?: string;
   latestAirDate?: string;
+  trackingState?: string;
+  trackingDataAt?: string;
   id: number;
   sourceId: number;
   relativePath: string;
@@ -167,6 +169,50 @@ export interface TVShowDetail {
   metadataOrigin: "draft" | "nfo" | "empty";
   nfoWarnings?: { kind: TVSelection["kind"]; seasonNumber: number; mediaItemId: number }[] | null;
   sharedSeasonNumbers?: number[];
+  tracking?: TVTrackingSummary;
+}
+
+export type TVTrackingStatus =
+  | "covered"
+  | "missing_season"
+  | "missing_aired"
+  | "unaired"
+  | "insufficient_data"
+  | "offline"
+  | "special"
+  | "complete"
+  | "unknown";
+
+export interface TVTrackingEpisode {
+  seasonNumber: number;
+  episodeNumber: number;
+  code: string;
+  title: string;
+  airDate: string;
+  status: TVTrackingStatus | string;
+  special: boolean;
+}
+
+export interface TVTrackingSeason {
+  seasonNumber: number;
+  status: TVTrackingStatus | string;
+  remoteEpisodeCount: number;
+  coveredCount: number;
+  offlineCount: number;
+  episodes: TVTrackingEpisode[];
+}
+
+export interface TVTrackingSummary {
+  showId: number;
+  sourceId: number;
+  relativePath: string;
+  provider: string;
+  providerId: string;
+  state: "unknown" | "ready" | "unavailable" | string;
+  coverage: "unknown" | "known" | string;
+  dataAt?: string;
+  error?: string;
+  seasons: TVTrackingSeason[];
 }
 
 export interface TVArtwork {

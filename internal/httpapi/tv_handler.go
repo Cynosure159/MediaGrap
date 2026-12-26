@@ -3,6 +3,7 @@ package httpapi
 import (
 	"context"
 	"encoding/base64"
+	"errors"
 	"io"
 	"mime"
 	"net/http"
@@ -63,7 +64,7 @@ func (s *server) getTVShow(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "show_not_found", "TV show not found")
 		return
 	}
-	metadata, err := s.metadata.TVRecord(r.Context(), id)
+	tvMetadata, err := s.metadata.TVRecord(r.Context(), id)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "internal_error", "Unable to load TV metadata draft")
 		return
@@ -74,7 +75,7 @@ func (s *server) getTVShow(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	origin := "draft"
-	noShow := metadata.Title == ""
+	noShow := tvMetadata.Title == ""
 	inputs := tvNFOInputs(root, result)
 	sharedSeasons := []int{}
 	for _, input := range inputs {
@@ -82,17 +83,17 @@ func (s *server) getTVShow(w http.ResponseWriter, r *http.Request) {
 			sharedSeasons = append(sharedSeasons, input.SeasonNumber)
 		}
 	}
-	metadata, found, warnings := s.metadata.ReadExistingTVNFO(metadata, inputs)
+	tvMetadata, found, warnings := s.metadata.ReadExistingTVNFO(tvMetadata, inputs)
 	if noShow {
 		origin = "empty"
 		if found {
 			origin = "nfo"
 		}
-		if metadata.Title != "" {
-			if saved, err := s.metadata.SaveTV(r.Context(), metadata); err != nil {
+		if tvMetadata.Title != "" {
+			if saved, err := s.metadata.SaveTV(r.Context(), tvMetadata); err != nil {
 				s.logger.Warn("Unable to cache local TV metadata", "show_id", id, "error", err)
 			} else {
-				metadata = saved
+				tvMetadata = saved
 				if saved.Provider != "nfo" {
 					origin = "draft"
 				}
@@ -101,13 +102,73 @@ func (s *server) getTVShow(w http.ResponseWriter, r *http.Request) {
 	}
 	for _, asset := range result.Artwork {
 		if asset.Kind == "poster" {
-			metadata.PosterURL = tvArtworkURL(id, asset.ID)
+			tvMetadata.PosterURL = tvArtworkURL(id, asset.ID)
 		}
 		if asset.Kind == "fanart" {
-			metadata.BackdropURL = tvArtworkURL(id, asset.ID)
+			tvMetadata.BackdropURL = tvArtworkURL(id, asset.ID)
 		}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"show": result.Show, "episodes": result.Episodes, "artwork": result.Artwork, "writable": result.Writable, "metadata": metadata, "metadataOrigin": origin, "nfoWarnings": warnings, "sharedSeasonNumbers": sharedSeasons})
+	tracking, trackingErr := s.metadata.TVTracking(r.Context(), id)
+	if trackingErr != nil {
+		s.logger.Warn("TV tracking summary unavailable", "show_id", id, "error", trackingErr)
+		tracking = metadata.TVTrackingSummary{ShowID: id, SourceID: result.Show.SourceID, RelativePath: result.Show.RelativePath, State: metadata.TVTrackingStateUnknown, Coverage: metadata.TVTrackingStateUnknown, Seasons: []metadata.TVTrackingSeason{}}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"show": result.Show, "episodes": result.Episodes, "artwork": result.Artwork, "writable": result.Writable, "metadata": tvMetadata, "metadataOrigin": origin, "nfoWarnings": warnings, "sharedSeasonNumbers": sharedSeasons, "tracking": tracking})
+}
+
+func parseTVTrackingShowID(w http.ResponseWriter, r *http.Request) (int64, bool) {
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil || id < 1 {
+		writeError(w, http.StatusBadRequest, "invalid_show", "Invalid TV show id")
+		return 0, false
+	}
+	return id, true
+}
+
+func (s *server) getTVTracking(w http.ResponseWriter, r *http.Request) {
+	if _, ok := s.requireSession(w, r, false); !ok {
+		return
+	}
+	id, ok := parseTVTrackingShowID(w, r)
+	if !ok {
+		return
+	}
+	tracking, err := s.metadata.TVTracking(r.Context(), id)
+	if err != nil {
+		if strings.Contains(err.Error(), "not found") {
+			writeError(w, http.StatusNotFound, "show_not_found", "TV show not found")
+		} else {
+			writeError(w, http.StatusInternalServerError, "internal_error", "Unable to load TV tracking")
+		}
+		return
+	}
+	writeJSON(w, http.StatusOK, tracking)
+}
+
+func (s *server) refreshTVTracking(w http.ResponseWriter, r *http.Request) {
+	if _, ok := s.requireSession(w, r, true); !ok {
+		return
+	}
+	id, ok := parseTVTrackingShowID(w, r)
+	if !ok {
+		return
+	}
+	if _, err := s.library.TVShow(r.Context(), id); err != nil {
+		writeError(w, http.StatusNotFound, "show_not_found", "TV show not found")
+		return
+	}
+	tracking, err := s.metadata.RefreshTVTracking(r.Context(), id)
+	if err != nil {
+		if errors.Is(err, metadata.ErrProvider) || strings.Contains(strings.ToLower(err.Error()), "provider") {
+			writeError(w, http.StatusBadGateway, "provider_unavailable", "Unable to refresh TV tracking data")
+		} else if strings.Contains(err.Error(), "no saved provider match") {
+			writeError(w, http.StatusConflict, "tv_tracking_not_configured", "Select a provider match before refreshing TV tracking")
+		} else {
+			writeError(w, http.StatusBadRequest, "tv_tracking_refresh_failed", err.Error())
+		}
+		return
+	}
+	writeJSON(w, http.StatusOK, tracking)
 }
 
 func tvArtworkURL(showID int64, assetID string) string {

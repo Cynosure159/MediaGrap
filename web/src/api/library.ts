@@ -12,6 +12,7 @@ import type {
   TVEdit,
   TVJobResult,
   TVJobSummary,
+  TVTrackingSummary,
   Job,
   Metadata,
   Candidate,
@@ -267,6 +268,15 @@ export const tvShows = (q = "") =>
 
 export const tvShowDetail = (id: number, signal?: AbortSignal) =>
   request<TVShowDetail>(`/api/v1/tv/shows/${id}`, { signal });
+
+export const tvTracking = (showId: number, signal?: AbortSignal) =>
+  request<TVTrackingSummary>(`/api/v1/tv/shows/${showId}/tracking`, { signal });
+
+export const refreshTVTracking = (csrf: string, showId: number) =>
+  request<TVTrackingSummary>(`/api/v1/tv/shows/${showId}/tracking/refresh`, {
+    method: "POST",
+    headers: { "X-CSRF-Token": csrf },
+  });
 
 export const tvShowCandidates = (id: number, q = "") =>
   request<{ items: Candidate[] }>(

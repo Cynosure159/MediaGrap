@@ -47,15 +47,16 @@ type Person struct {
 
 type TVDetails struct {
 	Candidate
-	TVDBID      string   `json:"tvdbId"`
-	IMDbID      string   `json:"imdbId"`
-	Genres      []string `json:"genres"`
-	BackdropURL string   `json:"backdropUrl"`
-	Rating      *float64 `json:"rating"`
-	Votes       *int     `json:"votes"`
-	Status      string   `json:"status"`
-	Network     string   `json:"network"`
-	Cast        []Person `json:"cast"`
+	TVDBID        string   `json:"tvdbId"`
+	IMDbID        string   `json:"imdbId"`
+	SeasonNumbers []int    `json:"seasonNumbers"`
+	Genres        []string `json:"genres"`
+	BackdropURL   string   `json:"backdropUrl"`
+	Rating        *float64 `json:"rating"`
+	Votes         *int     `json:"votes"`
+	Status        string   `json:"status"`
+	Network       string   `json:"network"`
+	Cast          []Person `json:"cast"`
 }
 
 type TVEpisodeDetails struct {
@@ -462,7 +463,13 @@ func (c *Client) TV(ctx context.Context, id string) (TVDetails, error) {
 	if len(result.Networks) > 0 {
 		network = strings.TrimSpace(result.Networks[0].Name)
 	}
-	details := TVDetails{Candidate: result.candidate(), TVDBID: strconv.Itoa(externalIDs.TVDBID), IMDbID: strings.TrimSpace(externalIDs.IMDbID), Genres: genres, BackdropURL: imageURL(result.BackdropPath), Rating: optionalFloat(result.VoteAverage), Votes: optionalInt(result.VoteCount), Status: strings.TrimSpace(result.Status), Network: network, Cast: cast}
+	seasonNumbers := make([]int, 0, len(result.Seasons))
+	for _, season := range result.Seasons {
+		if season.SeasonNumber >= 0 {
+			seasonNumbers = append(seasonNumbers, season.SeasonNumber)
+		}
+	}
+	details := TVDetails{Candidate: result.candidate(), TVDBID: strconv.Itoa(externalIDs.TVDBID), IMDbID: strings.TrimSpace(externalIDs.IMDbID), SeasonNumbers: seasonNumbers, Genres: genres, BackdropURL: imageURL(result.BackdropPath), Rating: optionalFloat(result.VoteAverage), Votes: optionalInt(result.VoteCount), Status: strings.TrimSpace(result.Status), Network: network, Cast: cast}
 	if externalIDs.TVDBID == 0 {
 		details.TVDBID = ""
 	}

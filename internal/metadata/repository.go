@@ -20,6 +20,8 @@ type Repository interface {
 	GetTVRecord(ctx context.Context, showID int64) (TVRecord, error)
 	SaveTVEdit(ctx context.Context, edit TVEdit, record TVRecord) error
 	SaveTVRecord(ctx context.Context, record TVRecord) error
+	SaveTVTracking(ctx context.Context, record TVRecord, dataAt string, seasons []TVTrackingSeasonInput) error
+	MarkTVTrackingUnavailable(ctx context.Context, showID int64, provider, providerID, message string) error
 	SaveTVSelection(ctx context.Context, record TVRecord, season, episode *int, plans []WritePlan) (TVRecord, error)
 	ReplaceTVEpisodes(ctx context.Context, match TVRecord, season int, episode *int, episodes []TVEpisodeDetails) error
 	GetWritePlan(ctx context.Context, id string) (WritePlan, error)
@@ -259,6 +261,45 @@ func (r *sqliteRepository) SaveTVRecord(ctx context.Context, record TVRecord) er
 		return err
 	}
 	return tx.Commit()
+}
+
+func (r *sqliteRepository) SaveTVTracking(ctx context.Context, record TVRecord, dataAt string, seasons []TVTrackingSeasonInput) error {
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.ExecContext(ctx, `INSERT INTO tv_tracking(show_id,provider,provider_id,state,data_at,error_message,updated_at) VALUES(?,?,?,'ready',?,'',datetime('now')) ON CONFLICT(show_id) DO UPDATE SET provider=excluded.provider,provider_id=excluded.provider_id,state='ready',data_at=excluded.data_at,error_message='',updated_at=datetime('now')`, record.ShowID, record.Provider, record.ProviderID, dataAt); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM tv_tracking_seasons WHERE show_id=?`, record.ShowID); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM tv_tracking_episodes WHERE show_id=?`, record.ShowID); err != nil {
+		return err
+	}
+	for _, season := range seasons {
+		if season.SeasonNumber < 0 {
+			continue
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO tv_tracking_seasons(show_id,season_number,remote_episode_count,data_at) VALUES(?,?,?,?)`, record.ShowID, season.SeasonNumber, len(season.Episodes), dataAt); err != nil {
+			return err
+		}
+		for _, episode := range season.Episodes {
+			if episode.SeasonNumber != season.SeasonNumber || episode.EpisodeNumber < 0 {
+				continue
+			}
+			if _, err := tx.ExecContext(ctx, `INSERT INTO tv_tracking_episodes(show_id,season_number,episode_number,title,air_date,is_special,data_at) VALUES(?,?,?,?,?,?,?)`, record.ShowID, season.SeasonNumber, episode.EpisodeNumber, strings.TrimSpace(episode.Title), strings.TrimSpace(episode.AirDate), season.SeasonNumber == 0, dataAt); err != nil {
+				return err
+			}
+		}
+	}
+	return tx.Commit()
+}
+
+func (r *sqliteRepository) MarkTVTrackingUnavailable(ctx context.Context, showID int64, provider, providerID, message string) error {
+	_, err := r.db.ExecContext(ctx, `INSERT INTO tv_tracking(show_id,provider,provider_id,state,data_at,error_message,updated_at) VALUES(?,?,?,'unavailable','',?,datetime('now')) ON CONFLICT(show_id) DO UPDATE SET provider=excluded.provider,provider_id=excluded.provider_id,state='unavailable',error_message=excluded.error_message,updated_at=datetime('now')`, showID, provider, providerID, strings.TrimSpace(message))
+	return err
 }
 
 func saveTVRecord(ctx context.Context, tx *sql.Tx, record TVRecord) error {

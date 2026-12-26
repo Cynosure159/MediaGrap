@@ -25,12 +25,30 @@ const seasons = computed(() => {
     grouped.set(episode.seasonNumber, episodes)
   }
   const metadata = props.detail?.metadata?.episodes ?? []
-  return Array.from(grouped, ([seasonNumber, episodes]) => ({
-    seasonNumber,
-    episodes,
-    title: props.detail?.metadata.seasons?.find(item => item.seasonNumber === seasonNumber)?.title,
-    missingEpisodes: findMissingAiredEpisodes(seasonNumber, episodes, metadata),
-  }))
+  const trackingSeasons = props.detail?.tracking?.seasons ?? []
+  const seasonNumbers = new Set<number>([...grouped.keys(), ...trackingSeasons.map(item => item.seasonNumber)])
+  return [...seasonNumbers].sort((a, b) => a - b).map(seasonNumber => {
+    const episodes = grouped.get(seasonNumber) ?? []
+    const tracking = trackingSeasons.find(item => item.seasonNumber === seasonNumber)
+    const missingEpisodes = tracking
+      ? tracking.episodes
+        .filter(item => item.status === 'missing_aired')
+        .map(item => ({
+          seasonNumber: item.seasonNumber,
+          episodeNumber: item.episodeNumber,
+          code: item.code || formatSeasonEpisodeCode(item.seasonNumber, item.episodeNumber),
+          title: item.title || item.code || formatSeasonEpisodeCode(item.seasonNumber, item.episodeNumber),
+          airDate: item.airDate,
+        }))
+      : findMissingAiredEpisodes(seasonNumber, episodes, metadata)
+    return {
+      seasonNumber,
+      episodes,
+      title: props.detail?.metadata.seasons?.find(item => item.seasonNumber === seasonNumber)?.title,
+      missingEpisodes,
+      trackingStatus: tracking?.status,
+    }
+  })
 })
 
 function episodeCode(episode: TVEpisode) {
@@ -126,7 +144,7 @@ function isEpisodeActive(seasonNumber: number, episodeId: number): boolean {
       <!-- Seasons & Episodes List -->
       <template v-else>
         <div
-          v-for="{ seasonNumber, title, episodes, missingEpisodes } in seasons"
+          v-for="{ seasonNumber, title, episodes, missingEpisodes, trackingStatus } in seasons"
           :key="seasonNumber"
           class="season-group"
         >
@@ -147,6 +165,12 @@ function isEpisodeActive(seasonNumber: number, episodeId: number): boolean {
               >
                 {{ labels.missingEpisodes || 'Missing' }} {{ missingEpisodes.length }}
               </span>
+                <span
+                  v-if="trackingStatus && trackingStatus !== 'complete' && trackingStatus !== 'unknown' && !missingEpisodes.length"
+                  class="season-tracking-status font-code"
+                >
+                  {{ labels[`tvTrackingStatus_${trackingStatus}`] || trackingStatus }}
+                </span>
               <span class="season-ep-count font-code">{{ episodes.length }} {{ labels.episodes || '集' }}</span>
             </span>
           </button>
@@ -198,6 +222,7 @@ function isEpisodeActive(seasonNumber: number, episodeId: number): boolean {
 <style scoped>
 :where(button.title-primary, button.season-row, button.episode-row) { font-family: inherit; text-align: start; background-color: transparent; border: 0; cursor: pointer; }
 .season-row, .episode-row { width: 100%; }
+.season-tracking-status { color: var(--outline, #aeb4d4); }
 button.title-primary { padding: 0; max-width: 100%; }
 
 .tv-tree-node {

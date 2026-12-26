@@ -54,6 +54,8 @@ const writePlan = shallowRef<api.WritePlan | null>(null)
 const previewOpener = shallowRef<HTMLElement | null>(null)
 const savedMessage = shallowRef('')
 const isLoading = shallowRef(false)
+const trackingRefreshing = shallowRef(false)
+const trackingError = shallowRef<string | null>(null)
 const error = shallowRef<string | null>(null)
 const isLocked = shallowRef(false)
 const availability = shallowRef<'ready' | 'checking' | 'missing' | 'uncertain'>('ready')
@@ -402,7 +404,7 @@ const { retry: retryScanRefresh } = useInspectorScanRefresh(
           // Keep the editor's metadata, but disclose the latest file set before a direct write.
           detail.value = {
             ...detail.value, show: result.show, episodes: result.episodes, writable: result.writable,
-            nfoWarnings: result.nfoWarnings, sharedSeasonNumbers: result.sharedSeasonNumbers,
+            nfoWarnings: result.nfoWarnings, sharedSeasonNumbers: result.sharedSeasonNumbers, tracking: result.tracking,
           }
         }
         return
@@ -447,6 +449,8 @@ watch([
   writePlan.value = null
   savedMessage.value = ''
   error.value = null
+  trackingError.value = null
+  trackingRefreshing.value = false
   selectionGeneration++
   if (selection?.kind === 'episode') selectedEpisodeId.value = selection.episodeId
   outcome.value = null
@@ -480,10 +484,31 @@ function selectTab(tab: InspectorTab) {
   emit('selectTab', tab)
 }
 
+async function refreshTracking() {
+  const selection = props.selection
+  const id = showId.value
+  if (!id || selection?.kind !== 'show' || trackingRefreshing.value || isSaving.value || !detail.value) return
+  const generation = selectionGeneration
+  trackingRefreshing.value = true
+  trackingError.value = null
+  try {
+    const tracking = await api.refreshTVTracking(props.csrfToken, id)
+    if (disposed || generation !== selectionGeneration || showId.value !== id) return
+    detail.value = { ...detail.value, tracking }
+    emit('metadataSaved')
+  } catch (caught) {
+    if (disposed || generation !== selectionGeneration) return
+    trackingError.value = caught instanceof Error ? caught.message : props.labels.tvTrackingRefreshFailed || 'Unable to refresh tracking'
+  } finally {
+    if (generation === selectionGeneration) trackingRefreshing.value = false
+  }
+}
+
 function cancelEditing() {
   if (isSaving.value) return
   resetDraft()
   error.value = null
+  trackingError.value = null
   isEditing.value = false
 }
 
@@ -761,8 +786,13 @@ const canWrite = computed(() => Boolean(detail.value?.writable && !mutationsBloc
             :inspection-loading="isInspectionLoading"
             :inspection-error="inspectionError"
             :labels="labels"
+            :tracking="detail.tracking"
+            :tracking-refreshing="trackingRefreshing"
+            :can-refresh-tracking="selection?.kind === 'show' && !!detail.metadata.providerId && detail.metadata.provider === 'tmdb' && !mutationsBlocked"
+            :tracking-error="trackingError"
             @select-episode="emit('selectEpisode', { kind: 'episode', showId: detail.show.id, seasonNumber: $event.seasonNumber, episodeId: $event.id })"
             @update:selected-episode-id="selectedEpisodeId = $event"
+            @refresh-tracking="refreshTracking"
           />
 
           <TVArtworkTab
