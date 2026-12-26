@@ -589,9 +589,8 @@ func (s *Service) ListMedia(ctx context.Context, query string, page, pageSize in
 	if err := rows.Close(); err != nil {
 		return Page{}, err
 	}
-	for i := range items {
-		items[i].Sidecars = s.sidecarsForMedia(ctx, items[i].ID, s.sourceRoot(ctx, items[i].SourceID), items[i].RelativePath)
-		items[i].LocalPoster = HasLocalArtwork(items[i].Sidecars, "poster")
+	if err := s.loadIndexedSidecars(ctx, items); err != nil {
+		return Page{}, err
 	}
 	return Page{Items: items, Total: total, Page: page, PageSize: pageSize}, nil
 }
@@ -852,6 +851,49 @@ func scanItem(row interface{ Scan(...any) error }) (MediaItem, error) {
 	}
 	return item, nil
 }
+func (s *Service) loadIndexedSidecars(ctx context.Context, items []MediaItem) error {
+	if len(items) == 0 {
+		return nil
+	}
+	placeholders := make([]string, len(items))
+	args := make([]any, len(items))
+	byID := make(map[int64][]Sidecar, len(items))
+	for i, item := range items {
+		placeholders[i] = "?"
+		args[i] = item.ID
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT media_item_id, relative_path, kind, valid FROM sidecar_assets WHERE media_item_id IN (`+strings.Join(placeholders, ",")+`) ORDER BY media_item_id, relative_path`, args...)
+	if err != nil {
+		return err
+	}
+	for rows.Next() {
+		var mediaID int64
+		var sidecar Sidecar
+		var valid int
+		if err := rows.Scan(&mediaID, &sidecar.RelativePath, &sidecar.Kind, &valid); err != nil {
+			rows.Close()
+			return err
+		}
+		if valid == 0 {
+			ready := false
+			sidecar.Valid = &ready
+		}
+		byID[mediaID] = append(byID[mediaID], sidecar)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return err
+	}
+	if err := rows.Close(); err != nil {
+		return err
+	}
+	for i := range items {
+		items[i].Sidecars = byID[items[i].ID]
+		items[i].LocalPoster = HasLocalArtwork(items[i].Sidecars, "poster")
+	}
+	return nil
+}
+
 func (s *Service) sidecars(ctx context.Context, id int64) ([]Sidecar, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT relative_path,kind FROM sidecar_assets WHERE media_item_id=? ORDER BY relative_path`, id)
 	if err != nil {
