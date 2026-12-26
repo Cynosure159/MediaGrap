@@ -526,6 +526,58 @@ func TestApplyTVArtworkWritesKodiSeasonTarget(t *testing.T) {
 	}
 }
 
+func TestRetryTVArtworkIndexRejectsDeletedTarget(t *testing.T) {
+	ctx := t.Context()
+	root := t.TempDir()
+	db, err := database.Open(filepath.Join(t.TempDir(), "tv-artwork-delete.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if err := database.Migrate(ctx, db); err != nil {
+		t.Fatal(err)
+	}
+	result, err := db.ExecContext(ctx, `INSERT INTO sources(name,root_path) VALUES(?,?)`, "TV", root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sourceID, _ := result.LastInsertId()
+	result, err = db.ExecContext(ctx, `INSERT INTO tv_shows(source_id,relative_path,title_hint) VALUES(?,?,?)`, sourceID, "Example Show", "Example Show")
+	if err != nil {
+		t.Fatal(err)
+	}
+	showID, _ := result.LastInsertId()
+	showDirectory := filepath.Join(root, "Example Show")
+	if err := os.MkdirAll(showDirectory, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	client := &http.Client{Transport: roundTripFunc(func(request *http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": []string{"image/jpeg"}}, Body: io.NopCloser(bytes.NewReader([]byte{0xff, 0xd8, 0xff, 'd', 'e', 'l'}))}, nil
+	})}
+	service := NewService(db, NewTMDb(nil, client, "key"))
+	season := 1
+	candidate := TVArtworkCandidate{ID: "tv-season-delete", ShowID: showID, Scope: "season", SeasonNumber: &season, Provider: "fanart.tv", ProviderAssetID: "8", Kind: "season_poster", SourceURL: "https://assets.fanart.tv/fanart/tv/81189/seasonposter/delete.jpg", PreviewURL: "https://assets.fanart.tv/preview/tv/81189/seasonposter/delete.jpg", MimeType: "image/jpeg"}
+	if err := service.repo.ReplaceTVArtworkCandidates(ctx, showID, "season", &season, []TVArtworkCandidate{candidate}); err != nil {
+		t.Fatal(err)
+	}
+	plan, err := service.PreviewTVArtworkSelection(ctx, showID, "season", &season, []TVArtworkSelection{{Kind: "season_poster", CandidateID: candidate.ID}}, showDirectory, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	applied, err := service.applyTVArtworkFiles(ctx, plan, func(int, string) {})
+	if err != nil || applied.State != "applied" {
+		t.Fatalf("apply artwork: %+v %v", applied, err)
+	}
+	target := filepath.Join(showDirectory, "season01-poster.jpg")
+	if err := os.Remove(target); err != nil {
+		t.Fatal(err)
+	}
+	retried, err := service.RetryTVArtworkIndex(ctx, plan.ID)
+	if err == nil || retried.IndexState == "updated" || retried.State != "failed" {
+		t.Fatalf("deleted target was reported as indexed: %+v %v", retried, err)
+	}
+}
+
 func TestOpenArtworkPreviewUsesServerArtworkClient(t *testing.T) {
 	ctx := context.Background()
 	root := t.TempDir()

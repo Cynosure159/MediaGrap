@@ -343,8 +343,10 @@ func (s *Service) ListMedia(ctx context.Context, query string, page, pageSize in
 	filter, order := "", "COALESCE(NULLIF(mm.title, ''), m.title_hint) COLLATE NOCASE, m.id"
 	if len(options) > 0 {
 		switch options[0].Filter {
-		case "unscraped", "nfo_missing":
+		case "unscraped":
 			filter = " AND NOT EXISTS(SELECT 1 FROM sidecar_assets a WHERE a.media_item_id=m.id AND a.kind='nfo')"
+		case "nfo_missing":
+			filter = " AND NOT EXISTS(SELECT 1 FROM sidecar_assets a WHERE a.media_item_id=m.id AND a.kind='nfo' AND a.valid=1)"
 		case "poster_missing":
 			filter = ` AND COALESCE(mm.poster_url, '') = '' AND NOT EXISTS(
 				SELECT 1 FROM sidecar_assets a

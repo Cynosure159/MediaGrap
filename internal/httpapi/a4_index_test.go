@@ -46,6 +46,24 @@ func TestMovieWriteUpdatesCatalogBeforeRescan(t *testing.T) {
 	}
 }
 
+func TestNfoMissingIncludesInvalidIndexedNFO(t *testing.T) {
+	tc := movieNFOFixture(t, "")
+	if err := os.WriteFile(filepath.Join(tc.mediaRoot, "North.nfo"), []byte("<movie><title>North"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tc.db.Exec(`INSERT INTO sidecar_assets(media_item_id,relative_path,kind,valid) VALUES(1,'North.nfo','nfo',0)`); err != nil {
+		t.Fatal(err)
+	}
+	res := tvJobHTTP(t, tc, http.MethodGet, "/api/v1/media?filter=nfo_missing", "", true, false, 200)
+	var page library.Page
+	if err := json.Unmarshal(res.Body.Bytes(), &page); err != nil {
+		t.Fatal(err)
+	}
+	if page.Total != 1 || len(page.Items) != 1 || len(page.Items[0].Sidecars) != 1 || page.Items[0].Sidecars[0].Valid == nil || *page.Items[0].Sidecars[0].Valid {
+		t.Fatalf("invalid NFO was treated as ready: %+v", page)
+	}
+}
+
 func TestNFOIndexRetryDoesNotWriteFileAgain(t *testing.T) {
 	tc := movieNFOFixture(t, "")
 	plan := previewMovieNFO(t, tc)

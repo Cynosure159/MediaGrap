@@ -21,12 +21,16 @@ export async function nfoResult(operation: Promise<NfoWriteOutcome>): Promise<Nf
 
 function withIndexState(outcome: NfoWriteOutcome): NfoWriteOutcome {
   const results = outcome.results ?? []
-  const pending = outcome.indexState === 'pending' || results.some(row => row.indexState === 'pending')
-  const updated = outcome.indexState === 'updated' || (results.length > 0 && results.every(row => row.indexState === 'updated'))
+  if (!results.length) return outcome
+  const pending = results.some(row => row.indexState === 'pending')
+  const updated = results.every(row => row.indexState === 'updated')
+  if (!pending && !updated) return outcome
   return {
     ...outcome,
-    indexState: pending ? 'pending' : updated ? 'updated' : outcome.indexState,
-    indexError: outcome.indexError || results.find(row => row.indexError)?.indexError,
+    indexState: pending ? 'pending' : 'updated',
+    indexError: pending
+      ? results.find(row => row.indexState === 'pending' && row.indexError)?.indexError || outcome.indexError
+      : undefined,
   }
 }
 

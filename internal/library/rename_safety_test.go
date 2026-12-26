@@ -71,6 +71,27 @@ func TestRetryRenameIndexDoesNotMoveFilesAgain(t *testing.T) {
 	}
 }
 
+func TestRetryRenameIndexRejectsMissingTargetVideo(t *testing.T) {
+	s, _, root, id := renameFixture(t, "Old.mkv", "Old.nfo")
+	plan, err := s.PreviewRenamePlan(t.Context(), id, "New")
+	if err != nil || plan.HasConflicts {
+		t.Fatalf("preview: %+v %v", plan, err)
+	}
+	if err := s.ApplyRenamePlan(t.Context(), plan.ID, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(root, "New.mkv")); err != nil {
+		t.Fatal(err)
+	}
+	retried, err := s.RetryRenameIndex(t.Context(), plan.ID)
+	if err == nil || retried.IndexState == "updated" {
+		t.Fatalf("missing target was reported as indexed: %+v %v", retried, err)
+	}
+	if retried.IndexState != "pending" || retried.IndexError == "" {
+		t.Fatalf("missing target did not retain pending index state: %+v", retried)
+	}
+}
+
 func TestTVRenameRejectsLostRangesAndAmbiguousOwnership(t *testing.T) {
 	const dir = "Dawn/Season 1/"
 	const first = dir + "Old.S01E01E02.mkv"

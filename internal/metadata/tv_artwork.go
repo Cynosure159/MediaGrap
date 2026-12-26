@@ -44,8 +44,10 @@ type TVArtworkSelection struct {
 
 type TVArtworkAsset struct {
 	ArtworkAsset
-	Scope        string `json:"scope"`
-	SeasonNumber *int   `json:"seasonNumber,omitempty"`
+	Scope            string `json:"scope"`
+	SeasonNumber     *int   `json:"seasonNumber,omitempty"`
+	TargetSize       int64  `json:"-"`
+	TargetModifiedAt int64  `json:"-"`
 }
 
 type TVArtworkPlan struct {
@@ -157,7 +159,7 @@ func (s *Service) PreviewTVArtworkSelection(ctx context.Context, showID int64, s
 		if err != nil {
 			return TVArtworkPlan{}, err
 		}
-		assets = append(assets, TVArtworkAsset{ArtworkAsset: ArtworkAsset{Kind: candidate.Kind, CandidateID: candidate.ID, Provider: candidate.Provider, ProviderAssetID: candidate.ProviderAssetID, SourceURL: candidate.SourceURL, PreviewURL: candidate.PreviewURL, Language: candidate.Language, Likes: candidate.Likes, Width: candidate.Width, Height: candidate.Height, MimeType: candidate.MimeType, TargetPath: target, Conflict: conflict, WillReplace: willReplace}, Scope: scope, SeasonNumber: seasonNumber})
+		assets = append(assets, TVArtworkAsset{ArtworkAsset: ArtworkAsset{Kind: candidate.Kind, CandidateID: candidate.ID, Provider: candidate.Provider, ProviderAssetID: candidate.ProviderAssetID, SourceURL: candidate.SourceURL, PreviewURL: candidate.PreviewURL, Language: candidate.Language, Likes: candidate.Likes, Width: candidate.Width, Height: candidate.Height, MimeType: candidate.MimeType, TargetPath: target, Conflict: conflict, WillReplace: willReplace}, Scope: scope, SeasonNumber: seasonNumber, TargetSize: -1, TargetModifiedAt: -1})
 	}
 	plan := TVArtworkPlan{ID: uuid.NewString(), ShowID: showID, State: "previewed", CreatedAt: time.Now().UTC().Format(time.RFC3339), Assets: assets}
 	if err := s.repo.SaveTVArtworkPlan(ctx, plan); err != nil {
@@ -182,6 +184,14 @@ func (s *Service) RetryTVArtworkIndex(ctx context.Context, id string) (TVArtwork
 		return plan, errors.New("TV artwork must be written before its index can be retried")
 	}
 	for _, asset := range plan.Assets {
+		info, statErr := os.Lstat(asset.TargetPath)
+		if statErr != nil || !info.Mode().IsRegular() || asset.TargetSize < 0 || asset.TargetModifiedAt < 0 || info.Size() != asset.TargetSize || info.ModTime().UnixNano() != asset.TargetModifiedAt {
+			detail := fmt.Sprintf("TV artwork target %q is missing or changed; review the file before refreshing the index", asset.TargetPath)
+			plan.IndexState, plan.IndexError, plan.State = "pending", detail, "failed"
+			_ = s.repo.UpdateTVArtworkPlanState(ctx, plan.ID, plan.State)
+			_ = s.repo.SetTVArtworkPlanIndexState(ctx, plan.ID, plan.IndexState, plan.IndexError)
+			return plan, errors.New(detail)
+		}
 		if err := s.repo.SetTVArtworkAsset(ctx, asset, plan.ShowID); err != nil {
 			plan.IndexState, plan.IndexError = "pending", err.Error()
 			_ = s.repo.SetTVArtworkPlanIndexState(ctx, plan.ID, plan.IndexState, plan.IndexError)
@@ -309,6 +319,26 @@ func (s *Service) applyTVArtworkFiles(ctx context.Context, plan TVArtworkPlan, u
 			_ = s.repo.UpdateTVArtworkPlanState(ctx, plan.ID, "failed")
 			s.logger.Warn("TV artwork atomic replace failed", "show_id", plan.ShowID, "kind", asset.Kind, "error", err)
 			return TVArtworkPlan{}, fmt.Errorf("replace TV %s artwork: %w", asset.Kind, err)
+		}
+		info, statErr := os.Lstat(asset.TargetPath)
+		if statErr != nil || !info.Mode().IsRegular() {
+			indexPending = true
+			if statErr != nil {
+				indexError = statErr.Error()
+			} else {
+				indexError = fmt.Sprintf("TV artwork target %q is not a regular file", asset.TargetPath)
+			}
+			s.logger.Warn("TV artwork target identity unavailable", "show_id", plan.ShowID, "target_path", asset.TargetPath, "error", indexError)
+		} else {
+			asset.TargetSize = info.Size()
+			asset.TargetModifiedAt = info.ModTime().UnixNano()
+			plan.Assets[index].TargetSize = asset.TargetSize
+			plan.Assets[index].TargetModifiedAt = asset.TargetModifiedAt
+			if err := s.repo.SetTVArtworkPlanAssetIdentity(ctx, plan.ID, asset); err != nil {
+				indexPending = true
+				indexError = err.Error()
+				s.logger.Warn("TV artwork target identity persistence pending", "show_id", plan.ShowID, "target_path", asset.TargetPath, "error", err)
+			}
 		}
 		if err := s.repo.SetTVArtworkAsset(ctx, asset, plan.ShowID); err != nil {
 			indexPending = true

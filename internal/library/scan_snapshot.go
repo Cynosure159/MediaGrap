@@ -101,8 +101,25 @@ func sidecarValid(path, kind string) bool {
 	if err := decoder.Decode(&root); err != nil || root.XMLName.Local == "" {
 		return false
 	}
-	if _, err := decoder.Token(); err != io.EOF {
-		return false
+	for {
+		token, err := decoder.Token()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			return false
+		}
+		switch value := token.(type) {
+		case xml.CharData:
+			if strings.TrimSpace(string(value)) != "" {
+				return false
+			}
+		case xml.Comment, xml.Directive, xml.ProcInst:
+			// XML permits comments, directives, and processing instructions
+			// after the document element.
+		default:
+			return false
+		}
 	}
 	switch root.XMLName.Local {
 	case "movie", "tvshow", "season", "episodedetails":

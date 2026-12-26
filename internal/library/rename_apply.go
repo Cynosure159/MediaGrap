@@ -50,6 +50,17 @@ func (s *Service) RetryRenameIndex(ctx context.Context, planID string) (RenamePl
 			_ = s.setRenameIndexState(ctx, p.ID, p.IndexState, p.IndexError)
 			return p, errors.New(p.IndexError)
 		}
+		targetInfo, statErr := os.Lstat(filepath.Join(p.baseline.Root, item.PlannedPath))
+		if statErr != nil || !targetInfo.Mode().IsRegular() {
+			p.IndexState = "pending"
+			if statErr != nil {
+				p.IndexError = statErr.Error()
+			} else {
+				p.IndexError = fmt.Sprintf("rename target video %q is not a regular file", item.PlannedPath)
+			}
+			_ = s.setRenameIndexState(ctx, p.ID, p.IndexState, p.IndexError)
+			return p, errors.New(p.IndexError)
+		}
 		directory := filepath.Dir(item.PlannedPath)
 		snapshot, ok := snapshots[directory]
 		if !ok {
