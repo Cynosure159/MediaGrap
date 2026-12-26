@@ -39,9 +39,10 @@ const emit = defineEmits<{
 const detail = shallowRef<{
   item: api.MediaItem
   metadata: api.Metadata
-  metadataOrigin: 'draft' | 'nfo' | 'empty'
+  metadataOrigin: 'draft' | 'nfo' | 'empty' | 'indexed'
   metadataWarning?: string
   writable: boolean
+  writeBlocked?: boolean
 } | null>(null)
 
 const localActiveTab = shallowRef<InspectorTab>('overview')
@@ -61,7 +62,12 @@ const isLoading = shallowRef(false)
 const error = shallowRef<string | null>(null)
 const availability = shallowRef<'ready' | 'checking' | 'missing' | 'uncertain'>('ready')
 const mutationsBlocked = computed(() => availability.value !== 'ready')
-defineExpose({ scrapeBlocked: computed(() => mutationsBlocked.value || isSaving.value || isLoading.value || !!writePlan.value || !detail.value?.writable) })
+defineExpose({
+  scrapeBlocked: computed(() => mutationsBlocked.value || isSaving.value || isLoading.value || !!writePlan.value || !detail.value?.writable),
+  isDraftDirty: () => draftIsDirty.value,
+  saveDraftToLibrary,
+  discardDraft: cancelEditing,
+})
 let selectionGeneration = 0
 let disposed = false
 onBeforeUnmount(() => { disposed = true; selectionGeneration++ })
@@ -236,7 +242,7 @@ const { retry: retryScanRefresh, waitForCheck } = useInspectorScanRefresh(
       if (!isCurrent() || signal.aborted || sequence !== detailRequestSequence || props.itemId !== id) return
       availability.value = 'ready'
       if (!canApply()) {
-        if (detail.value) detail.value = { ...detail.value, writable: result.writable }
+        if (detail.value) detail.value = { ...detail.value, writable: result.writable, writeBlocked: result.writeBlocked }
         return
       }
       void loadNfoRaw()
@@ -268,6 +274,27 @@ function cancelEditing() {
     applyMetadataToDraft(detail.value.metadata, detail.value.item.titleHint, detail.value.item.yearHint)
   }
   isEditing.value = false
+}
+
+async function saveDraftToLibrary(): Promise<boolean> {
+  const id = props.itemId
+  if (!id || !detail.value || isSaving.value || !draftIsDirty.value || mutationsBlocked.value) return false
+  const generation = selectionGeneration
+  isSaving.value = true
+  error.value = null
+  try {
+    await api.saveMetadata(props.csrfToken, id, buildMetadataPayload())
+    if (generation !== selectionGeneration || props.itemId !== id) return false
+    cleanDraft.value = JSON.stringify(draft)
+    isEditing.value = false
+    emit('metadataSaved')
+    return true
+  } catch (caught) {
+    if (generation === selectionGeneration) error.value = caught instanceof Error ? caught.message : props.labels.errorSaveMetadata
+    return false
+  } finally {
+    if (generation === selectionGeneration) isSaving.value = false
+  }
 }
 
 async function triggerNfoPreview() {
@@ -381,6 +408,9 @@ function openScraper() {
 
     <div v-if="detail?.metadataWarning === 'invalid_nfo'" class="read-only-banner" role="status">
       {{ labels.invalidNfoFallback }}
+    </div>
+    <div v-if="detail?.metadataWarning === 'source_unavailable'" class="read-only-banner" role="status">
+      {{ labels.sourceUnavailableFallback || 'The media source is unavailable. Showing indexed information; filesystem writes are paused.' }}
     </div>
 
     <!-- Read-Only Banner -->

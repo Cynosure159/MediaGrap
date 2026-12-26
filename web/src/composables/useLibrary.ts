@@ -338,6 +338,18 @@ export function useLibrary(csrfToken: () => string) {
     await refreshJobs();
   }
 
+  async function confirmEmptyScan(jobID: number) {
+    if (disposed) return;
+    const job = await api.confirmEmptyScan(csrfToken(), jobID);
+    if (disposed) return;
+    trackedScans.set(job.id, job);
+    jobItems.value = [
+      ...jobItems.value.filter((item) => item.id !== job.id),
+      job,
+    ];
+    await refreshJobs();
+  }
+
   return {
     scanning,
     scanRevision,
@@ -365,5 +377,6 @@ export function useLibrary(csrfToken: () => string) {
     saveSourcePolicy,
     saveSourceDiscovery,
     scan,
+    confirmEmptyScan,
   };
 }

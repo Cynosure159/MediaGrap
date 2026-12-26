@@ -20,6 +20,7 @@ export interface Source {
   permissions?: string;
   recognitionExamples?: RecognitionExample[];
   exclusionRules?: SourceExclusionRule[];
+  writeBlocked?: boolean;
   scanMode: "full" | "incremental";
   scheduleEnabled: boolean;
   scheduleIntervalMinutes: number;
@@ -265,8 +266,9 @@ export interface TVShowDetail {
   episodes: TVEpisode[];
   artwork: TVArtwork[];
   writable: boolean;
+  writeBlocked?: boolean;
   metadata: TVMetadata;
-  metadataOrigin: "draft" | "nfo" | "empty";
+  metadataOrigin: "draft" | "nfo" | "empty" | "indexed";
   nfoWarnings?: { kind: TVSelection["kind"]; seasonNumber: number; mediaItemId: number }[] | null;
   sharedSeasonNumbers?: number[];
   tracking?: TVTrackingSummary;
@@ -446,6 +448,7 @@ export interface OperationsStatus {
     available: boolean;
     writable: boolean;
     itemCount: number;
+    writeBlocked: boolean;
     scanMode: string;
     scheduleEnabled: boolean;
     nextScanAt?: string;

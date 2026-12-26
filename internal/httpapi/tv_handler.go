@@ -113,7 +113,7 @@ func (s *server) getTVShow(w http.ResponseWriter, r *http.Request) {
 		s.logger.Warn("TV tracking summary unavailable", "show_id", id, "error", trackingErr)
 		tracking = metadata.TVTrackingSummary{ShowID: id, SourceID: result.Show.SourceID, RelativePath: result.Show.RelativePath, State: metadata.TVTrackingStateUnknown, Coverage: metadata.TVTrackingStateUnknown, Seasons: []metadata.TVTrackingSeason{}}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"show": result.Show, "episodes": result.Episodes, "artwork": result.Artwork, "writable": result.Writable, "metadata": tvMetadata, "metadataOrigin": origin, "nfoWarnings": warnings, "sharedSeasonNumbers": sharedSeasons, "tracking": tracking})
+	writeJSON(w, http.StatusOK, map[string]any{"show": result.Show, "episodes": result.Episodes, "artwork": result.Artwork, "writable": result.Writable, "writeBlocked": !result.Writable, "metadata": tvMetadata, "metadataOrigin": origin, "nfoWarnings": warnings, "sharedSeasonNumbers": sharedSeasons, "tracking": tracking})
 }
 
 func parseTVTrackingShowID(w http.ResponseWriter, r *http.Request) (int64, bool) {

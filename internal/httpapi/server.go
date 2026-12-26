@@ -191,6 +191,7 @@ func NewServer(
 	mux.HandleFunc("GET /api/v1/jobs/events", application.streamJobEvents)
 	mux.HandleFunc("POST /api/v1/jobs/{id}/cancel", application.cancelJob)
 	mux.HandleFunc("POST /api/v1/jobs/{id}/retry", application.retryJob)
+	mux.HandleFunc("POST /api/v1/jobs/{id}/confirm-empty", application.confirmEmptyScan)
 	mux.HandleFunc("GET /api/v1/audit-entries", application.listAuditEntries)
 
 	// Frontend SPA

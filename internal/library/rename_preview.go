@@ -93,6 +93,9 @@ func (s *Service) buildRename(ctx context.Context, selection RenamePlan, allowDi
 	if err != nil {
 		return p, err
 	}
+	if s.sourceWriteBlocked(ctx, p.baseline.SourceID) {
+		return p, errors.New("the media source is unavailable for writes")
+	}
 	root, err := s.OpenTVJobRoot(p.baseline.Root)
 	if err != nil {
 		return p, errors.New("rename source is unavailable or outside configured roots")

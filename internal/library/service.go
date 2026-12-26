@@ -39,6 +39,7 @@ type Source struct {
 	Enabled                 bool                  `json:"enabled"`
 	ItemCount               int                   `json:"itemCount"`
 	Writable                bool                  `json:"writable"`
+	WriteBlocked            bool                  `json:"writeBlocked"`
 	Permissions             string                `json:"permissions"`
 	RecognitionExamples     []RecognitionExample  `json:"recognitionExamples"`
 	ExclusionRules          []SourceExclusionRule `json:"exclusionRules"`
@@ -107,6 +108,7 @@ type MediaLocation struct {
 	Item         MediaItem
 	AbsolutePath string
 	Writable     bool
+	WriteBlocked bool
 }
 type Sidecar struct {
 	RelativePath string `json:"relativePath"`
@@ -150,10 +152,11 @@ type TVEpisode struct {
 	EpisodeEnd   int `json:"episodeEnd"`
 }
 type TVShowDetail struct {
-	Show     TVShow      `json:"show"`
-	Episodes []TVEpisode `json:"episodes"`
-	Artwork  []TVArtwork `json:"artwork"`
-	Writable bool        `json:"writable"`
+	Show         TVShow      `json:"show"`
+	Episodes     []TVEpisode `json:"episodes"`
+	Artwork      []TVArtwork `json:"artwork"`
+	Writable     bool        `json:"writable"`
+	WriteBlocked bool        `json:"writeBlocked"`
 }
 type TVArtwork struct {
 	ID           string `json:"id"`
@@ -210,10 +213,12 @@ func (s *Service) registerScanJobHandler() {
 			return errors.New("source id is required for scan job")
 		}
 		payload := struct {
-			Mode string `json:"mode"`
+			Mode           string `json:"mode"`
+			AllowEmpty     bool   `json:"allowEmpty"`
+			ConfirmedJobID int64  `json:"confirmedJobId,omitempty"`
 		}{Mode: "incremental"}
 		_ = json.Unmarshal([]byte(job.Payload), &payload)
-		return s.scan(ctx, job.ID, *job.SourceID, payload.Mode, updateProgress)
+		return s.scanWithOptions(ctx, job.ID, *job.SourceID, payload.Mode, updateProgress, payload.AllowEmpty)
 	})
 }
 
@@ -225,7 +230,7 @@ func (s *Service) SetMetadataHydrator(hydrator interface {
 }
 
 func (s *Service) ListSources(ctx context.Context) ([]Source, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT s.id, s.name, s.root_path, s.source_type, s.enabled, s.scan_mode, s.schedule_enabled, s.schedule_interval_minutes, COALESCE(s.next_scan_at,''), COALESCE(s.last_scan_at,''), COUNT(m.id) FROM sources s LEFT JOIN media_items m ON m.source_id = s.id AND m.missing = 0 GROUP BY s.id ORDER BY s.name COLLATE NOCASE`)
+	rows, err := s.db.QueryContext(ctx, `SELECT s.id, s.name, s.root_path, s.source_type, s.enabled, s.write_blocked, s.scan_mode, s.schedule_enabled, s.schedule_interval_minutes, COALESCE(s.next_scan_at,''), COALESCE(s.last_scan_at,''), COUNT(m.id) FROM sources s LEFT JOIN media_items m ON m.source_id = s.id AND m.missing = 0 GROUP BY s.id ORDER BY s.name COLLATE NOCASE`)
 	if err != nil {
 		return nil, err
 	}
@@ -234,13 +239,15 @@ func (s *Service) ListSources(ctx context.Context) ([]Source, error) {
 	for rows.Next() {
 		var source Source
 		var enabled int
+		var writeBlocked int
 		var scheduleEnabled int
-		if err := rows.Scan(&source.ID, &source.Name, &source.RootPath, &source.SourceType, &enabled, &source.ScanMode, &scheduleEnabled, &source.ScheduleIntervalMinutes, &source.NextScanAt, &source.LastScanAt, &source.ItemCount); err != nil {
+		if err := rows.Scan(&source.ID, &source.Name, &source.RootPath, &source.SourceType, &enabled, &writeBlocked, &source.ScanMode, &scheduleEnabled, &source.ScheduleIntervalMinutes, &source.NextScanAt, &source.LastScanAt, &source.ItemCount); err != nil {
 			return nil, err
 		}
 		source.SourceType = normalizeSourceType(source.SourceType)
 		source.RecognitionMode = source.SourceType
 		source.Enabled = enabled == 1
+		source.WriteBlocked = writeBlocked == 1
 		source.ScheduleEnabled = scheduleEnabled == 1
 		result = append(result, source)
 	}
@@ -259,6 +266,7 @@ func (s *Service) ListSources(ctx context.Context) ([]Source, error) {
 			return nil, err
 		}
 		result[i].ExclusionRules = rules
+		result[i].Writable = !result[i].WriteBlocked && result[i].Writable
 	}
 	return result, nil
 }
@@ -399,6 +407,16 @@ func (s *Service) DeleteSource(ctx context.Context, sourceID int64) error {
 
 var ErrScanAlreadyActive = jobs.ErrScanAlreadyActive
 
+// ErrScanNeedsConfirmation is returned when an existing source suddenly
+// appears empty. The catalog remains visible and no rows are marked missing
+// until the operator explicitly confirms that the source was intentionally
+// cleared.
+var ErrScanNeedsConfirmation = errors.New("scan_empty_confirmation_required")
+
+var ErrScanSourceUnavailable = errors.New("scan_source_unavailable")
+
+var ErrScanConfirmationNotAvailable = errors.New("scan_confirmation_not_available")
+
 func (s *Service) QueueScan(ctx context.Context, sourceID int64) (Job, error) {
 	var mode string
 	if err := s.db.QueryRowContext(ctx, `SELECT scan_mode FROM sources WHERE id = ? AND enabled = 1`, sourceID).Scan(&mode); err != nil {
@@ -438,7 +456,44 @@ func (s *Service) CancelJob(ctx context.Context, id int64) (Job, error) {
 }
 
 func (s *Service) RetryJob(ctx context.Context, id int64) (Job, error) {
+	job, err := s.jobs.Get(ctx, id)
+	if err != nil {
+		return Job{}, err
+	}
+	if job.Kind == "scan" && job.ErrorMessage == ErrScanNeedsConfirmation.Error() {
+		return Job{}, ErrScanConfirmationNotAvailable
+	}
 	return s.jobs.Retry(ctx, id)
+}
+
+// ConfirmEmptyScan queues a second full scan with the explicit empty-source
+// acknowledgement. The original paused scan stays in history as the record
+// that required confirmation.
+func (s *Service) ConfirmEmptyScan(ctx context.Context, jobID int64) (Job, error) {
+	if jobID < 1 {
+		return Job{}, ErrScanConfirmationNotAvailable
+	}
+	var sourceID sql.NullInt64
+	var state, kind, detail string
+	if err := s.db.QueryRowContext(ctx, `SELECT source_id,kind,state,error_message FROM jobs WHERE id=?`, jobID).Scan(&sourceID, &kind, &state, &detail); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return Job{}, jobs.ErrJobNotFound
+		}
+		return Job{}, err
+	}
+	if kind != "scan" || state != jobs.StateFailed || detail != ErrScanNeedsConfirmation.Error() || !sourceID.Valid || sourceID.Int64 < 1 {
+		return Job{}, ErrScanConfirmationNotAvailable
+	}
+	var root string
+	if err := s.db.QueryRowContext(ctx, `SELECT root_path FROM sources WHERE id=? AND enabled=1`, sourceID.Int64).Scan(&root); err != nil {
+		return Job{}, ErrScanSourceUnavailable
+	}
+	info, err := os.Stat(root)
+	if err != nil || !info.IsDir() {
+		return Job{}, ErrScanSourceUnavailable
+	}
+	payload, _ := json.Marshal(map[string]any{"mode": "full", "allowEmpty": true, "confirmedJobId": jobID})
+	return s.jobs.QueuePayload(ctx, "scan", &sourceID.Int64, payload)
 }
 
 func (s *Service) JobEventsAfter(ctx context.Context, cursor int64, limit int) ([]JobEvent, error) {
@@ -612,7 +667,8 @@ func (s *Service) TVShow(ctx context.Context, id int64) (TVShowDetail, error) {
 		return TVShowDetail{}, err
 	}
 	root := s.sourceRoot(ctx, show.SourceID)
-	detail.Writable = isWritable(root)
+	detail.WriteBlocked = s.sourceWriteBlocked(ctx, show.SourceID)
+	detail.Writable = !detail.WriteBlocked && isWritable(root)
 	for i := range detail.Episodes {
 		detail.Episodes[i].Sidecars = s.sidecarsForMedia(ctx, detail.Episodes[i].ID, root, detail.Episodes[i].RelativePath)
 	}
@@ -738,7 +794,8 @@ func (s *Service) LocateMedia(ctx context.Context, id int64) (MediaLocation, err
 	if !s.allowed(path) {
 		return MediaLocation{}, errors.New("media path is outside configured roots")
 	}
-	return MediaLocation{Item: item, AbsolutePath: path, Writable: isWritable(root)}, nil
+	writeBlocked := s.sourceWriteBlocked(ctx, item.SourceID)
+	return MediaLocation{Item: item, AbsolutePath: path, Writable: !writeBlocked && isWritable(root), WriteBlocked: writeBlocked}, nil
 }
 
 func (s *Service) Allowed(path string) bool { return s.allowed(path) }
@@ -747,6 +804,14 @@ func (s *Service) sourceRoot(ctx context.Context, sourceID int64) string {
 	var root string
 	_ = s.db.QueryRowContext(ctx, `SELECT root_path FROM sources WHERE id=?`, sourceID).Scan(&root)
 	return root
+}
+
+func (s *Service) sourceWriteBlocked(ctx context.Context, sourceID int64) bool {
+	var blocked int
+	if err := s.db.QueryRowContext(ctx, `SELECT write_blocked FROM sources WHERE id=?`, sourceID).Scan(&blocked); err != nil {
+		return true
+	}
+	return blocked == 1
 }
 
 // MetadataSearchHint prefers the movie directory name because it commonly
@@ -865,6 +930,13 @@ func (s *Service) scheduleDueScans(ctx context.Context) {
 type scanProgressFunc = func(current, total int, message string)
 
 func (s *Service) scan(ctx context.Context, jobID, sourceID int64, mode string, progress scanProgressFunc) error {
+	return s.scanWithOptions(ctx, jobID, sourceID, mode, progress, false)
+}
+
+// scanWithOptions performs a complete walk before reconciling the index. An
+// empty complete walk over a source with history is ambiguous while a mount
+// may be detached, so it pauses the source until the operator confirms deletion.
+func (s *Service) scanWithOptions(ctx context.Context, jobID, sourceID int64, mode string, progress scanProgressFunc, allowEmpty bool) error {
 	lockValue, _ := s.locks.LoadOrStore(sourceID, &sync.Mutex{})
 	lock := lockValue.(*sync.Mutex)
 	lock.Lock()
@@ -884,6 +956,14 @@ func (s *Service) scan(ctx context.Context, jobID, sourceID int64, mode string, 
 	knownCount := 0
 	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM media_items WHERE source_id=? AND missing=0`, sourceID).Scan(&knownCount); err != nil {
 		return err
+	}
+	if info, statErr := os.Stat(root); statErr != nil || !info.IsDir() {
+		// Preserve the catalog and gate every write while the source is offline.
+		_, _ = s.db.ExecContext(context.WithoutCancel(ctx), `UPDATE sources SET write_blocked=1 WHERE id=?`, sourceID)
+		if statErr != nil {
+			return fmt.Errorf("%w: %v", ErrScanSourceUnavailable, statErr)
+		}
+		return fmt.Errorf("%w: source root is not a directory", ErrScanSourceUnavailable)
 	}
 	// Reconcile absence only after a successful complete walk. Marking the whole
 	// source missing first can erase the visible catalog on a failed/offline scan.
@@ -1022,6 +1102,12 @@ func (s *Service) scan(ctx context.Context, jobID, sourceID int64, mode string, 
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	if count == 0 && knownCount > 0 && !allowEmpty {
+		if _, blockErr := s.db.ExecContext(context.WithoutCancel(ctx), `UPDATE sources SET write_blocked=1 WHERE id=?`, sourceID); blockErr != nil {
+			return blockErr
+		}
+		return ErrScanNeedsConfirmation
+	}
 	reportProgress("Reconciling missing files", true)
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -1050,7 +1136,7 @@ func (s *Service) scan(ctx context.Context, jobID, sourceID int64, mode string, 
 	} else if moved > 0 {
 		s.logger.Info("legacy TV grouping reconciled", "job_id", jobID, "source_id", sourceID, "episode_count", moved)
 	}
-	if _, err := tx.ExecContext(ctx, `UPDATE sources SET last_scan_at=datetime('now') WHERE id=?`, sourceID); err != nil {
+	if _, err := tx.ExecContext(ctx, `UPDATE sources SET last_scan_at=datetime('now'),write_blocked=0 WHERE id=?`, sourceID); err != nil {
 		return err
 	}
 	removed, err := result.RowsAffected()
@@ -1098,10 +1184,11 @@ func (s *Service) recordSidecarAssets(ctx context.Context, itemID int64, assets 
 
 func (s *Service) sourceWritable(ctx context.Context, sourceID int64) bool {
 	var root string
-	if s.db.QueryRowContext(ctx, `SELECT root_path FROM sources WHERE id=?`, sourceID).Scan(&root) != nil {
+	var blocked int
+	if s.db.QueryRowContext(ctx, `SELECT root_path,write_blocked FROM sources WHERE id=?`, sourceID).Scan(&root, &blocked) != nil {
 		return false
 	}
-	return isWritable(root)
+	return blocked == 0 && isWritable(root)
 }
 func (s *Service) allowed(path string) bool {
 	for _, root := range s.roots {

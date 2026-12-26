@@ -42,6 +42,13 @@ func TestLibraryRepositorySources(t *testing.T) {
 	if err != nil || len(list) != 1 {
 		t.Fatalf("ListSources failed: %v, got %+v", err, list)
 	}
+	if _, err := repo.(*sqliteRepository).db.ExecContext(ctx, `UPDATE sources SET write_blocked=1 WHERE id=?`, source.ID); err != nil {
+		t.Fatal(err)
+	}
+	blocked, err := repo.GetSource(ctx, source.ID)
+	if err != nil || !blocked.WriteBlocked || blocked.Writable {
+		t.Fatalf("GetSource ignored write block: err=%v source=%+v", err, blocked)
+	}
 
 	if err := repo.DeleteSource(ctx, source.ID); err != nil {
 		t.Fatalf("DeleteSource failed: %v", err)

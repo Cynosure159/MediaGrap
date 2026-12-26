@@ -108,6 +108,12 @@ func (s *server) tvEditTarget(ctx context.Context, edit metadata.TVEdit, forWrit
 		}
 		return target, errors.New("other TV entries share this NFO target")
 	}
+	// Saving a draft only changes the indexed database record. Keep it
+	// available while the source is offline and defer filesystem validation to
+	// the explicit preview/write path.
+	if !forWrite {
+		return target, nil
+	}
 	source, err := s.library.OpenTVJobRoot(root)
 	if err != nil {
 		return target, errors.New("TV source is unavailable")

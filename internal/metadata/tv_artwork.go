@@ -126,7 +126,7 @@ func (s *Service) OpenTVArtworkPreview(ctx context.Context, showID int64, candid
 }
 
 func (s *Service) PreviewTVArtworkSelection(ctx context.Context, showID int64, scope string, seasonNumber *int, selections []TVArtworkSelection, showDirectory string, writable bool) (TVArtworkPlan, error) {
-	if !writable {
+	if !writable || s.sourceWriteBlockedForShow(ctx, showID) {
 		return TVArtworkPlan{}, errors.New("the media source is read-only")
 	}
 	if err := validateTVArtworkScope(scope, seasonNumber); err != nil {
@@ -222,6 +222,9 @@ func (s *Service) QueueTVArtwork(ctx context.Context, id string, allowed func(st
 	if plan.State != "previewed" {
 		return TVArtworkPlan{}, errors.New("TV artwork plan is no longer pending")
 	}
+	if s.sourceWriteBlockedForShow(ctx, plan.ShowID) {
+		return TVArtworkPlan{}, errors.New("the media source is read-only")
+	}
 	for _, asset := range plan.Assets {
 		if err := files.CheckAllowed(asset.TargetPath, allowed); err != nil {
 			return TVArtworkPlan{}, errors.New("TV artwork target is outside configured media roots")
@@ -265,6 +268,9 @@ func (s *Service) handleTVArtworkDownloadJob(ctx context.Context, job jobs.Job, 
 	if plan.State != "queued" && plan.State != "running" {
 		return errors.New("TV artwork plan is not queued")
 	}
+	if s.sourceWriteBlockedForShow(ctx, plan.ShowID) {
+		return errors.New("the media source is read-only")
+	}
 	if err := s.repo.UpdateTVArtworkPlanState(ctx, plan.ID, "running"); err != nil {
 		return err
 	}
@@ -278,6 +284,9 @@ func (s *Service) handleTVArtworkDownloadJob(ctx context.Context, job jobs.Job, 
 }
 
 func (s *Service) applyTVArtworkFiles(ctx context.Context, plan TVArtworkPlan, updateProgress func(int, string)) (TVArtworkPlan, error) {
+	if s.sourceWriteBlockedForShow(ctx, plan.ShowID) {
+		return TVArtworkPlan{}, errors.New("the media source is read-only")
+	}
 	release, lockErr := files.LockMutation(ctx)
 	if lockErr != nil {
 		return TVArtworkPlan{}, lockErr
@@ -373,6 +382,15 @@ func (s *Service) applyTVArtworkFiles(ctx context.Context, plan TVArtworkPlan, u
 	}
 	s.logger.Info("TV artwork download completed", "show_id", plan.ShowID, "asset_count", len(plan.Assets))
 	return s.TVArtworkPlan(ctx, plan.ID)
+}
+
+func (s *Service) sourceWriteBlockedForShow(ctx context.Context, showID int64) bool {
+	if s.db == nil {
+		return false
+	}
+	var blocked int
+	err := s.db.QueryRowContext(ctx, `SELECT s.write_blocked FROM tv_shows sh JOIN sources s ON s.id=sh.source_id WHERE sh.id=?`, showID).Scan(&blocked)
+	return err != nil || blocked != 0
 }
 
 func fanartTVArtworkScope(asset fanart.Asset) (string, *int, error) {

@@ -13,6 +13,7 @@ import { pickConfidentCandidate, showNfoCount } from '@/composables/autoScrapeMa
 import * as api from '@/api/library'
 import type { Candidate, MediaItem, TVSelection, TVShow, CatalogOptions } from '@/api/library'
 import type { InspectorTab } from '@/router'
+import { useDraftGuard } from '@/composables/useDraftGuard'
 
 const props = defineProps<{
   csrfToken: string
@@ -98,7 +99,8 @@ watch(() => props.catalogOptions, (value) => {
     void search(query.value, next, false)
   }
 }, { deep: true })
-const { scanning, scanRevision, sourceItems, mediaItems, mediaTotal, mediaLoading, mediaError, mediaHasMore, loadMoreMedia, refreshMedia, refreshTVShows, tvShowItems, jobItems, error, sourcesLoaded, sourcesError, hasSources, refresh, scan: queueScan } = useLibrary(() => props.csrfToken)
+const { scanning, scanRevision, sourceItems, mediaItems, mediaTotal, mediaLoading, mediaError, mediaHasMore, loadMoreMedia, refreshMedia, refreshTVShows, tvShowItems, jobItems, error, sourcesLoaded, sourcesError, hasSources, refresh, scan: queueScan, confirmEmptyScan } = useLibrary(() => props.csrfToken)
+const draftGuard = useDraftGuard(() => movieInspector.value ?? tvInspector.value)
 const scraperItem = computed(() => {
   const item = contextScraper.value?.item
   if (!item || !('seasonCount' in item)) return item
@@ -117,6 +119,11 @@ const activeJob = computed(() => {
 const queuedCount = computed(() => activeJobs.value.filter(job => job.state === 'queued').length)
 const activeJobCount = computed(() => activeJobs.value.length)
 const scanBusy = computed(() => Boolean(scanning?.value) || submittingScans.value)
+const emptyScanJob = computed(() => jobItems.value
+  .filter(job => job.kind === 'scan' && job.state === 'failed' && job.errorMessage === 'scan_empty_confirmation_required' &&
+    sourceItems.value.some(source => source.id === job.sourceId && source.writeBlocked))
+  .sort((a, b) => b.id - a.id)[0] ?? null)
+const confirmingEmptyScan = shallowRef(false)
 
 async function search(value = '', options?: CatalogOptions, updateRoute = true) {
   query.value = value
@@ -140,6 +147,31 @@ async function scanSources() {
     }
   } finally {
     submittingScans.value = false
+  }
+}
+
+async function rescanEmptySource() {
+  const sourceID = emptyScanJob.value?.sourceId
+  if (!sourceID || scanBusy.value) return
+  error.value = null
+  try {
+    await queueScan(sourceID, query.value)
+  } catch (caught) {
+    error.value = caught instanceof Error ? caught.message : 'Unable to scan library'
+  }
+}
+
+async function confirmEmptySource() {
+  const jobID = emptyScanJob.value?.id
+  if (!jobID || confirmingEmptyScan.value) return
+  confirmingEmptyScan.value = true
+  error.value = null
+  try {
+    await confirmEmptyScan(jobID)
+  } catch (caught) {
+    error.value = caught instanceof Error ? caught.message : 'Unable to confirm empty source'
+  } finally {
+    confirmingEmptyScan.value = false
   }
 }
 
@@ -306,6 +338,13 @@ onMounted(async () => {
 <template>
   <div class="workspace-shell">
     <p v-if="error" class="workspace-alert" role="alert">{{ error }}</p>
+    <div v-if="emptyScanJob" class="workspace-alert source-empty-alert" role="alert">
+      <span>{{ labels.scanEmptyConfirmation || 'The source appears empty. Check that the media mount is connected before confirming removal.' }}</span>
+      <span class="source-empty-actions">
+        <button type="button" class="btn btn-outline btn-xs" :disabled="confirmingEmptyScan || scanBusy" @click="rescanEmptySource">{{ labels.rescanSource || 'Rescan after mounting' }}</button>
+        <button type="button" class="btn btn-primary btn-xs" :disabled="confirmingEmptyScan || scanBusy" @click="confirmEmptySource">{{ confirmingEmptyScan ? (labels.saving || 'Saving…') : (labels.confirmEmptyScan || 'Confirm source is intentionally empty') }}</button>
+      </span>
+    </div>
     <div v-if="reports.length" class="write-reports">
       <NfoWriteStatus v-for="report in reports" :key="report.outcome.results?.[0]?.planId ?? report.title"
         :outcome="report.outcome" :title="report.title" :labels="labels" :disabled="!!scrapeBlocked(report.item)"
@@ -428,6 +467,17 @@ onMounted(async () => {
       @select="applyScrapedCandidate(scraperItem, $event)"
       @close="contextScraper = null"
     />
+    <div v-if="draftGuard.dialogOpen.value" class="draft-guard-backdrop" role="presentation">
+      <section class="draft-guard-dialog" role="dialog" aria-modal="true" :aria-labelledby="'draft-guard-title'">
+        <h2 id="draft-guard-title">{{ labels.draftChangesTitle || 'Unsaved changes' }}</h2>
+        <p>{{ labels.draftChangesPrompt || 'Continue editing, discard the draft, or save it to the library before leaving?' }}</p>
+        <div class="draft-guard-actions">
+          <button type="button" class="btn btn-outline" @click="draftGuard.choose('continue')">{{ labels.draftContinue || 'Continue editing' }}</button>
+          <button type="button" class="btn btn-outline" @click="draftGuard.choose('discard')">{{ labels.draftDiscard || 'Discard' }}</button>
+          <button type="button" class="btn btn-primary" :disabled="draftGuard.saving.value" @click="draftGuard.choose('save')">{{ draftGuard.saving.value ? (labels.saving || 'Saving…') : (labels.draftSaveLibrary || 'Save to library') }}</button>
+        </div>
+      </section>
+    </div>
   </div>
 </template>
 
@@ -458,6 +508,45 @@ onMounted(async () => {
   color: var(--error, #ffb4ab);
   background: var(--surface-container, #191f31);
 }
+
+.source-empty-alert {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  color: var(--tertiary, #ffb95f);
+}
+
+.source-empty-actions,
+.draft-guard-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.draft-guard-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 1000;
+  display: grid;
+  place-items: center;
+  padding: 20px;
+  background: rgb(0 0 0 / 55%);
+}
+
+.draft-guard-dialog {
+  width: min(420px, 100%);
+  padding: 20px;
+  border: 1px solid var(--outline-variant, #2e3447);
+  border-radius: var(--radius-lg, 0.5rem);
+  background: var(--surface-container, #191f31);
+  color: var(--on-surface, #dce1fb);
+  box-shadow: 0 16px 42px rgb(0 0 0 / 40%);
+}
+
+.draft-guard-dialog h2 { margin: 0 0 8px; font-size: 17px; }
+.draft-guard-dialog p { margin: 0 0 18px; color: var(--on-surface-variant, #c7c4d7); line-height: 1.5; }
 
 .split-pane-layout {
   display: flex;

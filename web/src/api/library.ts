@@ -157,6 +157,12 @@ export const scanSource = (csrf: string, id: number) =>
     headers: { "X-CSRF-Token": csrf },
   });
 
+export const confirmEmptyScan = (csrf: string, jobId: number) =>
+  request<Job>(`/api/v1/jobs/${jobId}/confirm-empty`, {
+    method: "POST",
+    headers: { "X-CSRF-Token": csrf },
+  });
+
 export interface RelocationPreview { jobId: number; oldRoot: string; newRoot: string; found: number; absent: number; missingExamples: string[] }
 export const missingPaths = (id: number, after = 0) => request<{items: {id: number; path: string}[]; next: number}>(`/api/v1/sources/${id}/missing?after=${after}`)
 export const relocationPreview = (id: number) => request<RelocationPreview>(`/api/v1/sources/${id}/relocation`)
@@ -207,9 +213,10 @@ export const mediaDetail = (id: number, signal?: AbortSignal) =>
   request<{
     item: MediaItem;
     metadata: Metadata;
-    metadataOrigin: "draft" | "nfo" | "empty";
+    metadataOrigin: "draft" | "nfo" | "empty" | "indexed";
     metadataWarning?: string;
     writable: boolean;
+    writeBlocked?: boolean;
   }>(`/api/v1/media/${id}`, { signal });
 
 export const mediaInspection = (id: number, signal?: AbortSignal) =>

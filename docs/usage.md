@@ -19,7 +19,9 @@ Add mounted container paths in **Settings → Library Sources** (paths must stay
   - **Incremental**: Walks the folder tree and skips unchanged files using stat-based video/sidecar fingerprints.
   - **Full**: Revalidates all files regardless of fingerprint (still respects saved metadata).
   - **Scheduled scans**: Configurable per source from **15 minutes to 7 days**.
-  - **Missing-file reconciliation**: Unseen files are marked missing **only after a complete, successful scan**. Verify disconnected NAS mounts before scanning—an empty mountpoint looks like an empty library.
+  - **Missing-file reconciliation**: Unseen files are marked missing **only after a complete, successful scan**. If a full scan finds zero files in a source with history, MediaGrap pauses reconciliation, keeps the old catalog visible, and pauses writes for that source. Check the mount and choose **Rescan after mounting** when the files return, or choose **Confirm source is intentionally empty** to mark the old files missing. Failed or cancelled scans never mark files missing.
+
+When a source is offline or awaiting empty-source confirmation, its indexed records remain browseable and all NFO, artwork, and rename writes are disabled. A new empty source can complete its first scan without confirmation.
 
 ### Moving a source to a new mount
 
@@ -80,6 +82,7 @@ The browser reads movie XML with `GET /api/v1/media/{id}/nfo` and sends the movi
 Select the exact row in the TV tree, then open **Overview → Edit**. Enter a title and an optional plot. Clearing the plot clears it for this row. Changing the show title leaves season and episode titles alone.
 
 - **Save to library only** updates SQLite and works on a read-only media mount. Reload the selection to see the saved values. Media files and sidecars stay untouched.
+- **Leaving a draft** from a movie or TV inspector opens a three-choice prompt. Choose **Continue editing**, **Discard**, or **Save to library**. The prompt also applies to mobile back, browser history, item changes, and main navigation. Automatic scan refresh keeps the draft and selection guards drop stale asynchronous responses.
 - **Preview write** shows the selected scope, one destination and the proposed XML. Closing the preview leaves the library and media unchanged and keeps the draft. **Save and write NFO** saves that scope and writes the reviewed content. If writing fails after the save, check the file before trying again.
 - The targets are `tvshow.nfo`, `season.nfo`, or the episode video's same-basename `.nfo`. Manual edits to an existing NFO preserve the other XML, including IDs, credits and additional `episodedetails` entries. A multi-episode file edits the first indexed episode number. A new or empty NFO uses the Kodi writer.
 - Check the affected sidecar if the inspector reports an unreadable or mismatched NFO. Other scopes remain available. Resolve duplicate files with the same show, season and starting episode number before editing either version.

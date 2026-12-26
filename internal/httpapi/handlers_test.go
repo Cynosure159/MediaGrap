@@ -185,6 +185,34 @@ func TestJobCancelRetryAndAuditEndpoints(t *testing.T) {
 	}
 }
 
+func TestConfirmEmptyScanEndpointRequiresMountedSource(t *testing.T) {
+	tc := setupTestContext(t)
+	tc.createAdminSession(t)
+	result, err := tc.db.ExecContext(t.Context(), `INSERT INTO sources(name,root_path,scan_mode) VALUES('Movies',?,'full')`, tc.mediaRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sourceID, _ := result.LastInsertId()
+	result, err = tc.db.ExecContext(t.Context(), `INSERT INTO jobs(kind,source_id,state,error_message,payload) VALUES('scan',?,'failed',?,'{"mode":"full"}')`, sourceID, library.ErrScanNeedsConfirmation.Error())
+	if err != nil {
+		t.Fatal(err)
+	}
+	jobID, _ := result.LastInsertId()
+	req := httptest.NewRequest(http.MethodPost, fmt.Sprintf("/api/v1/jobs/%d/confirm-empty", jobID), nil)
+	rec := tc.doRequest(req, true, true)
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("confirm empty status %d: %s", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), `"state":"queued"`) {
+		t.Fatalf("expected queued confirmation scan, got %s", rec.Body.String())
+	}
+	req = httptest.NewRequest(http.MethodPost, fmt.Sprintf("/api/v1/jobs/%d/retry", jobID), nil)
+	rec = tc.doRequest(req, true, true)
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("retry confirmation-required scan status %d: %s", rec.Code, rec.Body.String())
+	}
+}
+
 func TestMovieInspectionAndNamingPreviewEndpointsAreReadOnly(t *testing.T) {
 	tc := setupTestContext(t)
 	tc.createAdminSession(t)

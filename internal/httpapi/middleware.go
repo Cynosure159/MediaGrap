@@ -32,6 +32,7 @@ type LibraryService interface {
 	RevokeTVDiscovery(ctx context.Context, sourceID int64, mediaIDs []int64) error
 	DeleteSource(ctx context.Context, id int64) error
 	QueueScan(ctx context.Context, sourceID int64) (library.Job, error)
+	ConfirmEmptyScan(ctx context.Context, jobID int64) (library.Job, error)
 	UpdateSourcePolicy(ctx context.Context, sourceID int64, policy library.SourcePolicy) (library.Source, error)
 	ListJobs(ctx context.Context) ([]library.Job, error)
 	ActiveScans(ctx context.Context, after int64) ([]library.Job, error)

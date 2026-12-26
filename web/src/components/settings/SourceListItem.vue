@@ -85,10 +85,10 @@ function recognitionResult(example: RecognitionExample): string {
           <span
             class="status-pill"
             :class="source.writable ? 'status-pill--ok' : 'status-pill--warn'"
-            :title="source.writable ? labels.writable : labels.readOnly"
+            :title="source.writeBlocked ? labels.sourceWriteBlocked : (source.writable ? labels.writable : labels.readOnly)"
           >
             <span class="status-dot-inner" :class="source.writable ? 'dot-ok' : 'dot-warn'"></span>
-            <span>{{ source.writable ? labels.writable : labels.readOnly }}</span>
+            <span>{{ source.writeBlocked ? labels.sourceWriteBlocked : (source.writable ? labels.writable : labels.readOnly) }}</span>
           </span>
         </div>
 

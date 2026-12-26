@@ -75,7 +75,7 @@ type ArtworkPreview struct {
 // PreviewArtwork persists a reviewable plan for the selected TMDb poster and
 // fanart. It deliberately does not contact the network or write any file.
 func (s *Service) PreviewArtwork(ctx context.Context, record Record, mediaPath string, writable bool) (ArtworkPlan, error) {
-	if !writable {
+	if !writable || s.sourceWriteBlocked(ctx, record.MediaItemID) {
 		return ArtworkPlan{}, errors.New("the media source is read-only")
 	}
 	for _, item := range []struct{ kind, source string }{{"poster", record.PosterURL}, {"fanart", record.BackdropURL}} {
@@ -236,7 +236,7 @@ type structReadCloser struct {
 func (r structReadCloser) Close() error { return r.closer.Close() }
 
 func (s *Service) PreviewArtworkSelection(ctx context.Context, itemID int64, selections []ArtworkSelection, mediaPath string, writable bool) (ArtworkPlan, error) {
-	if !writable {
+	if !writable || s.sourceWriteBlocked(ctx, itemID) {
 		return ArtworkPlan{}, errors.New("the media source is read-only")
 	}
 	if len(selections) == 0 {
@@ -290,6 +290,9 @@ func (s *Service) QueueArtwork(ctx context.Context, id string, allowed func(stri
 	if plan.State != "previewed" {
 		return ArtworkPlan{}, errors.New("artwork plan is no longer pending")
 	}
+	if s.sourceWriteBlocked(ctx, plan.MediaItemID) {
+		return ArtworkPlan{}, errors.New("the media source is read-only")
+	}
 	for _, asset := range plan.Assets {
 		if err := files.CheckAllowed(asset.TargetPath, allowed); err != nil {
 			return ArtworkPlan{}, errors.New("artwork target is outside configured media roots")
@@ -316,6 +319,9 @@ func (s *Service) ApplyArtwork(ctx context.Context, id string, allowed func(stri
 	}
 	if plan.State != "previewed" {
 		return ArtworkPlan{}, errors.New("artwork plan is no longer pending")
+	}
+	if s.sourceWriteBlocked(ctx, plan.MediaItemID) {
+		return ArtworkPlan{}, errors.New("the media source is read-only")
 	}
 	for _, asset := range plan.Assets {
 		if err := files.CheckAllowed(asset.TargetPath, allowed); err != nil {
@@ -370,6 +376,9 @@ func (s *Service) handleArtworkDownloadJob(ctx context.Context, job jobs.Job, up
 	if plan.State != "queued" && plan.State != "running" {
 		return errors.New("artwork plan is not queued")
 	}
+	if s.sourceWriteBlocked(ctx, plan.MediaItemID) {
+		return errors.New("the media source is read-only")
+	}
 	if err := s.repo.UpdateArtworkPlanState(ctx, plan.ID, "running"); err != nil {
 		return err
 	}
@@ -382,7 +391,19 @@ func (s *Service) handleArtworkDownloadJob(ctx context.Context, job jobs.Job, up
 	return err
 }
 
+func (s *Service) sourceWriteBlocked(ctx context.Context, mediaID int64) bool {
+	if s.db == nil {
+		return false
+	}
+	var blocked int
+	err := s.db.QueryRowContext(ctx, `SELECT s.write_blocked FROM media_items m JOIN sources s ON s.id=m.source_id WHERE m.id=?`, mediaID).Scan(&blocked)
+	return err != nil || blocked != 0
+}
+
 func (s *Service) applyArtworkFiles(ctx context.Context, plan ArtworkPlan, updateProgress func(int, string)) (ArtworkPlan, error) {
+	if s.sourceWriteBlocked(ctx, plan.MediaItemID) {
+		return ArtworkPlan{}, errors.New("the media source is read-only")
+	}
 	release, lockErr := files.LockMutation(ctx)
 	if lockErr != nil {
 		return ArtworkPlan{}, lockErr

@@ -61,7 +61,12 @@ const isLocked = shallowRef(false)
 const availability = shallowRef<'ready' | 'checking' | 'missing' | 'uncertain'>('ready')
 const mutationsBlocked = computed(() => availability.value !== 'ready' || seasonJob.busy.value ||
   (props.selection?.kind === 'season' && (!seasonJob.verified.value || seasonJob.hasActive.value)))
-defineExpose({ scrapeBlocked: computed(() => mutationsBlocked.value || isSaving.value || isLoading.value || !!writePlan.value || !detail.value?.writable) })
+defineExpose({
+  scrapeBlocked: computed(() => mutationsBlocked.value || isSaving.value || isLoading.value || !!writePlan.value || !detail.value?.writable),
+  isDraftDirty: () => draftIsDirty.value,
+  saveDraftToLibrary,
+  discardDraft: cancelEditing,
+})
 let selectionGeneration = 0
 let initializingScope = false
 let mutationSequence = 0
@@ -404,6 +409,7 @@ const { retry: retryScanRefresh } = useInspectorScanRefresh(
           // Keep the editor's metadata, but disclose the latest file set before a direct write.
           detail.value = {
             ...detail.value, show: result.show, episodes: result.episodes, writable: result.writable,
+            writeBlocked: result.writeBlocked,
             nfoWarnings: result.nfoWarnings, sharedSeasonNumbers: result.sharedSeasonNumbers, tracking: result.tracking,
           }
         }
@@ -631,6 +637,12 @@ async function submitEdit(action: 'save' | 'preview' | 'apply') {
   } finally {
     if (!disposed && operation === mutationSequence) isSaving.value = false
   }
+}
+
+async function saveDraftToLibrary(): Promise<boolean> {
+  if (!draftIsDirty.value) return true
+  await submitEdit('save')
+  return !draftIsDirty.value
 }
 
 const seasonPanelProps = computed(() => {

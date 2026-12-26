@@ -103,18 +103,28 @@ func (s *server) getMedia(w http.ResponseWriter, r *http.Request) {
 			warning = "invalid_nfo"
 			s.logger.Warn("movie detail falling back to indexed data", "media_item_id", id, "code", warning)
 		} else if err != nil {
-			writeError(w, http.StatusInternalServerError, "internal_error", "Unable to load metadata")
-			return
+			if _, statErr := os.Stat(location.AbsolutePath); statErr != nil {
+				record = indexedMetadata(location.Item)
+				warning = "source_unavailable"
+				s.logger.Warn("movie detail falling back to indexed data", "media_item_id", id, "code", warning)
+			} else {
+				writeError(w, http.StatusInternalServerError, "internal_error", "Unable to load metadata")
+				return
+			}
 		}
-		record, err = s.metadata.Record(r.Context(), id)
-		if err != nil {
-			writeError(w, http.StatusInternalServerError, "internal_error", "Unable to load metadata")
-			return
-		}
-		if record.Title != "" {
-			origin = "nfo"
+		if warning != "source_unavailable" {
+			record, err = s.metadata.Record(r.Context(), id)
+			if err != nil {
+				writeError(w, http.StatusInternalServerError, "internal_error", "Unable to load metadata")
+				return
+			}
+			if record.Title != "" {
+				origin = "nfo"
+			} else {
+				origin = "empty"
+			}
 		} else {
-			origin = "empty"
+			origin = "indexed"
 		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -123,7 +133,22 @@ func (s *server) getMedia(w http.ResponseWriter, r *http.Request) {
 		"metadataOrigin":  origin,
 		"metadataWarning": warning,
 		"writable":        location.Writable,
+		"writeBlocked":    location.WriteBlocked,
 	})
+}
+
+func indexedMetadata(item library.MediaItem) metadata.Record {
+	return metadata.Record{
+		MediaItemID:  item.ID,
+		Title:        item.TitleHint,
+		Year:         item.YearHint,
+		Genres:       []string{},
+		Directors:    []string{},
+		Writers:      []string{},
+		Studios:      []string{},
+		Cast:         []metadata.Person{},
+		LockedFields: []string{},
+	}
 }
 
 func (s *server) getMediaInspection(w http.ResponseWriter, r *http.Request) {

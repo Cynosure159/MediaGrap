@@ -3,6 +3,7 @@ package httpapi
 import (
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"os"
@@ -11,6 +12,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/mediagrap/mediagrap/internal/jobs"
+	"github.com/mediagrap/mediagrap/internal/library"
 	"github.com/mediagrap/mediagrap/internal/platform/database"
 	"golang.org/x/sys/unix"
 )
@@ -60,6 +63,33 @@ func (s *server) retryJob(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusAccepted, job)
+}
+
+func (s *server) confirmEmptyScan(w http.ResponseWriter, r *http.Request) {
+	if _, ok := s.requireSession(w, r, true); !ok {
+		return
+	}
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil || id < 1 {
+		writeError(w, http.StatusBadRequest, "invalid_job", "Invalid job id")
+		return
+	}
+	job, err := s.library.ConfirmEmptyScan(r.Context(), id)
+	switch {
+	case err == nil:
+		writeJSON(w, http.StatusAccepted, job)
+	case errors.Is(err, jobs.ErrJobNotFound):
+		writeError(w, http.StatusNotFound, "job_not_found", "Job not found")
+	case errors.Is(err, library.ErrScanSourceUnavailable):
+		writeError(w, http.StatusConflict, "scan_source_unavailable", "Check that the media source is mounted before confirming an empty scan")
+	case errors.Is(err, library.ErrScanConfirmationNotAvailable):
+		writeError(w, http.StatusConflict, "scan_confirmation_not_available", err.Error())
+	case errors.Is(err, library.ErrScanAlreadyActive):
+		writeError(w, http.StatusConflict, "scan_already_active", err.Error())
+	default:
+		s.logger.Error("empty scan confirmation failed", "job_id", id, "error", err)
+		writeError(w, http.StatusInternalServerError, "internal_error", "Unable to confirm empty scan")
+	}
 }
 
 func (s *server) streamJobEvents(w http.ResponseWriter, r *http.Request) {
@@ -235,7 +265,7 @@ func (s *server) operationsStatus(w http.ResponseWriter, r *http.Request) {
 		available := statErr == nil && info.IsDir()
 		mounts = append(mounts, map[string]any{
 			"id": source.ID, "name": source.Name, "sourceType": source.SourceType, "permissions": source.Permissions, "available": available,
-			"writable": available && source.Writable, "itemCount": source.ItemCount, "scanMode": source.ScanMode,
+			"writable": available && source.Writable, "writeBlocked": source.WriteBlocked, "itemCount": source.ItemCount, "scanMode": source.ScanMode,
 			"scheduleEnabled": source.ScheduleEnabled, "nextScanAt": source.NextScanAt, "lastScanAt": source.LastScanAt,
 		})
 	}

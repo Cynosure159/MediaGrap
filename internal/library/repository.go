@@ -32,7 +32,7 @@ func NewRepository(db *sql.DB) Repository {
 }
 
 func (r *sqliteRepository) ListSources(ctx context.Context) ([]Source, error) {
-	rows, err := r.db.QueryContext(ctx, `SELECT s.id, s.name, s.root_path, s.source_type, s.enabled, COUNT(m.id) FROM sources s LEFT JOIN media_items m ON m.source_id = s.id AND m.missing = 0 GROUP BY s.id ORDER BY s.name COLLATE NOCASE`)
+	rows, err := r.db.QueryContext(ctx, `SELECT s.id, s.name, s.root_path, s.source_type, s.enabled, s.write_blocked, COUNT(m.id) FROM sources s LEFT JOIN media_items m ON m.source_id = s.id AND m.missing = 0 GROUP BY s.id ORDER BY s.name COLLATE NOCASE`)
 	if err != nil {
 		return nil, err
 	}
@@ -41,14 +41,16 @@ func (r *sqliteRepository) ListSources(ctx context.Context) ([]Source, error) {
 	for rows.Next() {
 		var source Source
 		var enabled int
-		if err := rows.Scan(&source.ID, &source.Name, &source.RootPath, &source.SourceType, &enabled, &source.ItemCount); err != nil {
+		var writeBlocked int
+		if err := rows.Scan(&source.ID, &source.Name, &source.RootPath, &source.SourceType, &enabled, &writeBlocked, &source.ItemCount); err != nil {
 			return nil, err
 		}
 		source.SourceType = normalizeSourceType(source.SourceType)
 		source.RecognitionMode = source.SourceType
 		source.RecognitionExamples = recognitionExamples(source.SourceType)
 		source.Enabled = enabled == 1
-		source.Writable = isWritable(source.RootPath)
+		source.WriteBlocked = writeBlocked == 1
+		source.Writable = !source.WriteBlocked && isWritable(source.RootPath)
 		source.Permissions = sourcePermissions(source.RootPath)
 		result = append(result, source)
 	}
@@ -71,9 +73,9 @@ func (r *sqliteRepository) ListSources(ctx context.Context) ([]Source, error) {
 
 func (r *sqliteRepository) GetSource(ctx context.Context, id int64) (Source, error) {
 	var source Source
-	var enabled int
-	err := r.db.QueryRowContext(ctx, `SELECT s.id, s.name, s.root_path, s.source_type, s.enabled, COUNT(m.id) FROM sources s LEFT JOIN media_items m ON m.source_id = s.id AND m.missing = 0 WHERE s.id = ? GROUP BY s.id`, id).
-		Scan(&source.ID, &source.Name, &source.RootPath, &source.SourceType, &enabled, &source.ItemCount)
+	var enabled, writeBlocked int
+	err := r.db.QueryRowContext(ctx, `SELECT s.id, s.name, s.root_path, s.source_type, s.enabled, s.write_blocked, COUNT(m.id) FROM sources s LEFT JOIN media_items m ON m.source_id = s.id AND m.missing = 0 WHERE s.id = ? GROUP BY s.id`, id).
+		Scan(&source.ID, &source.Name, &source.RootPath, &source.SourceType, &enabled, &writeBlocked, &source.ItemCount)
 	if err != nil {
 		return Source{}, errors.New("source not found")
 	}
@@ -81,7 +83,8 @@ func (r *sqliteRepository) GetSource(ctx context.Context, id int64) (Source, err
 	source.RecognitionMode = source.SourceType
 	source.RecognitionExamples = recognitionExamples(source.SourceType)
 	source.Enabled = enabled == 1
-	source.Writable = isWritable(source.RootPath)
+	source.WriteBlocked = writeBlocked == 1
+	source.Writable = !source.WriteBlocked && isWritable(source.RootPath)
 	source.Permissions = sourcePermissions(source.RootPath)
 	source.ExclusionRules, _ = listSourceExclusionRulesFromDB(ctx, r.db, source.ID)
 	return source, nil
@@ -228,7 +231,8 @@ func (r *sqliteRepository) GetMediaLocation(ctx context.Context, id int64) (Medi
 		return MediaLocation{}, err
 	}
 	var root string
-	err = r.db.QueryRowContext(ctx, `SELECT root_path FROM sources WHERE id = ?`, item.SourceID).Scan(&root)
+	var writeBlocked int
+	err = r.db.QueryRowContext(ctx, `SELECT root_path, write_blocked FROM sources WHERE id = ?`, item.SourceID).Scan(&root, &writeBlocked)
 	if err != nil {
 		return MediaLocation{}, errors.New("media source not found")
 	}
@@ -236,7 +240,8 @@ func (r *sqliteRepository) GetMediaLocation(ctx context.Context, id int64) (Medi
 	return MediaLocation{
 		Item:         item,
 		AbsolutePath: fullPath,
-		Writable:     isWritable(root),
+		Writable:     writeBlocked == 0 && isWritable(root),
+		WriteBlocked: writeBlocked == 1,
 	}, nil
 }
 
@@ -301,11 +306,13 @@ func (r *sqliteRepository) GetTVShowDetail(ctx context.Context, id int64) (TVSho
 	}
 
 	var root string
-	_ = r.db.QueryRowContext(ctx, `SELECT root_path FROM sources WHERE id = ?`, show.SourceID).Scan(&root)
+	var writeBlocked int
+	_ = r.db.QueryRowContext(ctx, `SELECT root_path, write_blocked FROM sources WHERE id = ?`, show.SourceID).Scan(&root, &writeBlocked)
 	detail := TVShowDetail{
-		Show:     show,
-		Episodes: episodes,
-		Writable: isWritable(root),
+		Show:         show,
+		Episodes:     episodes,
+		Writable:     writeBlocked == 0 && isWritable(root),
+		WriteBlocked: writeBlocked == 1,
 	}
 	detail.Artwork = collectTVArtwork(root, detail)
 	return detail, nil

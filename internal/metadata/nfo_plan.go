@@ -117,11 +117,12 @@ func (s *Service) storePlans(ctx context.Context, plans []WritePlan) error {
 func (s *Service) indexedVideo(ctx context.Context, id int64, edit *TVEdit, target string) (planVideo, error) {
 	var root, relative, showPath string
 	var sourceID, showID int64
+	var writeBlocked int
 	var season, episode int
 	err := s.db.QueryRowContext(ctx, `SELECT s.id,s.root_path,m.relative_path,COALESCE(e.show_id,0),COALESCE(e.season_number,0),
         COALESCE(e.episode_start,0),COALESCE(sh.relative_path,'') FROM media_items m JOIN sources s ON s.id=m.source_id
         LEFT JOIN tv_episodes e ON e.media_item_id=m.id LEFT JOIN tv_shows sh ON sh.id=e.show_id
-        WHERE m.id=? AND m.missing=0 AND s.enabled=1`, id).Scan(&sourceID, &root, &relative, &showID, &season, &episode, &showPath)
+		WHERE m.id=? AND m.missing=0 AND s.enabled=1`, id).Scan(&sourceID, &root, &relative, &showID, &season, &episode, &showPath)
 	if err != nil || !filepath.IsLocal(relative) {
 		return planVideo{}, errors.New("indexed media unavailable")
 	}
@@ -177,6 +178,9 @@ func (s *Service) indexedVideo(ctx context.Context, id int64, edit *TVEdit, targ
 	info, err := dir.Lstat(filepath.Base(path))
 	if err != nil || !info.Mode().IsRegular() {
 		return planVideo{}, errors.New("media file unavailable")
+	}
+	if err := s.db.QueryRowContext(ctx, `SELECT write_blocked FROM sources WHERE id=?`, sourceID).Scan(&writeBlocked); err != nil || writeBlocked != 0 {
+		return planVideo{}, ErrReadOnly
 	}
 	if unix.Access(root, unix.W_OK) != nil {
 		return planVideo{}, ErrReadOnly
