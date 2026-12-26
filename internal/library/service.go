@@ -57,6 +57,7 @@ type MediaItem struct {
 	Year         *int      `json:"year,omitempty"`
 	Title        string    `json:"title,omitempty"`
 	PosterURL    string    `json:"posterUrl,omitempty"`
+	LocalPoster  bool      `json:"localPoster"`
 	FileSize     int64     `json:"fileSize"`
 	ModifiedAt   string    `json:"modifiedAt"`
 	Sidecars     []Sidecar `json:"sidecars"`
@@ -91,6 +92,10 @@ type TVShow struct {
 	RelativePath   string `json:"relativePath"`
 	TitleHint      string `json:"titleHint"`
 	Title          string `json:"title,omitempty"`
+	OriginalTitle  string `json:"originalTitle,omitempty"`
+	ProviderID     string `json:"providerId,omitempty"`
+	TVDBID         string `json:"tvdbId,omitempty"`
+	IMDbID         string `json:"imdbId,omitempty"`
 	YearHint       *int   `json:"yearHint"`
 	Year           *int   `json:"year,omitempty"`
 	EpisodeCount   int    `json:"episodeCount"`
@@ -350,13 +355,18 @@ func (s *Service) ListMedia(ctx context.Context, query string, page, pageSize in
 		case "nfo_missing":
 			filter = " AND NOT EXISTS(SELECT 1 FROM sidecar_assets a WHERE a.media_item_id=m.id AND a.kind='nfo' AND a.valid=1)"
 		case "poster_missing":
-			filter = ` AND COALESCE(mm.poster_url, '') = '' AND NOT EXISTS(
+			filter = ` AND NOT EXISTS(
 				SELECT 1 FROM sidecar_assets a
 				JOIN (SELECT 'poster' AS stem UNION ALL SELECT 'folder' UNION ALL SELECT 'cover') names
 				WHERE a.media_item_id=m.id AND a.kind='image' AND (
 					'/' || a.relative_path LIKE '%/' || names.stem || '.___' OR
 					'/' || a.relative_path LIKE '%/' || names.stem || '.____'
 				)
+			)`
+		case "poster_candidates", "remote_poster":
+			filter = ` AND EXISTS(
+				SELECT 1 FROM artwork_candidates ac
+				WHERE ac.media_item_id=m.id AND ac.kind='poster'
 			)`
 		case "4k":
 			filter = " AND (lower(m.relative_path) LIKE '%2160p%' OR lower(m.relative_path) LIKE '%4k%' OR lower(m.relative_path) LIKE '%uhd%')"
@@ -374,12 +384,23 @@ func (s *Service) ListMedia(ctx context.Context, query string, page, pageSize in
 			order = "m.file_size DESC, m.id"
 		}
 	}
-	where := ` FROM media_items m LEFT JOIN media_metadata mm ON mm.media_item_id = m.id WHERE m.missing = 0 AND (m.title_hint LIKE ? OR mm.title LIKE ?) AND NOT EXISTS(SELECT 1 FROM tv_episodes e WHERE e.media_item_id=m.id)` + filter
+	pattern := "%" + query + "%"
+	where := ` FROM media_items m LEFT JOIN media_metadata mm ON mm.media_item_id = m.id WHERE m.missing = 0 AND (
+		m.title_hint LIKE ? COLLATE NOCASE OR
+		mm.title LIKE ? COLLATE NOCASE OR
+		mm.original_title LIKE ? COLLATE NOCASE OR
+		m.relative_path LIKE ? COLLATE NOCASE OR
+		mm.provider_id LIKE ? COLLATE NOCASE OR
+		CAST(mm.year AS TEXT) LIKE ? OR
+		CAST(m.year_hint AS TEXT) LIKE ?
+	) AND NOT EXISTS(SELECT 1 FROM tv_episodes e WHERE e.media_item_id=m.id)` + filter
+	searchArgs := []any{pattern, pattern, pattern, pattern, pattern, pattern, pattern}
 	var total int
-	if err := s.db.QueryRowContext(ctx, "SELECT COUNT(*)"+where, "%"+query+"%", "%"+query+"%").Scan(&total); err != nil {
+	if err := s.db.QueryRowContext(ctx, "SELECT COUNT(*)"+where, searchArgs...).Scan(&total); err != nil {
 		return Page{}, err
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT m.id, m.source_id, m.relative_path, m.title_hint, m.year_hint, m.file_size, m.modified_at, mm.title, mm.poster_url, mm.year`+where+" ORDER BY "+order+" LIMIT ? OFFSET ?", "%"+query+"%", "%"+query+"%", pageSize, (page-1)*pageSize)
+	selectArgs := append(append([]any{}, searchArgs...), pageSize, (page-1)*pageSize)
+	rows, err := s.db.QueryContext(ctx, `SELECT m.id, m.source_id, m.relative_path, m.title_hint, m.year_hint, m.file_size, m.modified_at, mm.title, mm.poster_url, mm.year`+where+" ORDER BY "+order+" LIMIT ? OFFSET ?", selectArgs...)
 	if err != nil {
 		return Page{}, err
 	}
@@ -400,19 +421,27 @@ func (s *Service) ListMedia(ctx context.Context, query string, page, pageSize in
 	}
 	for i := range items {
 		items[i].Sidecars = s.sidecarsForMedia(ctx, items[i].ID, s.sourceRoot(ctx, items[i].SourceID), items[i].RelativePath)
+		items[i].LocalPoster = HasLocalArtwork(items[i].Sidecars, "poster")
 	}
 	return Page{Items: items, Total: total, Page: page, PageSize: pageSize}, nil
 }
 
 func (s *Service) ListTVShows(ctx context.Context, query string) ([]TVShow, error) {
 	query = strings.TrimSpace(query)
-	rows, err := s.db.QueryContext(ctx, `SELECT sh.id, sh.source_id, sh.relative_path, sh.title_hint, sh.year_hint, meta.year, COUNT(DISTINCT e.media_item_id), COUNT(DISTINCT e.season_number), COALESCE(meta.title, ''), sh.created_at, COALESCE(MAX(ep.air_date),''), COALESCE(tt.state,'unknown'), COALESCE(tt.data_at,'')
+	pattern := "%" + query + "%"
+	rows, err := s.db.QueryContext(ctx, `SELECT sh.id, sh.source_id, sh.relative_path, sh.title_hint, sh.year_hint, meta.year,
+		COALESCE(meta.title, ''), COALESCE(meta.original_title, ''), COALESCE(meta.provider_id, ''), COALESCE(meta.tvdb_id, ''), COALESCE(meta.imdb_id, ''),
+		COUNT(DISTINCT e.media_item_id), COUNT(DISTINCT e.season_number), sh.created_at, COALESCE(MAX(ep.air_date),''), COALESCE(tt.state,'unknown'), COALESCE(tt.data_at,'')
 		FROM tv_shows sh JOIN tv_episodes e ON e.show_id=sh.id JOIN media_items m ON m.id=e.media_item_id
 		LEFT JOIN tv_metadata meta ON meta.show_id=sh.id
 		LEFT JOIN tv_tracking tt ON tt.show_id=sh.id
         LEFT JOIN tv_episode_metadata ep ON ep.show_id=e.show_id AND ep.season_number=e.season_number AND ep.episode_number BETWEEN e.episode_start AND e.episode_end
-		WHERE (m.missing=0 OR tt.show_id IS NOT NULL) AND (sh.title_hint LIKE ? OR meta.title LIKE ? OR sh.relative_path LIKE ?)
-		GROUP BY sh.id ORDER BY COALESCE(NULLIF(meta.title, ''), sh.title_hint) COLLATE NOCASE, sh.id`, "%"+query+"%", "%"+query+"%", "%"+query+"%")
+		WHERE (m.missing=0 OR tt.show_id IS NOT NULL) AND (
+			sh.title_hint LIKE ? COLLATE NOCASE OR meta.title LIKE ? COLLATE NOCASE OR meta.original_title LIKE ? COLLATE NOCASE OR
+			sh.relative_path LIKE ? COLLATE NOCASE OR meta.provider_id LIKE ? COLLATE NOCASE OR meta.tvdb_id LIKE ? COLLATE NOCASE OR
+			meta.imdb_id LIKE ? COLLATE NOCASE OR CAST(meta.year AS TEXT) LIKE ? OR CAST(sh.year_hint AS TEXT) LIKE ?
+		)
+		GROUP BY sh.id ORDER BY COALESCE(NULLIF(meta.title, ''), sh.title_hint) COLLATE NOCASE, sh.id`, pattern, pattern, pattern, pattern, pattern, pattern, pattern, pattern, pattern)
 	if err != nil {
 		return nil, err
 	}
@@ -420,7 +449,7 @@ func (s *Service) ListTVShows(ctx context.Context, query string) ([]TVShow, erro
 	shows := []TVShow{}
 	for rows.Next() {
 		var show TVShow
-		if err := rows.Scan(&show.ID, &show.SourceID, &show.RelativePath, &show.TitleHint, &show.YearHint, &show.Year, &show.EpisodeCount, &show.SeasonCount, &show.Title, &show.AddedAt, &show.LatestAirDate, &show.TrackingState, &show.TrackingDataAt); err != nil {
+		if err := rows.Scan(&show.ID, &show.SourceID, &show.RelativePath, &show.TitleHint, &show.YearHint, &show.Year, &show.Title, &show.OriginalTitle, &show.ProviderID, &show.TVDBID, &show.IMDbID, &show.EpisodeCount, &show.SeasonCount, &show.AddedAt, &show.LatestAirDate, &show.TrackingState, &show.TrackingDataAt); err != nil {
 			return nil, err
 		}
 		shows = append(shows, show)
@@ -578,6 +607,7 @@ func (s *Service) Media(ctx context.Context, id int64) (MediaItem, error) {
 		return MediaItem{}, errors.New("media item not found")
 	}
 	item.Sidecars = s.sidecarsForMedia(ctx, item.ID, s.sourceRoot(ctx, item.SourceID), item.RelativePath)
+	item.LocalPoster = HasLocalArtwork(item.Sidecars, "poster")
 	return item, nil
 }
 func (s *Service) LocateMedia(ctx context.Context, id int64) (MediaLocation, error) {

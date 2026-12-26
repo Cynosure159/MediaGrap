@@ -85,6 +85,43 @@ func TestRenameScopeAndConfirmation(t *testing.T) {
 	}
 }
 
+func TestLegacyMovieRenameTokensStillBuildPlans(t *testing.T) {
+	tc := setupTestContext(t)
+	tc.createAdminSession(t)
+	if err := os.WriteFile(filepath.Join(tc.mediaRoot, "Legacy.Movie.mkv"), []byte("video"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	result, err := tc.db.ExecContext(t.Context(), `INSERT INTO sources(name,root_path) VALUES('Movies',?)`, tc.mediaRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sourceID, err := result.LastInsertId()
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, err = tc.db.ExecContext(t.Context(), `INSERT INTO media_items(source_id,relative_path,title_hint,file_size,modified_at) VALUES(?,?,?,?,?)`, sourceID, "Legacy.Movie.mkv", "Legacy Movie", 5, "now")
+	if err != nil {
+		t.Fatal(err)
+	}
+	mediaID, err := result.LastInsertId()
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest(http.MethodPost, fmt.Sprintf("/api/v1/media/%d/rename-plans", mediaID), strings.NewReader(`{"pattern":"${title}${ - ,edition,}${,imdbId,}"}`))
+	req.Header.Set("Content-Type", "application/json")
+	rec := tc.doRequest(req, true, true)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("legacy token plan status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var plan library.RenamePlan
+	if err := json.Unmarshal(rec.Body.Bytes(), &plan); err != nil {
+		t.Fatal(err)
+	}
+	if plan.HasConflicts || len(plan.Items) == 0 || plan.Items[0].PlannedPath != "Legacy Movie.mkv" {
+		t.Fatalf("legacy token plan: %+v", plan)
+	}
+}
+
 func TestRenameReadOnlyPaths(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("root bypasses filesystem write permissions")

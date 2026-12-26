@@ -39,6 +39,37 @@ describe("catalog scanning", () => {
     expect(wrapper.find(".split-pane-layout").exists()).toBe(true);
     wrapper.unmount();
   });
+  it("uses title as the catalog sort default when the URL has no sort", async () => {
+    localStorage.setItem("mediagrap.sort.movies", "year");
+    const refresh = vi.fn();
+    vi.mocked(useLibrary).mockReturnValue({
+      scanning: shallowRef(false),
+      scanRevision: shallowRef(0),
+      sourceItems: shallowRef([]),
+      mediaItems: shallowRef([]),
+      tvShowItems: shallowRef([]),
+      jobItems: shallowRef([]),
+      error: shallowRef(null),
+      hasSources: shallowRef(true),
+      sourcesLoaded: shallowRef(true),
+      sourcesError: shallowRef(null),
+      refresh,
+    } as unknown as ReturnType<typeof useLibrary>);
+    const wrapper = mount(LibraryWorkspace, {
+      props: { mediaKind: "movies", csrfToken: "", username: "", labels: {} },
+      global: {
+        stubs: {
+          MediaCatalog: { name: "MediaCatalog", props: ["initialOptions"], template: "<div />" },
+          MovieInspector: true,
+        },
+      },
+    });
+    await flushPromises();
+    expect(refresh).toHaveBeenCalledWith("", { filter: "all", sort: "title" });
+    expect(wrapper.getComponent({ name: "MediaCatalog" }).props("initialOptions")).toEqual({ filter: "all", sort: "title" });
+    localStorage.removeItem("mediagrap.sort.movies");
+    wrapper.unmount();
+  });
   it("refreshes the TV list when a save finishes after switching shows", async () => {
     const refreshTVShows = vi.fn();
     const detail = vi.spyOn(api, "tvShowDetail").mockImplementation(async (id) => ({

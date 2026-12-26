@@ -22,6 +22,8 @@ const props = defineProps<{
   selectedMovieId?: number | null
   selectedTvSelection?: TVSelection | null
   activeTab?: InspectorTab
+  catalogQuery?: string
+  catalogOptions?: CatalogOptions
 }>()
 
 const emit = defineEmits<{
@@ -30,10 +32,20 @@ const emit = defineEmits<{
   selectTvSelection: [selection: TVSelection, tab?: InspectorTab]
   selectTab: [tab: InspectorTab]
   closeSelection: []
+  catalogChange: [query: string, options?: CatalogOptions]
 }>()
 
+const defaultCatalogOptions: CatalogOptions = { filter: 'all', sort: 'title' }
+function normalizeCatalogOptions(options?: CatalogOptions): CatalogOptions {
+  return {
+    filter: options?.filter ?? defaultCatalogOptions.filter,
+    sort: options?.sort ?? defaultCatalogOptions.sort,
+  }
+}
+
 const catalogExpanded = shallowRef(false)
-const query = shallowRef('')
+const query = shallowRef(props.catalogQuery ?? '')
+const catalogOptions = shallowRef<CatalogOptions>(normalizeCatalogOptions(props.catalogOptions))
 const submittingScans = shallowRef(false)
 const catalogRevision = shallowRef(0)
 type CatalogItem = MediaItem | TVShow
@@ -71,6 +83,21 @@ watch([() => props.mediaKind, selectedMovieId, selectedTvSelection], () => {
   contextScraper.value = null
 })
 
+watch(() => props.catalogQuery, (value) => {
+  const next = value ?? ''
+  if (next !== query.value) {
+    query.value = next
+    void search(next, catalogOptions.value, false)
+  }
+})
+
+watch(() => props.catalogOptions, (value) => {
+  const next = normalizeCatalogOptions(value)
+  if (JSON.stringify(next) !== JSON.stringify(catalogOptions.value)) {
+    catalogOptions.value = next
+    void search(query.value, next, false)
+  }
+}, { deep: true })
 const { scanning, scanRevision, sourceItems, mediaItems, mediaTotal, mediaLoading, mediaError, mediaHasMore, loadMoreMedia, refreshMedia, refreshTVShows, tvShowItems, jobItems, error, sourcesLoaded, sourcesError, hasSources, refresh, scan: queueScan } = useLibrary(() => props.csrfToken)
 const scraperItem = computed(() => {
   const item = contextScraper.value?.item
@@ -91,10 +118,12 @@ const queuedCount = computed(() => activeJobs.value.filter(job => job.state === 
 const activeJobCount = computed(() => activeJobs.value.length)
 const scanBusy = computed(() => Boolean(scanning?.value) || submittingScans.value)
 
-async function search(value = '', options?: CatalogOptions) {
+async function search(value = '', options?: CatalogOptions, updateRoute = true) {
   query.value = value
-  if (props.mediaKind !== 'shows') await refreshMedia(value, options)
-  else await refresh(query.value)
+  if (options) catalogOptions.value = normalizeCatalogOptions(options)
+  if (updateRoute) emit('catalogChange', query.value, catalogOptions.value)
+  if (props.mediaKind !== 'shows') await refreshMedia(value, catalogOptions.value)
+  else await refresh(query.value, catalogOptions.value)
 }
 
 async function scanSources() {

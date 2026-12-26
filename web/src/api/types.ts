@@ -37,6 +37,7 @@ export interface MediaItem {
   year?: number | null;
   title?: string;
   posterUrl?: string;
+  localPoster?: boolean;
   fileSize: number;
   modifiedAt: string;
   sidecars: SidecarAsset[];

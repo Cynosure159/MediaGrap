@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, shallowReactive, shallowRef, watch } from 'vue'
 import * as api from '@/api/library'
-import type { Job, TVSelection, TVShow, TVShowDetail } from '@/api/library'
+import type { CatalogOptions, Job, TVSelection, TVShow, TVShowDetail } from '@/api/library'
 import TVShowTreeItem from './TVShowTreeItem.vue'
 import { useDismissiblePopover } from '@/composables/useDismissiblePopover'
 import { directWriteLabel } from '@/composables/autoScrapeMatch'
@@ -18,10 +18,12 @@ const props = defineProps<{
   queuedCount?: number
   activeJobCount?: number
   labels: Record<string, string>
+  initialQuery?: string
+  initialOptions?: CatalogOptions
 }>()
 
 const emit = defineEmits<{
-  search: [query: string]
+  search: [query: string, options?: CatalogOptions]
   select: [selection: TVSelection]
   openTab: [selection: TVSelection, tab: 'overview' | 'artwork' | 'files']
   scrapeShow: [show: TVShow]
@@ -45,6 +47,27 @@ const sortLabels = { title: 'sortTitle', year: 'sortYear', seasons: 'sortSeasons
 const sortMode = useCatalogSort('shows', showSorts)
 const { open: showFilterMenu, container: filterDropdownRef } = useDismissiblePopover()
 
+if (props.initialQuery !== undefined) query.value = props.initialQuery
+if (props.initialOptions?.filter === 'multi_season') filterMode.value = 'multi_season'
+if (props.initialOptions?.sort && showSorts.includes(props.initialOptions.sort as typeof showSorts[number])) {
+  sortMode.value = props.initialOptions.sort as typeof showSorts[number]
+}
+
+watch(() => props.initialQuery, value => {
+  const next = value ?? ''
+  if (next !== query.value) query.value = next
+})
+watch(() => props.initialOptions, value => {
+  const nextFilter = value?.filter === 'multi_season' ? 'multi_season' : 'all'
+  if (nextFilter !== filterMode.value) filterMode.value = nextFilter
+  if (value?.sort && showSorts.includes(value.sort as typeof showSorts[number]) && value.sort !== sortMode.value) {
+    sortMode.value = value.sort as typeof showSorts[number]
+  }
+}, { deep: true })
+watch([filterMode, sortMode], () => {
+  emit('search', query.value, { filter: filterMode.value, sort: sortMode.value })
+})
+
 const isFilterActive = computed(() => filterMode.value !== 'all' || sortMode.value !== 'title')
 
 const filteredItems = computed(() => {
@@ -54,6 +77,11 @@ const filteredItems = computed(() => {
   if (normalized) {
     list = list.filter(show =>
       (show.title || '').toLowerCase().includes(normalized) ||
+      (show.originalTitle || '').toLowerCase().includes(normalized) ||
+      (show.providerId || '').toLowerCase().includes(normalized) ||
+      (show.tvdbId || '').toLowerCase().includes(normalized) ||
+      (show.imdbId || '').toLowerCase().includes(normalized) ||
+      String(show.year ?? show.yearHint ?? '').includes(normalized) ||
       show.titleHint.toLowerCase().includes(normalized) ||
       show.relativePath.toLowerCase().includes(normalized)
     )
@@ -162,6 +190,29 @@ function scrollToActiveItem() {
   }
 }
 
+function onListKeydown(event: KeyboardEvent) {
+  const target = event.target
+  if (!(target instanceof HTMLElement)) return
+  const row = target.closest<HTMLElement>('.media-row, .season-row, .episode-row')
+  if (!row || !listElement.value?.contains(row)) return
+  if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp' && event.key !== 'Home' && event.key !== 'End') return
+  const rows = [...(listElement.value?.querySelectorAll<HTMLElement>('.media-row, .season-row, .episode-row') ?? [])]
+    .filter(row => !row.classList.contains('episode-row--missing'))
+  const index = rows.indexOf(row)
+  if (index < 0) return
+  let nextIndex = index
+  if (event.key === 'ArrowDown') nextIndex = Math.min(rows.length - 1, index + 1)
+  if (event.key === 'ArrowUp') nextIndex = Math.max(0, index - 1)
+  if (event.key === 'Home') nextIndex = 0
+  if (event.key === 'End') nextIndex = rows.length - 1
+  if (nextIndex === index) return
+  event.preventDefault()
+  const next = rows[nextIndex]
+  if (!next) return
+  next.focus()
+  next.click()
+}
+
 watch(() => props.items, async () => {
   const key = selectionKey(props.selected)
   if (!key || key === lastScrolledKey) return
@@ -222,6 +273,16 @@ function openContextMenu(event: MouseEvent, target: TVContextTarget) {
   contextMenu.value = { x: event.clientX, y: event.clientY, target }
 }
 
+function openMoreMenu(event: MouseEvent, target: TVContextTarget) {
+  const element = event.currentTarget as HTMLElement | null
+  const rect = element?.getBoundingClientRect()
+  contextMenu.value = {
+    x: rect?.right ?? event.clientX,
+    y: rect?.bottom ?? event.clientY,
+    target,
+  }
+}
+
 function handleContextAction(actionId: string) {
   const target = contextTarget.value
   if (!target) return
@@ -254,7 +315,7 @@ function handleContextAction(actionId: string) {
       <!-- Search Input -->
       <SearchBar
         v-model="query"
-        :placeholder="labels.searchShows || '搜索剧名、年份、路径...'"
+        :placeholder="labels.searchShows || 'Search title, original title, year, ID or path…'"
         @search="emit('search', query)"
       />
 
@@ -345,7 +406,7 @@ function handleContextAction(actionId: string) {
     />
 
     <!-- TV Shows List / Tree -->
-    <div ref="listElement" class="catalog-list">
+    <div ref="listElement" class="catalog-list" @keydown="onListKeydown">
       <TVShowTreeItem
         v-for="show in filteredItems"
         :key="show.id"
@@ -357,6 +418,7 @@ function handleContextAction(actionId: string) {
         @toggle="toggleShow"
         @select="emit('select', $event)"
         @contextmenu="openContextMenu"
+        @more="openMoreMenu"
       />
       <div v-if="filteredItems.length === 0" class="catalog-empty">
         <p>{{ labels.noShows || 'No TV shows found.' }}</p>

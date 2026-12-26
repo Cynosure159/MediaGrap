@@ -56,7 +56,8 @@ func (s *server) listMedia(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 		}
-		if hasLocalArtwork(result.Items[index], "poster") {
+		result.Items[index].LocalPoster = hasLocalArtwork(result.Items[index], "poster")
+		if result.Items[index].LocalPoster {
 			result.Items[index].PosterURL = mediaLocalArtworkURL(result.Items[index].ID, "poster")
 		}
 	}
@@ -77,7 +78,8 @@ func (s *server) getMedia(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "media_not_found", "Media item not found")
 		return
 	}
-	if hasLocalArtwork(location.Item, "poster") {
+	location.Item.LocalPoster = hasLocalArtwork(location.Item, "poster")
+	if location.Item.LocalPoster {
 		location.Item.PosterURL = mediaLocalArtworkURL(id, "poster")
 	}
 	record, err := s.metadata.Record(r.Context(), id)

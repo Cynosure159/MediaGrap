@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { mount } from "@vue/test-utils";
 import MediaCatalog from "./MediaCatalog.vue";
+import contextMenuSource from "./CatalogContextMenu.vue?raw";
 
 const movies = Array.from({ length: 500 }, (_, i) => ({
   id: i + 1,
@@ -28,6 +29,96 @@ describe("MediaCatalog", () => {
     await filters[2]!.trigger("click");
     expect(wrapper.emitted("search")?.at(-1)).toEqual(["", { filter: "nfo_missing", sort: "title" }]);
     wrapper.unmount();
+  });
+
+  it("keeps a remote poster marked missing until a local poster exists", () => {
+    const wrapper = mount(MediaCatalog, { props: {
+      items: [{ ...movies[0]!, posterUrl: "https://image.example/poster.jpg", localPoster: false }],
+      selectedId: null,
+      activeJob: undefined,
+      labels: { posterMissing: "Missing poster", posterReady: "Poster Complete" },
+    } });
+
+    expect(wrapper.get(".missing-poster").text()).toBe("Missing poster");
+    expect(wrapper.findAll(".status-dots .dot")[1]!.attributes("title")).toBe("Missing poster");
+    wrapper.unmount();
+  });
+
+  it("uses the URL-provided title sort over a saved local sort", async () => {
+    localStorage.setItem("mediagrap.sort.movies", "year");
+    const wrapper = mount(MediaCatalog, {
+      props: {
+        items: movies.slice(0, 1),
+        selectedId: null,
+        activeJob: undefined,
+        initialOptions: { filter: "all", sort: "title" },
+        labels: { filterByStatus: "Filter", sortTitle: "Title", sortYear: "Year" },
+      },
+    });
+
+    try {
+      await wrapper.get('[title="Filter"]').trigger("click");
+      const choices = wrapper.findAll(".popover-item");
+      const titleChoice = choices.find(choice => choice.text() === "Title");
+      const yearChoice = choices.find(choice => choice.text() === "Year");
+      expect(titleChoice?.classes()).toContain("active");
+      expect(yearChoice?.classes()).not.toContain("active");
+    } finally {
+      localStorage.removeItem("mediagrap.sort.movies");
+      wrapper.unmount();
+    }
+  });
+
+  it("moves selection with list keys and opens the row actions menu", async () => {
+    const wrapper = mount(MediaCatalog, {
+      attachTo: document.body,
+      props: {
+        items: movies.slice(0, 3),
+        selectedId: null,
+        activeJob: undefined,
+        labels: { contextMore: "More actions" },
+      },
+    });
+
+    const rows = wrapper.findAll(".media-row");
+    await wrapper.findAll(".row-more-button")[0]!.trigger("keydown", { key: "ArrowDown" });
+    expect(wrapper.emitted("select")).toEqual([[2]]);
+    await rows[1]!.trigger("keydown", { key: "End" });
+    expect(wrapper.emitted("select")).toEqual([[2], [3]]);
+
+    await wrapper.findAll(".row-more-button")[0]!.trigger("click");
+    expect(document.body.querySelector('[role="menu"]')).not.toBeNull();
+    expect(document.body.querySelector('[role="menuitem"]')?.textContent).toContain("Auto-scrape");
+    document.body.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }));
+    await wrapper.vm.$nextTick();
+    wrapper.unmount();
+  });
+
+  it("keeps context menu actions at least 44px tall on a phone viewport", async () => {
+    const previousWidth = window.innerWidth;
+    Object.defineProperty(window, "innerWidth", { configurable: true, value: 390 });
+    const wrapper = mount(MediaCatalog, {
+      attachTo: document.body,
+      props: {
+        items: movies.slice(0, 1),
+        selectedId: null,
+        activeJob: undefined,
+        labels: { contextMore: "More actions" },
+      },
+    });
+
+    try {
+      await wrapper.find(".row-more-button").trigger("click");
+      const menuItem = document.body.querySelector<HTMLElement>('[role="menuitem"]');
+      expect(menuItem).not.toBeNull();
+      expect(menuItem?.classList.contains("context-item")).toBe(true);
+      expect(contextMenuSource).toMatch(/\.context-item\s*\{[\s\S]*min-height:\s*44px/);
+    } finally {
+      document.body.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }));
+      await wrapper.vm.$nextTick();
+      Object.defineProperty(window, "innerWidth", { configurable: true, value: previousWidth });
+      wrapper.unmount();
+    }
   });
 
   it("prefers metadata year and falls back to filename hints", async () => {

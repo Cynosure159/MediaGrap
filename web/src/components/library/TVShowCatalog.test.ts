@@ -33,6 +33,29 @@ describe("TVShowCatalog", () => {
     expect(wrapper.find(".title-primary").exists()).toBe(true);
     wrapper.unmount();
   });
+
+  it("moves between show rows with list keys and opens the row actions menu", async () => {
+    const shows = [
+      { id: 1, sourceId: 1, relativePath: "North Letter", titleHint: "North Letter", yearHint: 2020, seasonCount: 1, episodeCount: 1 },
+      { id: 2, sourceId: 1, relativePath: "South Market", titleHint: "South Market", yearHint: 2021, seasonCount: 2, episodeCount: 4 },
+    ];
+    const wrapper = mount(TVShowCatalog, {
+      attachTo: document.body,
+      props: {
+        items: shows,
+        selected: null,
+        activeJob: undefined,
+        labels: { contextMore: "More actions" },
+      },
+    });
+
+    await wrapper.findAll(".row-more-button")[0]!.trigger("keydown", { key: "ArrowDown" });
+    expect(wrapper.emitted("select")).toEqual([[{ kind: "show", showId: 2 }]]);
+
+    await wrapper.findAll(".row-more-button")[0]!.trigger("click");
+    expect(document.body.querySelector('[role="menu"]')).not.toBeNull();
+    wrapper.unmount();
+  });
   it("queues a scan when the refresh button is clicked", async () => {
     const wrapper = mount(TVShowCatalog, {
       props: {

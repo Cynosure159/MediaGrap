@@ -20,6 +20,8 @@ const props = defineProps<{
   queuedCount?: number
   activeJobCount?: number
   labels: Record<string, string>
+  initialQuery?: string
+  initialOptions?: CatalogOptions
 }>()
 
 const emit = defineEmits<{
@@ -35,16 +37,37 @@ const emit = defineEmits<{
 }>()
 
 const query = shallowRef('')
-type FilterType = 'all' | 'unscraped' | 'nfo_missing' | 'poster_missing' | '4k' | '1080p'
+type FilterType = 'all' | 'unscraped' | 'nfo_missing' | 'poster_missing' | 'poster_candidates' | '4k' | '1080p'
 const quickFilters = [
   { value: 'all', label: 'filterAll' },
   { value: 'poster_missing', label: 'posterMissing' },
   { value: 'nfo_missing', label: 'nfoMissing' },
+  { value: 'poster_candidates', label: 'posterCandidates' },
 ] as const
 const filterMode = shallowRef<FilterType>('all')
 const sortLabels = { title: 'sortTitle', year: 'sortYear', size: 'sortSize', addedNewest: 'sortAddedNewest', addedOldest: 'sortAddedOldest' }
 const sortMode = useCatalogSort('movies', movieSorts)
 const { open: showFilterMenu, container: filterDropdownRef } = useDismissiblePopover()
+
+function isFilterType(value: string | undefined): value is FilterType {
+  return value === 'all' || value === 'unscraped' || value === 'nfo_missing' || value === 'poster_missing' || value === 'poster_candidates' || value === '4k' || value === '1080p'
+}
+
+if (props.initialQuery !== undefined) query.value = props.initialQuery
+if (isFilterType(props.initialOptions?.filter)) filterMode.value = props.initialOptions.filter
+if (props.initialOptions?.sort && movieSorts.includes(props.initialOptions.sort as typeof movieSorts[number])) {
+  sortMode.value = props.initialOptions.sort as typeof movieSorts[number]
+}
+
+watch(() => props.initialQuery, value => {
+  const next = value ?? ''
+  if (next !== query.value) query.value = next
+})
+watch(() => props.initialOptions, value => {
+  const nextFilter = isFilterType(value?.filter) ? value.filter : 'all'
+  if (nextFilter !== filterMode.value) filterMode.value = nextFilter
+  if (value?.sort && movieSorts.includes(value.sort as typeof movieSorts[number]) && value.sort !== sortMode.value) sortMode.value = value.sort as typeof movieSorts[number]
+}, { deep: true })
 
 const isFilterActive = computed(() => filterMode.value !== 'all' || sortMode.value !== 'title')
 
@@ -53,7 +76,11 @@ function submitSearch() {
 }
 
 function hasSidecar(item: MediaItem, kind: string): boolean {
-  return item.sidecars.some(s => (s.kind === kind || s.relativePath.toLowerCase().includes(kind)) && s.valid !== false)
+  return item.sidecars.some(s => s.kind === kind || s.relativePath.toLowerCase().includes(kind))
+}
+
+function hasLocalPoster(item: MediaItem): boolean {
+  return item.localPoster === true
 }
 
 function getDirectoryPath(relativePath: string): string {
@@ -86,6 +113,30 @@ function checkMore() {
 function onScroll() {
   scrollTop.value = listElement.value?.scrollTop || 0
   checkMore()
+}
+
+function onListKeydown(event: KeyboardEvent) {
+  const target = event.target
+  if (!(target instanceof HTMLElement)) return
+  const row = target.closest<HTMLElement>('.media-row')
+  if (!row || !listElement.value?.contains(row)) return
+  if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp' && event.key !== 'Home' && event.key !== 'End') return
+  const index = props.items.findIndex(item => item.id === Number(row.dataset.mediaId))
+  if (index < 0) return
+  let nextIndex = index
+  if (event.key === 'ArrowDown') nextIndex = Math.min(props.items.length - 1, index + 1)
+  if (event.key === 'ArrowUp') nextIndex = Math.max(0, index - 1)
+  if (event.key === 'Home') nextIndex = 0
+  if (event.key === 'End') nextIndex = props.items.length - 1
+  if (nextIndex === index) return
+  event.preventDefault()
+  const next = props.items[nextIndex]
+  if (!next) return
+  emit('select', next.id)
+  nextTick(() => {
+    const nextElement = listElement.value?.querySelector<HTMLElement>(`[data-media-id="${next.id}"]`)
+    nextElement?.focus()
+  })
 }
 
 function resetScroll() {
@@ -194,6 +245,16 @@ function openContextMenu(event: MouseEvent, item: MediaItem) {
   contextMenu.value = { x: event.clientX, y: event.clientY, item }
 }
 
+function openRowMenu(event: MouseEvent, item: MediaItem) {
+  const element = event.currentTarget as HTMLElement | null
+  const rect = element?.getBoundingClientRect()
+  contextMenu.value = {
+    x: rect?.right ?? event.clientX,
+    y: rect?.bottom ?? event.clientY,
+    item,
+  }
+}
+
 function handleContextAction(actionId: string) {
   const item = contextMenu.value?.item
   if (!item) return
@@ -225,7 +286,7 @@ function handleContextAction(actionId: string) {
       <div class="catalog-quick-filters">
         <button v-for="filter in quickFilters" :key="filter.value" type="button"
           :aria-pressed="filterMode === filter.value" @click="setFilter(filter.value)">
-          {{ labels[filter.label] }}
+          {{ labels[filter.label] || filter.label }}
         </button>
       </div>
 
@@ -272,6 +333,14 @@ function handleContextAction(actionId: string) {
                   >
                     <span>{{ labels.filterUnscraped || 'Unscraped' }}</span>
 
+                  </button>
+                  <button
+                    type="button"
+                    class="popover-item"
+                    :class="{ active: filterMode === 'poster_candidates' }"
+                    @click="setFilter('poster_candidates')"
+                  >
+                    <span>{{ labels.posterCandidates || 'Remote poster candidates' }}</span>
                   </button>
                   <button
                     type="button"
@@ -334,15 +403,17 @@ function handleContextAction(actionId: string) {
     />
 
     <!-- Movie Items List -->
-    <div ref="listElement" class="catalog-list" :aria-busy="loading" @scroll.passive="onScroll">
+    <div ref="listElement" class="catalog-list" :aria-busy="loading" @scroll.passive="onScroll" @keydown="onListKeydown">
       <div :style="{ height: `${start * stride}px` }" aria-hidden="true"></div>
       <div
         v-for="item in visibleItems"
         :key="item.id"
         class="media-row group"
+        :data-media-id="item.id"
         :class="{ 'media-row--active': selectedId === item.id }"
         role="button"
         tabindex="0"
+        :aria-selected="selectedId === item.id"
         :aria-label="item.title || item.titleHint"
         @keydown.enter="emit('select', item.id)"
         @keydown.space.prevent="emit('select', item.id)"
@@ -375,7 +446,7 @@ function handleContextAction(actionId: string) {
           </div>
           <div class="row-meta">
             <span class="year-txt font-code">{{ item.year ?? item.yearHint ?? '—' }}</span>
-            <span v-if="!item.posterUrl" class="missing-poster">{{ labels.posterMissing }}</span>
+            <span v-if="!hasLocalPoster(item)" class="missing-poster">{{ labels.posterMissing }}</span>
             <div class="status-dots">
               <!-- NFO Status Dot -->
               <span
@@ -386,8 +457,8 @@ function handleContextAction(actionId: string) {
               <!-- Poster Status Dot -->
               <span
                 class="dot"
-                :class="item.posterUrl ? 'dot-ok' : 'dot-warn'"
-                :title="item.posterUrl ? (labels.posterReady || 'Poster Complete') : (labels.posterMissing || 'Poster Missing')"
+                :class="hasLocalPoster(item) ? 'dot-ok' : 'dot-warn'"
+                :title="hasLocalPoster(item) ? (labels.posterReady || 'Poster Complete') : (labels.posterMissing || 'Poster Missing')"
               ></span>
               <!-- Fanart Status Dot -->
               <span
@@ -398,6 +469,16 @@ function handleContextAction(actionId: string) {
             </div>
           </div>
         </div>
+
+        <button
+          type="button"
+          class="row-more-button"
+          :aria-label="labels.contextMore || 'More actions'"
+          :title="labels.contextMore || 'More actions'"
+          @click.stop="openRowMenu($event, item)"
+        >
+          <span aria-hidden="true">⋯</span>
+        </button>
       </div>
 
       <div :style="{ height: `${Math.max(0, items.length - end) * stride}px` }" aria-hidden="true"></div>
@@ -669,6 +750,28 @@ function handleContextAction(actionId: string) {
   gap: 1px;
 }
 
+.row-more-button {
+  display: none;
+  flex: 0 0 44px;
+  width: 44px;
+  height: 44px;
+  align-items: center;
+  justify-content: center;
+  border: 0;
+  border-radius: var(--radius-sm, 0.25rem);
+  background: transparent;
+  color: var(--on-surface-variant, #c7c4d7);
+  font-size: 22px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.row-more-button:hover,
+.row-more-button:focus-visible {
+  background: var(--surface-container-high, #23293c);
+  color: var(--on-surface, #dce1fb);
+}
+
 .title-primary {
   font-size: 13px;
   font-weight: 600;
@@ -681,6 +784,12 @@ function handleContextAction(actionId: string) {
 
 .media-row--active .title-primary {
   color: var(--primary, #c0c1ff);
+}
+
+@media (max-width: 768px) {
+  .icon-action-btn { width: 44px; height: 44px; }
+  .search-input { height: 44px; }
+  .row-more-button { display: flex; }
 }
 
 .title-sub {

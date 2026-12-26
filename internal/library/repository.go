@@ -169,6 +169,7 @@ func (r *sqliteRepository) ListMedia(ctx context.Context, query string, page, pa
 		sidecars, err := r.GetSidecars(ctx, items[i].ID)
 		if err == nil {
 			items[i].Sidecars = sidecars
+			items[i].LocalPoster = HasLocalArtwork(sidecars, "poster")
 		}
 	}
 
@@ -193,6 +194,7 @@ func (r *sqliteRepository) GetMediaItem(ctx context.Context, id int64) (MediaIte
 	sidecars, err := r.GetSidecars(ctx, id)
 	if err == nil {
 		item.Sidecars = sidecars
+		item.LocalPoster = HasLocalArtwork(sidecars, "poster")
 	}
 	return item, nil
 }
