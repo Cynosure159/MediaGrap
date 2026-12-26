@@ -86,6 +86,43 @@ func TestConfigRestoreCLIRejectsChangedTargetFromPreviousCommand(t *testing.T) {
 	assertAuditOutcome(t, targetDir, "restore.config", "failed")
 }
 
+func TestConfigRestoreCLIReusesPreviewForMountedWebhookKey(t *testing.T) {
+	ctx := context.Background()
+	sourceDir := newMigratedConfigDir(t)
+	sourceKey := filepath.Join(sourceDir, "webhook.key")
+	if err := os.WriteFile(sourceKey, []byte("new-key"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	archivePath := filepath.Join(t.TempDir(), "config.tar.gz")
+	if _, err := backup.CreateConfigBackup(ctx, backup.ConfigBackupOptions{ConfigDir: sourceDir, WebhookKeyPath: sourceKey, OutputPath: archivePath}); err != nil {
+		t.Fatal(err)
+	}
+	targetDir := newMigratedConfigDir(t)
+	targetKey := filepath.Join(targetDir, "webhook.key")
+	if err := os.WriteFile(targetKey, []byte("old-key"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("MEDIAGRAP_WEBHOOK_KEY_FILE", targetKey)
+	args := []string{"--archive", archivePath, "--config-dir", targetDir}
+	if err := runRestoreCommand(args); err != nil {
+		t.Fatal(err)
+	}
+	applyArgs := append(append([]string{}, args...), "--apply", "--confirm")
+	if err := runRestoreCommand(applyArgs); err != nil {
+		t.Fatal(err)
+	}
+	if data, err := os.ReadFile(targetKey); err != nil || string(data) != "new-key" {
+		t.Fatalf("mounted Webhook key was not restored once: %q %v", data, err)
+	}
+	entries, err := filepath.Glob(filepath.Join(targetDir, ".mediagrap-restore-backup-*", "webhook.key"))
+	if err != nil || len(entries) != 1 {
+		t.Fatalf("expected one preserved Webhook key, entries=%v err=%v", entries, err)
+	}
+	if _, err := os.Stat(backup.RestorePlanPath(archivePath, "config", targetDir)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("restore preview state remains after apply: %v", err)
+	}
+}
+
 func newMigratedConfigDir(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()

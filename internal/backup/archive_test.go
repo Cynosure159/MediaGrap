@@ -87,6 +87,252 @@ func TestConfigBackupRestorePreviewIncludesWebhookAndDatabaseSummary(t *testing.
 	}
 }
 
+func TestConfigBackupPreservesSQLiteWALAndSHM(t *testing.T) {
+	ctx := context.Background()
+	configDir := t.TempDir()
+	db, err := database.Open(filepath.Join(configDir, "mediagrap.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := database.Migrate(ctx, db); err != nil {
+		db.Close()
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, `PRAGMA wal_autocheckpoint=0`); err != nil {
+		db.Close()
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO sources(id,name,root_path) VALUES(1,'Synthetic','/fixtures')`); err != nil {
+		db.Close()
+		t.Fatal(err)
+	}
+	walPath := filepath.Join(configDir, "mediagrap.db-wal")
+	shmPath := filepath.Join(configDir, "mediagrap.db-shm")
+	walBefore, walErr := os.ReadFile(walPath)
+	shmBefore, shmErr := os.ReadFile(shmPath)
+	if walErr != nil || shmErr != nil {
+		db.Close()
+		t.Fatalf("synthetic SQLite WAL/SHM missing: wal=%v shm=%v", walErr, shmErr)
+	}
+	archivePath := filepath.Join(t.TempDir(), "config.tar.gz")
+	manifest, err := CreateConfigBackup(ctx, ConfigBackupOptions{ConfigDir: configDir, OutputPath: archivePath})
+	if err != nil {
+		db.Close()
+		t.Fatal(err)
+	}
+	if !hasManifestArchivePath(manifest, "config/mediagrap.db-wal") || !hasManifestArchivePath(manifest, "config/mediagrap.db-shm") {
+		db.Close()
+		t.Fatalf("WAL/SHM entries missing from manifest: %+v", manifest.Entries)
+	}
+	walAfter, err := os.ReadFile(walPath)
+	if err != nil {
+		db.Close()
+		t.Fatal(err)
+	}
+	shmAfter, err := os.ReadFile(shmPath)
+	if err != nil {
+		db.Close()
+		t.Fatal(err)
+	}
+	if string(walAfter) != string(walBefore) || string(shmAfter) != string(shmBefore) {
+		db.Close()
+		t.Fatal("backup changed source SQLite WAL/SHM")
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	restoreDir := t.TempDir()
+	plan, err := PreviewConfigRestore(ctx, archivePath, restoreDir, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer plan.Close()
+	if !hasRestoreItemPath(plan.Items, filepath.Join(restoreDir, "mediagrap.db-wal")) || !hasRestoreItemPath(plan.Items, filepath.Join(restoreDir, "mediagrap.db-shm")) {
+		t.Fatalf("WAL/SHM items missing from restore plan: %+v", plan.Items)
+	}
+	if err := plan.Apply(ctx, true); err != nil {
+		t.Fatal(err)
+	}
+	restored, err := database.OpenReadOnly(filepath.Join(restoreDir, "mediagrap.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer restored.Close()
+	var count int
+	if err := restored.QueryRowContext(ctx, `SELECT COUNT(*) FROM sources`).Scan(&count); err != nil {
+		t.Fatal(err)
+	}
+	if count != 1 {
+		t.Fatalf("restored WAL database source count = %d, want 1", count)
+	}
+}
+
+func TestConfigRestoreReadsAllStageFilesBeforePublishing(t *testing.T) {
+	ctx := context.Background()
+	sourceDir := t.TempDir()
+	db, err := database.Open(filepath.Join(sourceDir, "mediagrap.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := database.Migrate(ctx, db); err != nil {
+		db.Close()
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, `PRAGMA wal_autocheckpoint=0`); err != nil {
+		db.Close()
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO sources(id,name,root_path) VALUES(1,'Synthetic','/fixtures')`); err != nil {
+		db.Close()
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(sourceDir, "settings.json"), []byte("from backup\n"), 0o640); err != nil {
+		db.Close()
+		t.Fatal(err)
+	}
+	archivePath := filepath.Join(t.TempDir(), "config.tar.gz")
+	if _, err := CreateConfigBackup(ctx, ConfigBackupOptions{ConfigDir: sourceDir, OutputPath: archivePath}); err != nil {
+		db.Close()
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	restoreDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(restoreDir, "settings.json"), []byte("keep original\n"), 0o640); err != nil {
+		t.Fatal(err)
+	}
+	plan, err := PreviewConfigRestore(ctx, archivePath, restoreDir, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer plan.Close()
+	walStage := filepath.Join(plan.stageDir, "config", "mediagrap.db-wal")
+	if _, err := os.Stat(walStage); err != nil {
+		t.Fatalf("expected staged WAL, got %v", err)
+	}
+	if err := os.Remove(walStage); err != nil {
+		t.Fatal(err)
+	}
+	if err := plan.Apply(ctx, true); err == nil {
+		t.Fatal("restore unexpectedly succeeded with missing staged WAL")
+	}
+	if data, err := os.ReadFile(filepath.Join(restoreDir, "settings.json")); err != nil || string(data) != "keep original\n" {
+		t.Fatalf("restore partially published after stage failure: %q %v", data, err)
+	}
+	if _, err := os.Stat(filepath.Join(restoreDir, "mediagrap.db")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("restore published database after stage failure: %v", err)
+	}
+}
+
+func TestRestoreMutationRollbackKeepsEarlierTargetsOnPublishFailure(t *testing.T) {
+	root := t.TempDir()
+	first := filepath.Join(root, "first.txt")
+	if err := os.WriteFile(first, []byte("old first"), 0o640); err != nil {
+		t.Fatal(err)
+	}
+	second := filepath.Join(root, "blocked")
+	if err := os.Mkdir(second, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	mutations := []restoreMutation{
+		{
+			item:     RestoreItem{TargetPath: first, Action: "replace"},
+			data:     []byte("new first"),
+			mode:     0o640,
+			previous: fileSnapshot{exists: true, mode: 0o640, data: []byte("old first")},
+		},
+		{
+			item: RestoreItem{TargetPath: second, Action: "replace"},
+			data: []byte("new second"),
+			mode: 0o640,
+		},
+	}
+	if err := applyRestoreMutations(context.Background(), mutations, root, ".mediagrap-restore-backup-"); err == nil {
+		t.Fatal("restore unexpectedly published into a directory")
+	}
+	if data, err := os.ReadFile(first); err != nil || string(data) != "old first" {
+		t.Fatalf("earlier target was not rolled back: %q %v", data, err)
+	}
+	if info, err := os.Stat(second); err != nil || !info.IsDir() {
+		t.Fatalf("blocked target changed during rollback: %v", err)
+	}
+	entries, err := filepath.Glob(filepath.Join(root, ".mediagrap-restore-backup-*", "first.txt"))
+	if err != nil || len(entries) != 1 {
+		t.Fatalf("original target was not preserved: entries=%v err=%v", entries, err)
+	}
+}
+
+func TestConfigBackupDoesNotDuplicateMountedWebhookKey(t *testing.T) {
+	ctx := context.Background()
+	sourceDir := t.TempDir()
+	db, err := database.Open(filepath.Join(sourceDir, "mediagrap.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := database.Migrate(ctx, db); err != nil {
+		db.Close()
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	keyPath := filepath.Join(sourceDir, "webhook.key")
+	if err := os.WriteFile(keyPath, []byte("synthetic-webhook-key"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	archivePath := filepath.Join(t.TempDir(), "config.tar.gz")
+	manifest, err := CreateConfigBackup(ctx, ConfigBackupOptions{ConfigDir: sourceDir, WebhookKeyPath: keyPath, OutputPath: archivePath})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if hasManifestArchivePath(manifest, "config/webhook.key") || !hasManifestArchivePath(manifest, webhookArchivePath) {
+		t.Fatalf("mounted Webhook key was duplicated or omitted: %+v", manifest.Entries)
+	}
+	targetDir := t.TempDir()
+	targetKey := filepath.Join(targetDir, "webhook.key")
+	if err := os.WriteFile(targetKey, []byte("old-key"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	plan, err := PreviewConfigRestore(ctx, archivePath, targetDir, targetKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer plan.Close()
+	targetCounts := make(map[string]int)
+	for _, item := range plan.Items {
+		targetCounts[item.TargetPath]++
+	}
+	if targetCounts[targetKey] != 1 {
+		t.Fatalf("Webhook key target count = %d, items=%+v", targetCounts[targetKey], plan.Items)
+	}
+	if err := plan.Apply(ctx, true); err != nil {
+		t.Fatal(err)
+	}
+	if data, err := os.ReadFile(targetKey); err != nil || string(data) != "synthetic-webhook-key" {
+		t.Fatalf("Webhook key restore mismatch: %q %v", data, err)
+	}
+}
+
+func hasManifestArchivePath(manifest Manifest, archivePath string) bool {
+	for _, entry := range manifest.Entries {
+		if entry.ArchivePath == archivePath {
+			return true
+		}
+	}
+	return false
+}
+
+func hasRestoreItemPath(items []RestoreItem, targetPath string) bool {
+	for _, item := range items {
+		if item.TargetPath == targetPath {
+			return true
+		}
+	}
+	return false
+}
+
 func TestSidecarRestoreShowsNFOChangeAndRejectsLaterEdit(t *testing.T) {
 	ctx := context.Background()
 	root := t.TempDir()

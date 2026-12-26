@@ -121,6 +121,7 @@ type RestorePlan struct {
 	keyPath     string
 	current     map[string]fileSnapshot
 	baseline    map[string]persistedSnapshot
+	targetRoles map[string]string
 }
 
 type SidecarRestorePlan struct {
@@ -182,9 +183,19 @@ func CreateConfigBackup(ctx context.Context, options ConfigBackupOptions) (Manif
 	if strings.TrimSpace(options.OutputPath) == "" {
 		return Manifest{}, errors.New("backup output path is required")
 	}
+	keyPath := strings.TrimSpace(options.WebhookKeyPath)
+	if keyPath != "" {
+		keyPath, err = filepath.Abs(filepath.Clean(keyPath))
+		if err != nil {
+			return Manifest{}, err
+		}
+	}
 	files, err := collectTree(configDir, configDir, configArchivePrefix, "config")
 	if err != nil {
 		return Manifest{}, err
+	}
+	if keyPath != "" {
+		files = excludeSourcePath(files, keyPath)
 	}
 	if len(files) == 0 {
 		return Manifest{}, errors.New("config directory is empty")
@@ -198,21 +209,25 @@ func CreateConfigBackup(ctx context.Context, options ConfigBackupOptions) (Manif
 
 	manifest := newManifest("config", options.Image)
 	manifest.ConfigSource = configDir
-	manifest.Summary, err = summarizeDatabase(filepath.Join(configDir, "mediagrap.db"))
-	if err != nil {
-		return Manifest{}, err
-	}
-	manifest.Entries = entriesFor(files)
-	if keyPath := strings.TrimSpace(options.WebhookKeyPath); keyPath != "" {
+	if keyPath != "" {
 		key, keyErr := collectFile(keyPath, webhookArchivePath, "webhook-key")
 		if keyErr != nil {
 			return Manifest{}, keyErr
 		}
 		files = append(files, key)
 		manifest.WebhookKeySource = filepath.Clean(keyPath)
-		manifest.Entries = append(manifest.Entries, entriesFor([]sourceFile{key})...)
 	}
-	if err := writeArchive(ctx, options.OutputPath, manifest, files); err != nil {
+	snapshotFiles, snapshotDir, err := snapshotConfigFiles(files)
+	if err != nil {
+		return Manifest{}, err
+	}
+	defer os.RemoveAll(snapshotDir)
+	manifest.Summary, err = summarizeDatabase(filepath.Join(snapshotDir, configArchivePrefix, "mediagrap.db"))
+	if err != nil {
+		return Manifest{}, err
+	}
+	manifest.Entries = entriesFor(files)
+	if err := writeArchive(ctx, options.OutputPath, manifest, snapshotFiles); err != nil {
 		return Manifest{}, err
 	}
 	return manifest, nil
@@ -288,6 +303,8 @@ func PreviewConfigRestore(ctx context.Context, archivePath, configDir, webhookKe
 	if keyPath == "" {
 		plan.keyPath = ""
 	}
+	seenTargets := make(map[string]string)
+	plan.targetRoles = seenTargets
 	if err := plan.buildItems(ctx); err != nil {
 		_ = os.RemoveAll(stageDir)
 		return nil, err
@@ -392,6 +409,13 @@ func (p *RestorePlan) buildItems(ctx context.Context) error {
 		if err := validateTargetPath(target); err != nil {
 			return err
 		}
+		if previousRole, exists := p.targetRoles[target]; exists {
+			if (previousRole == "config" && entry.Role == "webhook-key") || (previousRole == "webhook-key" && entry.Role == "config") {
+				continue
+			}
+			return fmt.Errorf("backup contains duplicate restore target %q", target)
+		}
+		p.targetRoles[target] = entry.Role
 		stagePath := filepath.Join(p.stageDir, filepath.FromSlash(entry.ArchivePath))
 		snapshot, err := readSnapshot(target)
 		if err != nil {
@@ -436,34 +460,12 @@ func (p *RestorePlan) Apply(ctx context.Context, confirm bool) error {
 			return fmt.Errorf("%w: %s", ErrRestoreChanged, item.TargetPath)
 		}
 	}
-	backupDir := filepath.Join(p.configDir, ".mediagrap-restore-backup-"+randomSuffix())
-	for _, item := range p.Items {
-		if item.Action == "unchanged" {
-			continue
-		}
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		if current := p.current[item.TargetPath]; current.exists {
-			backupPath, err := backupPathFor(item.TargetPath, p.configDir, backupDir)
-			if err != nil {
-				if item.Role != "webhook-key" {
-					return err
-				}
-				backupPath = item.TargetPath + ".mediagrap-restore-backup-" + randomSuffix()
-			}
-			if err := copyFile(current.data, current.mode, backupPath); err != nil {
-				return fmt.Errorf("preserve %s: %w", item.TargetPath, err)
-			}
-		}
-		stagePath := filepath.Join(p.stageDir, filepath.FromSlash(item.ArchivePath))
-		data, err := os.ReadFile(stagePath)
-		if err != nil {
-			return err
-		}
-		if err := copyFile(data, fs.FileMode(itemMode(p.Manifest, item.ArchivePath)), item.TargetPath); err != nil {
-			return fmt.Errorf("restore %s: %w", item.TargetPath, err)
-		}
+	mutations, err := prepareRestoreMutations(p.Items, p.Manifest, p.stageDir, p.current)
+	if err != nil {
+		return err
+	}
+	if err := applyRestoreMutations(ctx, mutations, p.configDir, ".mediagrap-restore-backup-"); err != nil {
+		return err
 	}
 	_ = os.RemoveAll(p.stageDir)
 	p.stageDir = ""
@@ -477,6 +479,154 @@ func (p *RestorePlan) Close() error {
 	err := os.RemoveAll(p.stageDir)
 	p.stageDir = ""
 	return err
+}
+
+type restoreMutation struct {
+	item     RestoreItem
+	data     []byte
+	mode     fs.FileMode
+	previous fileSnapshot
+}
+
+func prepareRestoreMutations(items []RestoreItem, manifest Manifest, stageDir string, current map[string]fileSnapshot) ([]restoreMutation, error) {
+	mutations := make([]restoreMutation, 0, len(items))
+	for _, item := range items {
+		if item.Action == "unchanged" {
+			continue
+		}
+		data, err := os.ReadFile(filepath.Join(stageDir, filepath.FromSlash(item.ArchivePath)))
+		if err != nil {
+			return nil, fmt.Errorf("read staged restore %s: %w", item.TargetPath, err)
+		}
+		mutations = append(mutations, restoreMutation{
+			item:     item,
+			data:     data,
+			mode:     fs.FileMode(itemMode(manifest, item.ArchivePath)),
+			previous: current[item.TargetPath],
+		})
+	}
+	return mutations, nil
+}
+
+func applyRestoreMutations(ctx context.Context, mutations []restoreMutation, root, backupPrefix string) error {
+	if len(mutations) == 0 {
+		return nil
+	}
+	backupDir := filepath.Join(root, backupPrefix+randomSuffix())
+	for _, mutation := range mutations {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if !mutation.previous.exists {
+			continue
+		}
+		backupPath, err := backupPathFor(mutation.item.TargetPath, root, backupDir)
+		if err != nil {
+			if mutation.item.Role != "webhook-key" {
+				return err
+			}
+			backupPath = mutation.item.TargetPath + ".mediagrap-restore-backup-" + randomSuffix()
+		}
+		if err := copyFile(mutation.previous.data, mutation.previous.mode, backupPath); err != nil {
+			return fmt.Errorf("preserve %s: %w", mutation.item.TargetPath, err)
+		}
+	}
+
+	temporary := make([]string, len(mutations))
+	cleanupTemporary := func() {
+		for _, path := range temporary {
+			if path != "" {
+				_ = os.Remove(path)
+			}
+		}
+	}
+	for i, mutation := range mutations {
+		if err := ctx.Err(); err != nil {
+			cleanupTemporary()
+			return err
+		}
+		path, err := prepareAtomicFile(mutation.data, mutation.mode, mutation.item.TargetPath)
+		if err != nil {
+			cleanupTemporary()
+			return fmt.Errorf("stage restore %s: %w", mutation.item.TargetPath, err)
+		}
+		temporary[i] = path
+	}
+
+	published := 0
+	for i, mutation := range mutations {
+		if err := ctx.Err(); err != nil {
+			cleanupTemporary()
+			return rollbackRestoreMutations(mutations[:published], err)
+		}
+		if err := os.Rename(temporary[i], mutation.item.TargetPath); err != nil {
+			cleanupTemporary()
+			return rollbackRestoreMutations(mutations[:published], fmt.Errorf("publish restore %s: %w", mutation.item.TargetPath, err))
+		}
+		temporary[i] = ""
+		published++
+	}
+	return nil
+}
+
+func prepareAtomicFile(data []byte, mode fs.FileMode, target string) (string, error) {
+	if err := validateTargetPath(target); err != nil {
+		return "", err
+	}
+	if err := os.MkdirAll(filepath.Dir(target), 0o750); err != nil {
+		return "", err
+	}
+	temporary, err := os.CreateTemp(filepath.Dir(target), ".mediagrap-restore-*.tmp")
+	if err != nil {
+		return "", err
+	}
+	temporaryName := temporary.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(temporaryName)
+		}
+	}()
+	if _, err := temporary.Write(data); err != nil {
+		temporary.Close()
+		return "", err
+	}
+	if mode.Perm() == 0 {
+		mode = 0o644
+	}
+	if err := temporary.Chmod(mode.Perm()); err != nil {
+		temporary.Close()
+		return "", err
+	}
+	if err := temporary.Sync(); err != nil {
+		temporary.Close()
+		return "", err
+	}
+	if err := temporary.Close(); err != nil {
+		return "", err
+	}
+	cleanup = false
+	return temporaryName, nil
+}
+
+func rollbackRestoreMutations(published []restoreMutation, cause error) error {
+	var rollbackErr error
+	for i := len(published) - 1; i >= 0; i-- {
+		mutation := published[i]
+		if mutation.previous.exists {
+			if err := copyFile(mutation.previous.data, mutation.previous.mode, mutation.item.TargetPath); err != nil {
+				rollbackErr = errors.Join(rollbackErr, err)
+			}
+			continue
+		}
+		if err := os.Remove(mutation.item.TargetPath); err != nil && !errors.Is(err, os.ErrNotExist) {
+			rollbackErr = errors.Join(rollbackErr, err)
+		}
+	}
+	if rollbackErr != nil {
+		return errors.Join(cause, fmt.Errorf("rollback restore: %w", rollbackErr))
+	}
+	return cause
 }
 
 func PreviewSidecarRestore(ctx context.Context, archivePath, mediaRoot, relativeFile string) (*SidecarRestorePlan, error) {
@@ -616,35 +766,12 @@ func (p *SidecarRestorePlan) Apply(ctx context.Context, confirm bool) error {
 			return fmt.Errorf("%w: %s", ErrRestoreChanged, item.TargetPath)
 		}
 	}
-	backupDir := filepath.Join(p.mediaRoot, ".mediagrap-sidecar-backup-"+randomSuffix())
-	for _, item := range p.Items {
-		if item.Action == "unchanged" {
-			continue
-		}
-		current := p.current[item.TargetPath]
-		if current.exists {
-			backupPath, err := backupPathFor(item.TargetPath, p.mediaRoot, backupDir)
-			if err != nil {
-				return err
-			}
-			if err := copyFile(current.data, current.mode, backupPath); err != nil {
-				return fmt.Errorf("preserve %s: %w", item.TargetPath, err)
-			}
-		}
-		data, err := os.ReadFile(filepath.Join(p.stageDir, filepath.FromSlash(item.ArchivePath)))
-		if err != nil {
-			return err
-		}
-		entryMode := fs.FileMode(0o644)
-		for _, entry := range p.Manifest.Entries {
-			if entry.ArchivePath == item.ArchivePath {
-				entryMode = fs.FileMode(entry.Mode)
-				break
-			}
-		}
-		if err := copyFile(data, entryMode, item.TargetPath); err != nil {
-			return fmt.Errorf("restore %s: %w", item.TargetPath, err)
-		}
+	mutations, err := prepareRestoreMutations(p.Items, p.Manifest, p.stageDir, p.current)
+	if err != nil {
+		return err
+	}
+	if err := applyRestoreMutations(ctx, mutations, p.mediaRoot, ".mediagrap-sidecar-backup-"); err != nil {
+		return err
 	}
 	_ = os.RemoveAll(p.stageDir)
 	p.stageDir = ""
@@ -697,6 +824,81 @@ func collectTree(root, current, prefix, role string) ([]sourceFile, error) {
 	}
 	sort.Slice(files, func(i, j int) bool { return files[i].archivePath < files[j].archivePath })
 	return files, nil
+}
+
+func excludeSourcePath(files []sourceFile, target string) []sourceFile {
+	target = absolutePath(target)
+	filtered := make([]sourceFile, 0, len(files))
+	for _, file := range files {
+		if absolutePath(file.path) == target {
+			continue
+		}
+		filtered = append(filtered, file)
+	}
+	return filtered
+}
+
+func snapshotConfigFiles(files []sourceFile) ([]sourceFile, string, error) {
+	directory, err := os.MkdirTemp("", "mediagrap-config-snapshot-")
+	if err != nil {
+		return nil, "", err
+	}
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.RemoveAll(directory)
+		}
+	}()
+	snapshots := make([]sourceFile, 0, len(files))
+	for _, file := range files {
+		destination := filepath.Join(directory, filepath.FromSlash(file.archivePath))
+		if err := snapshotFile(file.path, destination, file.info.Mode().Perm(), file.info.Size()); err != nil {
+			return nil, "", err
+		}
+		snapshot := file
+		snapshot.path = destination
+		snapshots = append(snapshots, snapshot)
+	}
+	cleanup = false
+	return snapshots, directory, nil
+}
+
+func snapshotFile(source, destination string, mode fs.FileMode, expectedSize int64) error {
+	if expectedSize > maxArchiveFileSize {
+		return fmt.Errorf("archive file is too large: %s", source)
+	}
+	input, err := os.Open(source)
+	if err != nil {
+		return err
+	}
+	defer input.Close()
+	if err := os.MkdirAll(filepath.Dir(destination), 0o750); err != nil {
+		return err
+	}
+	temporary, err := os.CreateTemp(filepath.Dir(destination), ".mediagrap-snapshot-*.tmp")
+	if err != nil {
+		return err
+	}
+	temporaryName := temporary.Name()
+	defer os.Remove(temporaryName)
+	if err := temporary.Chmod(mode.Perm()); err != nil {
+		temporary.Close()
+		return err
+	}
+	copied, copyErr := io.Copy(temporary, io.LimitReader(input, maxArchiveFileSize+1))
+	if copyErr == nil && copied != expectedSize {
+		copyErr = fmt.Errorf("file changed while creating backup snapshot: %s", source)
+	}
+	if copyErr == nil {
+		copyErr = temporary.Sync()
+	}
+	if closeErr := temporary.Close(); copyErr == nil {
+		copyErr = closeErr
+	}
+	if copyErr != nil {
+		return copyErr
+	}
+	return os.Rename(temporaryName, destination)
 }
 
 func collectSidecars(root string, paths []string) ([]sourceFile, error) {
@@ -801,7 +1003,11 @@ func collectSidecarsTree(root, start string) ([]sourceFile, error) {
 }
 
 func collectFile(path, archivePath, role string) (sourceFile, error) {
-	path = filepath.Clean(path)
+	absolute, err := filepath.Abs(filepath.Clean(path))
+	if err != nil {
+		return sourceFile{}, err
+	}
+	path = absolute
 	info, err := os.Lstat(path)
 	if err != nil {
 		return sourceFile{}, fmt.Errorf("read %s: %w", role, err)
@@ -1001,7 +1207,7 @@ func extractArchive(archivePath, expectedKind string) (Manifest, string, error) 
 }
 
 func summarizeDatabase(path string) (ConfigSummary, error) {
-	db, err := database.Open(path)
+	db, err := database.OpenReadOnly(path)
 	if err != nil {
 		return ConfigSummary{}, err
 	}
@@ -1165,37 +1371,15 @@ func actionFor(snapshot fileSnapshot, staged string, mode fs.FileMode) string {
 }
 
 func copyFile(data []byte, mode fs.FileMode, target string) error {
-	if err := validateTargetPath(target); err != nil {
-		return err
-	}
-	if err := os.MkdirAll(filepath.Dir(target), 0o750); err != nil {
-		return err
-	}
-	temp, err := os.CreateTemp(filepath.Dir(target), ".mediagrap-restore-*.tmp")
+	temporary, err := prepareAtomicFile(data, mode, target)
 	if err != nil {
 		return err
 	}
-	tempName := temp.Name()
-	defer os.Remove(tempName)
-	if _, err := temp.Write(data); err != nil {
-		temp.Close()
+	if err := os.Rename(temporary, target); err != nil {
+		_ = os.Remove(temporary)
 		return err
 	}
-	if mode.Perm() == 0 {
-		mode = 0o644
-	}
-	if err := temp.Chmod(mode.Perm()); err != nil {
-		temp.Close()
-		return err
-	}
-	if err := temp.Sync(); err != nil {
-		temp.Close()
-		return err
-	}
-	if err := temp.Close(); err != nil {
-		return err
-	}
-	return os.Rename(tempName, target)
+	return nil
 }
 
 func backupPathFor(target, root, backupDir string) (string, error) {

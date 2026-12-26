@@ -51,7 +51,7 @@ Webhook and MCP env vars are documented in [Integrations](integrations.md#config
 
 ## Backup and upgrade
 
-Database migrations run automatically at startup. The `backup`, `restore`, and `sidecar` commands below run offline, so stop the application before copying SQLite state. A config archive includes every regular file under `/config`, including `mediagrap.db`, `-wal`, `-shm`, sessions, settings, jobs, audit history, and the image version/commit that created the archive. A separately mounted Webhook key is stored as a distinct archive entry and must be restored to its mounted target. `/cache` is disposable and is not included.
+Database migrations run automatically at startup. The `backup`, `restore`, and `sidecar` commands below run offline, so stop the application before copying SQLite state. A config archive includes every regular file under `/config`, including a consistent snapshot of `mediagrap.db`, `-wal`, `-shm`, sessions, settings, jobs, audit history, and the image version/commit that created the archive. The source database and its WAL/SHM files remain in place. A separately mounted Webhook key is stored as a distinct archive entry and must be restored to its mounted target. `/cache` is disposable and is not included.
 
 Stop the service and create a config archive with the same pinned image that is running:
 

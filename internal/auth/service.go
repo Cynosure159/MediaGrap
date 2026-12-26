@@ -44,6 +44,11 @@ func NewService(db *sql.DB, setupTokenPath ...string) *Service {
 	path := ""
 	if len(setupTokenPath) > 0 {
 		path = strings.TrimSpace(setupTokenPath[0])
+		if path != "" {
+			if absolute, err := filepath.Abs(filepath.Clean(path)); err == nil {
+				path = absolute
+			}
+		}
 	}
 	return &Service{db: db, setupTokenPath: path}
 }
@@ -74,13 +79,25 @@ func (s *Service) EnsureSetupToken(ctx context.Context) (string, error) {
 	if err := os.MkdirAll(filepath.Dir(s.setupTokenPath), 0o750); err != nil {
 		return "", fmt.Errorf("create setup token directory: %w", err)
 	}
-	if data, err := os.ReadFile(s.setupTokenPath); err == nil {
+	if info, statErr := os.Lstat(s.setupTokenPath); statErr == nil {
+		if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
+			return "", errors.New("setup token must be an owner-only regular file")
+		}
+		if info.Mode().Perm() != 0o600 {
+			if err := os.Chmod(s.setupTokenPath, 0o600); err != nil {
+				return "", fmt.Errorf("secure setup token: %w", err)
+			}
+		}
+		data, err := os.ReadFile(s.setupTokenPath)
+		if err != nil {
+			return "", fmt.Errorf("read setup token: %w", err)
+		}
 		token := strings.TrimSpace(string(data))
 		if token != "" {
 			return token, nil
 		}
-	} else if !errors.Is(err, os.ErrNotExist) {
-		return "", fmt.Errorf("read setup token: %w", err)
+	} else if !errors.Is(statErr, os.ErrNotExist) {
+		return "", fmt.Errorf("inspect setup token: %w", statErr)
 	}
 	token, err := randomToken(24)
 	if err != nil {
@@ -92,9 +109,11 @@ func (s *Service) EnsureSetupToken(ctx context.Context) (string, error) {
 	}
 	temporaryName := temporary.Name()
 	defer os.Remove(temporaryName)
-	if err := temporary.Chmod(0o600); err == nil {
-		_, err = temporary.WriteString(token + "\n")
+	if err := temporary.Chmod(0o600); err != nil {
+		temporary.Close()
+		return "", fmt.Errorf("secure setup token: %w", err)
 	}
+	_, err = temporary.WriteString(token + "\n")
 	if err == nil {
 		err = temporary.Sync()
 	}

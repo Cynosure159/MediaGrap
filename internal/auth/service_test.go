@@ -67,6 +67,13 @@ func TestSetupUsesOneTimeBootstrapCredential(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	info, err := os.Stat(tokenPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := info.Mode().Perm(); got != 0o600 {
+		t.Fatalf("bootstrap token mode = %o, want 600", got)
+	}
 	if len(strings.TrimSpace(string(token))) < 20 {
 		t.Fatalf("bootstrap token is too short: %q", token)
 	}
@@ -81,6 +88,62 @@ func TestSetupUsesOneTimeBootstrapCredential(t *testing.T) {
 	}
 	if _, err := service.Setup(t.Context(), "second", "adminpassword123", string(token)); err == nil {
 		t.Fatal("setup succeeded after one-time credential was consumed")
+	}
+}
+
+func TestEnsureSetupTokenSecuresExistingCredential(t *testing.T) {
+	db, err := database.Open(filepath.Join(t.TempDir(), "bootstrap-existing.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if err := database.Migrate(t.Context(), db); err != nil {
+		t.Fatal(err)
+	}
+	tokenPath := filepath.Join(t.TempDir(), "setup-token")
+	if err := os.WriteFile(tokenPath, []byte("existing-token\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	service := NewService(db, tokenPath)
+	token, err := service.EnsureSetupToken(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if token != "existing-token" {
+		t.Fatalf("existing token changed: %q", token)
+	}
+	info, err := os.Stat(tokenPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := info.Mode().Perm(); got != 0o600 {
+		t.Fatalf("secured token mode = %o, want 600", got)
+	}
+}
+
+func TestEnsureSetupTokenRejectsSymlinkCredential(t *testing.T) {
+	db, err := database.Open(filepath.Join(t.TempDir(), "bootstrap-symlink.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if err := database.Migrate(t.Context(), db); err != nil {
+		t.Fatal(err)
+	}
+	external := filepath.Join(t.TempDir(), "external-token")
+	if err := os.WriteFile(external, []byte("external-token\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	tokenPath := filepath.Join(t.TempDir(), "setup-token")
+	if err := os.Symlink(external, tokenPath); err != nil {
+		t.Fatal(err)
+	}
+	service := NewService(db, tokenPath)
+	if _, err := service.EnsureSetupToken(t.Context()); err == nil {
+		t.Fatal("symlinked setup token was accepted")
+	}
+	if _, err := os.Stat(external); err != nil {
+		t.Fatalf("external setup token was modified: %v", err)
 	}
 }
 
