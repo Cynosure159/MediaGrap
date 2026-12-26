@@ -137,3 +137,56 @@ func TestTVShowDetailSharesOneSnapshotPerDirectory(t *testing.T) {
 		t.Fatalf("TV detail directory enumeration budget: got %v want %v", reads, wantReads)
 	}
 }
+
+func TestTVShowDetailOrdersDuplicateEpisodesByRelativePath(t *testing.T) {
+	service, dbFile, source, root := catalogReadFixture(t)
+	showRelative := filepath.Join("Shows", "Synthetic Show")
+	seasonRelative := filepath.Join(showRelative, "Season 01")
+	if err := os.MkdirAll(filepath.Join(root, seasonRelative), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	result, err := dbFile.ExecContext(t.Context(), `INSERT INTO tv_shows(source_id,relative_path,title_hint,year_hint) VALUES(?,?,?,?)`, source.ID, showRelative, "Synthetic Show", 2026)
+	if err != nil {
+		t.Fatal(err)
+	}
+	showID, err := result.LastInsertId()
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, err = dbFile.ExecContext(t.Context(), `INSERT INTO tv_seasons(show_id,season_number) VALUES(?,?)`, showID, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seasonID, err := result.LastInsertId()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, filename := range []string{"z-show.S01E01.mkv", "a-show.S01E01.mkv"} {
+		relative := filepath.Join(seasonRelative, filename)
+		if err := os.WriteFile(filepath.Join(root, relative), []byte("synthetic episode"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		result, err := dbFile.ExecContext(t.Context(), `INSERT INTO media_items(source_id,relative_path,title_hint,file_size,modified_at) VALUES(?,?,?,?,?)`, source.ID, relative, filename, 200, "2026-01-01T00:00:00Z")
+		if err != nil {
+			t.Fatal(err)
+		}
+		mediaID, err := result.LastInsertId()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := dbFile.ExecContext(t.Context(), `INSERT INTO tv_episodes(media_item_id,show_id,season_id,season_number,episode_start,episode_end,title_hint) VALUES(?,?,?,?,?,?,?)`, mediaID, showID, seasonID, 1, 1, 1, filename); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	detail, err := service.repo.GetTVShowDetail(t.Context(), showID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(detail.Episodes) != 2 {
+		t.Fatalf("episode count=%d", len(detail.Episodes))
+	}
+	if detail.Episodes[0].RelativePath != filepath.Join(seasonRelative, "a-show.S01E01.mkv") || detail.Episodes[1].RelativePath != filepath.Join(seasonRelative, "z-show.S01E01.mkv") {
+		t.Fatalf("duplicate episode order: %q then %q", detail.Episodes[0].RelativePath, detail.Episodes[1].RelativePath)
+	}
+}

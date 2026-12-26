@@ -4,6 +4,8 @@ import type { TVShowDetail } from '@/api/library'
 type PendingDetail = {
   promise: Promise<TVShowDetail>
   owners: Set<string>
+  cancelled: boolean
+  cleanup: () => void
 }
 
 const pending = new Map<number, PendingDetail>()
@@ -18,14 +20,33 @@ export function requestTVShowDetail(id: number, signal?: AbortSignal, owner = 'd
   const existing = pending.get(id)
   // The catalog and inspector can share one request, while each consumer may
   // supersede its own stale request when the selection changes.
-  let entry = existing && !existing.owners.has(owner) ? existing : undefined
+  let entry = existing && !existing.cancelled && !existing.owners.has(owner) ? existing : undefined
   if (!entry) {
-    const shared = signal ? api.tvShowDetail(id, signal) : api.tvShowDetail(id)
-    entry = { promise: shared, owners: new Set([owner]) }
-    pending.set(id, entry)
+    const requestController = signal ? new AbortController() : undefined
+    const shared = requestController
+      ? api.tvShowDetail(id, requestController.signal)
+      : api.tvShowDetail(id)
+    const created: PendingDetail = { promise: shared, owners: new Set([owner]), cancelled: false, cleanup: () => {} }
+    if (signal && requestController) {
+      const cancel = () => {
+        if (created.owners.has('catalog')) return
+        created.cancelled = true
+        requestController.abort()
+      }
+      signal.addEventListener('abort', cancel, { once: true })
+      created.cleanup = () => signal.removeEventListener('abort', cancel)
+    }
+    pending.set(id, created)
+    entry = created
     shared.then(
-      () => { if (pending.get(id)?.promise === shared) pending.delete(id) },
-      () => { if (pending.get(id)?.promise === shared) pending.delete(id) },
+      () => {
+        created.cleanup()
+        if (pending.get(id)?.promise === shared) pending.delete(id)
+      },
+      () => {
+        created.cleanup()
+        if (pending.get(id)?.promise === shared) pending.delete(id)
+      },
     )
   } else {
     entry.owners.add(owner)

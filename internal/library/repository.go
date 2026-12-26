@@ -278,7 +278,7 @@ func (r *sqliteRepository) GetTVShowDetail(ctx context.Context, id int64) (TVSho
 		return TVShowDetail{}, errors.New("tv show not found")
 	}
 
-	episodesRows, err := r.db.QueryContext(ctx, `SELECT m.id, m.source_id, m.relative_path, m.title_hint, m.year_hint, m.file_size, m.modified_at, e.season_number, e.episode_start, e.episode_end FROM tv_episodes e JOIN media_items m ON m.id = e.media_item_id WHERE e.show_id = ? AND m.missing = 0 ORDER BY e.season_number, e.episode_start`, id)
+	episodesRows, err := r.db.QueryContext(ctx, `SELECT m.id, m.source_id, m.relative_path, m.title_hint, m.year_hint, m.file_size, m.modified_at, e.season_number, e.episode_start, e.episode_end FROM tv_episodes e JOIN media_items m ON m.id = e.media_item_id WHERE e.show_id = ? AND m.missing = 0 ORDER BY e.season_number, e.episode_start, m.relative_path`, id)
 	if err != nil {
 		return TVShowDetail{}, err
 	}
