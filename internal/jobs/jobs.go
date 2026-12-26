@@ -114,6 +114,8 @@ func (s *Service) SetOutboxLimit(limit int) {
 
 var ErrJobNotFound = errors.New("job not found")
 
+var ErrRenameAlreadyActive = errors.New("rename plan is already queued or running")
+
 var ErrScanAlreadyActive = errors.New("a scan for this source is already queued or running")
 
 func (s *Service) QueuePayload(ctx context.Context, kind string, sourceID *int64, payload []byte) (Job, error) {
@@ -130,7 +132,10 @@ func (s *Service) QueuePayload(ctx context.Context, kind string, sourceID *int64
 	if len(payload) == 0 {
 		payload = []byte(`{}`)
 	}
-	result, err := s.db.ExecContext(ctx, `INSERT INTO jobs(kind, source_id, state, payload, max_retries) SELECT ?, ?, ?, ?, 2 WHERE ? != 'scan' OR NOT EXISTS(SELECT 1 FROM jobs WHERE kind='scan' AND source_id=? AND state IN ('queued','running'))`, kind, sourceID, StateQueued, string(payload), kind, sourceID)
+	result, err := s.db.ExecContext(ctx, `INSERT INTO jobs(kind, source_id, state, payload, max_retries) SELECT ?, ?, ?, ?, 2
+		WHERE (? != 'scan' OR NOT EXISTS(SELECT 1 FROM jobs WHERE kind='scan' AND source_id=? AND state IN ('queued','running')))
+		AND (? != 'rename_execute' OR NOT EXISTS(SELECT 1 FROM jobs WHERE kind='rename_execute' AND payload=? AND state IN ('queued','running')))`,
+		kind, sourceID, StateQueued, string(payload), kind, sourceID, kind, string(payload))
 	if err != nil {
 		return Job{}, fmt.Errorf("queue job: %w", err)
 	}
@@ -139,6 +144,9 @@ func (s *Service) QueuePayload(ctx context.Context, kind string, sourceID *int64
 		return Job{}, err
 	}
 	if changed == 0 {
+		if kind == "rename_execute" {
+			return Job{}, ErrRenameAlreadyActive
+		}
 		return Job{}, ErrScanAlreadyActive
 	}
 	id, err := result.LastInsertId()
@@ -225,7 +233,7 @@ func (s *Service) Retry(ctx context.Context, id int64) (Job, error) {
 	if err != nil {
 		return Job{}, err
 	}
-	if job.Kind == "automation_apply" || job.Kind == "automation_task" || job.Kind == "tv_season_scrape" {
+	if job.Kind == "automation_apply" || job.Kind == "automation_task" || job.Kind == "tv_season_scrape" || job.Kind == "rename_execute" {
 		return Job{}, errors.New("this job requires its scoped retry or a new approved plan")
 	}
 	if job.State != StateFailed && job.State != StateCancelled && job.State != StateInterrupted {

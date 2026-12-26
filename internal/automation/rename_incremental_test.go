@@ -1,6 +1,7 @@
 package automation
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -38,6 +39,15 @@ func TestRenamePlanIncrementalClassification(t *testing.T) {
 				t.Fatalf("fingerprint=%q err=%v", before, err)
 			}
 			plan, err := s.Preview(t.Context(), p, "rename", PreviewInput{MediaID: 1, Pattern: tc.after, IdempotencyKey: "rename-preview"})
+			if tc.name == "episode-tokens" || tc.name == "episode-to-movie" {
+				if !errors.Is(err, ErrConflict) {
+					t.Fatalf("unsafe episode change: %+v %v", plan, err)
+				}
+				if _, err = os.Stat(filepath.Join(root, tc.before+".mkv")); err != nil {
+					t.Fatal(err)
+				}
+				return
+			}
 			if err != nil {
 				t.Fatal(err)
 			}

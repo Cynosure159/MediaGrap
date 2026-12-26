@@ -214,3 +214,21 @@ func TestNFOUpgradeAfterSourceRelocation(t *testing.T) {
 		t.Fatalf("original season paths: count=%d, err=%v", count, err)
 	}
 }
+
+func TestRenameUpgradeExpiresIncompletePreviews(t *testing.T) {
+	db := openBeforeMigration(t, "0025")
+	if _, err := db.Exec(`INSERT INTO rename_plans(id,pattern,state) VALUES
+		('old','Title','previewed'),('done','Film','applied')`); err != nil {
+		t.Fatal(err)
+	}
+	if err := Migrate(t.Context(), db); err != nil {
+		t.Fatal(err)
+	}
+	var matched int
+	err := db.QueryRow(`SELECT COUNT(*) FROM rename_plans
+		WHERE (id='old' AND state='conflicted' AND has_conflicts=1 AND warnings_json='["source_changed"]')
+		OR (id='done' AND state='applied' AND has_conflicts=0)`).Scan(&matched)
+	if err != nil || matched != 2 {
+		t.Fatalf("upgraded rename plans: count=%d err=%v", matched, err)
+	}
+}

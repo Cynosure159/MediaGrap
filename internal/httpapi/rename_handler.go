@@ -2,8 +2,11 @@ package httpapi
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strconv"
+
+	"github.com/mediagrap/mediagrap/internal/jobs"
 )
 
 type renamePlanRequest struct {
@@ -93,8 +96,21 @@ func (s *server) applyRenamePlan(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	plan, err := s.library.GetRenamePlan(r.Context(), id)
+	if err != nil {
+		writeError(w, http.StatusNotFound, "not_found", "plan not found")
+		return
+	}
+	if plan.State != "previewed" || plan.HasConflicts {
+		writeError(w, http.StatusConflict, "rename_conflict", "Resolve conflicts and preview the rename again")
+		return
+	}
 	payload, _ := json.Marshal(map[string]string{"planId": id})
 	job, err := s.library.QueuePayload(r.Context(), "rename_execute", nil, payload)
+	if errors.Is(err, jobs.ErrRenameAlreadyActive) {
+		writeError(w, http.StatusConflict, "rename_conflict", "This rename is already queued")
+		return
+	}
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "internal_error", err.Error())
 		return

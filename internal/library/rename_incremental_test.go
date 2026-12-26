@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 )
@@ -13,7 +14,7 @@ func TestRenameDirectoryKeepsMediaAndSidecarIdentity(t *testing.T) {
 	for _, test := range []struct{ name, stem, operation string }{
 		{"directory and basename", "New", "rename"},
 		{"directory only", "Movie", "keep"},
-		{"directory moved before file conflict", "New", "conflict"},
+		{"conflict blocks parent move", "New", "conflict"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			s, source, root, _ := scanBatchFixture(t, 0)
@@ -37,26 +38,11 @@ func TestRenameDirectoryKeepsMediaAndSidecarIdentity(t *testing.T) {
 			if err != nil || plan.HasConflicts {
 				t.Fatalf("preview: %+v %v", plan, err)
 			}
-			if test.operation == "keep" {
-				for i := range plan.Items {
-					if plan.Items[i].Kind == "video" {
-						plan.Items[i].Operation = "keep"
-						plan.Items[i].MediaItemID = 0
-					}
-				}
-				items, err := json.Marshal(plan.Items)
-				if err != nil {
-					t.Fatal(err)
-				}
-				if _, err := s.db.Exec(`UPDATE rename_plans SET items_json=? WHERE id=?`, string(items), plan.ID); err != nil {
-					t.Fatal(err)
-				}
-			}
-			wantStem := test.stem
+			wantDir, wantStem := "After", test.stem
 			if test.operation == "conflict" {
 				snapshotFixture(t, root, "Before/New.mkv")
 				snapshotFixture(t, root, "Before/New.jpg")
-				wantStem = "Movie"
+				wantDir, wantStem = "Before", "Movie"
 			}
 			err = s.ApplyRenamePlan(t.Context(), plan.ID, nil)
 			if (err != nil) != (test.operation == "conflict") {
@@ -65,14 +51,14 @@ func TestRenameDirectoryKeepsMediaAndSidecarIdentity(t *testing.T) {
 			for id, stem := range map[int64]string{movie: wantStem, other: "Other"} {
 				var path, fingerprint, sidecar string
 				err := s.db.QueryRow(`SELECT m.relative_path,m.scan_fingerprint,a.relative_path FROM media_items m JOIN sidecar_assets a ON a.media_item_id=m.id WHERE m.id=?`, id).Scan(&path, &fingerprint, &sidecar)
-				if err != nil || path != "After/"+stem+".mkv" || fingerprint != "" || sidecar != "After/"+stem+".jpg" {
+				if err != nil || path != wantDir+"/"+stem+".mkv" || (fingerprint == "") != (wantDir == "After") || sidecar != wantDir+"/"+stem+".jpg" {
 					t.Fatalf("item %d: path=%q fingerprint=%q sidecar=%q err=%v", id, path, fingerprint, sidecar, err)
 				}
 			}
 			if err := s.scan(t.Context(), 0, source.ID, "incremental", nil); err != nil {
 				t.Fatal(err)
 			}
-			if lookup("After/"+wantStem+".mkv") != movie || lookup("After/Other.mkv") != other {
+			if lookup(wantDir+"/"+wantStem+".mkv") != movie || lookup(wantDir+"/Other.mkv") != other {
 				t.Fatal("rescan changed media identity")
 			}
 		})
@@ -115,10 +101,23 @@ func TestRenamePlanIncrementalClassification(t *testing.T) {
 				}
 				plan, err = s.PreviewTVRenamePlan(t.Context(), shows[0].ID, nil, nil, tc.after)
 			}
-			if err != nil || plan.HasConflicts {
+			if tc.name == "episode-tokens" || tc.name == "episode-to-movie" {
+				if err != nil || !plan.HasConflicts || !slices.Contains(plan.Warnings, "episode_range") {
+					t.Fatalf("unsafe classification change: %+v %v", plan, err)
+				}
+				if err = s.ApplyRenamePlan(t.Context(), plan.ID, nil); err == nil {
+					t.Fatal("accepted changed episode coverage")
+				}
+				// Reclassification also runs after a manually corrected path.
+				if err = os.Rename(filepath.Join(root, tc.before+".mkv"), filepath.Join(root, tc.after+".mkv")); err != nil {
+					t.Fatal(err)
+				}
+				if _, err = s.db.Exec("UPDATE media_items SET relative_path=?,scan_fingerprint='' WHERE id=?", tc.after+".mkv", id); err != nil {
+					t.Fatal(err)
+				}
+			} else if err != nil || plan.HasConflicts {
 				t.Fatalf("preview=%+v err=%v", plan, err)
-			}
-			if err = s.ApplyRenamePlan(t.Context(), plan.ID, nil); err != nil {
+			} else if err = s.ApplyRenamePlan(t.Context(), plan.ID, nil); err != nil {
 				t.Fatal(err)
 			}
 			var path, fingerprint string
@@ -285,7 +284,7 @@ func TestRenamePlanFailurePreservesScanFingerprint(t *testing.T) {
 		t.Fatalf("rename job=%+v err=%v", job, err)
 	}
 	current, err := s.GetRenamePlan(t.Context(), plan.ID)
-	if err != nil || current.State != "partial" || current.Items[0].Status != "failed" {
+	if err != nil || current.State != "conflicted" || current.Items[0].Status != "failed" {
 		t.Fatalf("plan=%+v err=%v", current, err)
 	}
 	var path, after string
