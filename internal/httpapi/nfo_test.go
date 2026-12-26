@@ -399,3 +399,68 @@ func TestNFOStartupAliasCannotSwitchLibraries(t *testing.T) {
 		}
 	}
 }
+
+func TestMovieNFOCaseAliasesFollowVolume(t *testing.T) {
+	for _, mode := range []string{"existing", "new"} {
+		t.Run(mode, func(t *testing.T) {
+			tc := movieNFOFixture(t, "")
+			target := filepath.Join(tc.mediaRoot, "North.nfo")
+			if mode == "existing" {
+				if err := os.WriteFile(target, []byte("<movie/>"), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			plan := previewMovieNFO(t, tc)
+			if err := os.WriteFile(filepath.Join(tc.mediaRoot, "north.mp4"), []byte("second"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := tc.db.Exec(`INSERT INTO media_items(id,source_id,relative_path,title_hint,file_size,modified_at) VALUES(2,1,'north.mp4','Other',6,'now')`); err != nil {
+				t.Fatal(err)
+			}
+			apply := "/api/v1/write-plans/" + plan.ID + "/apply"
+			_, err := os.Stat(filepath.Join(tc.mediaRoot, "north.mkv"))
+			if os.IsNotExist(err) {
+				previewMovieNFO(t, tc)
+				tvEditHTTP(t, tc, apply, "", 200)
+				if _, err := os.Stat(filepath.Join(tc.mediaRoot, "north.nfo")); !os.IsNotExist(err) {
+					t.Fatalf("wrote other sidecar: %v", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			tvJobHTTP(t, tc, http.MethodPost, moviePreviewURL, movieDraft, true, true, 409)
+			checkNFOFailure(t, tc, apply, "", 409, "nfo_stale")
+			data, err := os.ReadFile(target)
+			if mode == "new" && !os.IsNotExist(err) || mode == "existing" && (err != nil || string(data) != "<movie/>") {
+				t.Fatalf("target changed: %s %v", data, err)
+			}
+		})
+	}
+}
+
+func TestNFOSelectionRetryAfterPublishAuditRollback(t *testing.T) {
+	tc := twoSeasonShow(t)
+	before := tvFiles(t, tc)
+	if _, err := tc.db.Exec(`CREATE TRIGGER forbid_intent BEFORE INSERT ON audit_entries WHEN NEW.action='nfo.publish' BEGIN SELECT RAISE(ABORT,'no space'); END`); err != nil {
+		t.Fatal(err)
+	}
+	result := checkNFOFailure(t, tc, tvShowURL+"/select", `{"candidateId":"99"}`, 500, "nfo_audit_failed").Write
+	if !result.MetadataSaved || !result.AuditFailed || result.NFOWritten || len(result.Results) != 9 || !reflect.DeepEqual(before, tvFiles(t, tc)) {
+		t.Fatalf("unexpected results: %+v", result)
+	}
+	if _, err := tc.db.Exec(`DROP TRIGGER forbid_intent;
+        CREATE TRIGGER no_resave BEFORE UPDATE ON tv_metadata BEGIN SELECT RAISE(ABORT,'unexpected save'); END`); err != nil {
+		t.Fatal(err)
+	}
+	for _, item := range result.Results {
+		if !item.Retryable || item.State != "previewed" || item.NFOWritten {
+			t.Fatalf("not retryable: %+v", item)
+		}
+		got := tvEditHTTP(t, tc, "/api/v1/write-plans/"+item.PlanID+"/apply", "", 200)
+		if !got.NFOWritten || got.Retryable || !got.MetadataSaved {
+			t.Fatalf("file retry: %+v", got)
+		}
+	}
+}

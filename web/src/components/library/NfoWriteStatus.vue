@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed } from 'vue'
+import { canRetryNfo } from '@/composables/useNfoWrite'
 import type { NfoResult, NfoWriteOutcome } from '@/api/types'
 
 const props = defineProps<{
@@ -33,7 +34,7 @@ function status(item: NfoResult) {
       <li v-for="item in pending" :key="item.planId">
         <code><template v-if="item.seasonNumber != null">S{{ String(item.seasonNumber).padStart(2, '0') }} · </template>{{ item.targetPath }}</code>
         <span>{{ status(item) }}</span>
-        <button v-if="item.retryable && item.state === 'failed'" class="btn btn-outline" type="button"
+        <button v-if="canRetryNfo(item)" class="btn btn-outline" type="button"
           :disabled="disabled" @click="emit('retry', item)">{{ labels.nfoRetryWrite }}</button>
       </li>
     </ul>

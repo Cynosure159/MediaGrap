@@ -65,6 +65,13 @@ func (s *Service) ApplyBrowserPlan(ctx context.Context, id string, allowed func(
 		return s.rejectPlan(ctx, p, err)
 	}
 	if err != nil {
+		// A candidate can already be saved when the publication intent rolls back.
+		// Offer a file-only retry only if the original state is still durable.
+		if p.MetadataSaved {
+			if saved, readErr := s.Plan(ctx, id); readErr == nil && saved.State == p.State {
+				p.Retryable = saved.Retryable
+			}
+		}
 		return p, err
 	}
 	p.MetadataSaved = true

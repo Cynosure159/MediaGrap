@@ -77,7 +77,7 @@ func (r *sqliteRepository) GetWritePlan(ctx context.Context, id string) (WritePl
 	plan.Original, plan.WillReplace = original.String, original.Valid
 	plan.Conflict = plan.State == "conflicted"
 	plan.NFOWritten = plan.State == "applied"
-	plan.Retryable = plan.State == "failed" && plan.MetadataSaved
+	plan.Retryable = plan.MetadataSaved && (plan.State == "failed" || plan.State == "previewed")
 	return plan, nil
 }
 

@@ -136,13 +136,22 @@ func (s *Service) movieWriteTarget(ctx context.Context, dir *os.Root, id int64, 
 	if err != nil {
 		return "", err
 	}
+	name := filepath.Base(target)
+	fallback, err := sameMovieSidecar(dir, name, "movie.nfo", mediaPath)
+	if err != nil {
+		return "", err
+	}
 	for _, other := range siblings {
 		named := strings.TrimSuffix(other, filepath.Ext(other)) + ".nfo"
-		if named == filepath.Base(target) {
+		same, err := sameMovieSidecar(dir, name, named, mediaPath)
+		if err != nil {
+			return "", err
+		}
+		if same {
 			return "", ErrSharedMovieNFO
 		}
 		// A directory-wide movie.nfo is shared only by films without a named sidecar.
-		if filepath.Base(target) == "movie.nfo" {
+		if fallback {
 			if _, err := dir.Lstat(named); errors.Is(err, os.ErrNotExist) {
 				return "", ErrSharedMovieNFO
 			} else if err != nil {
@@ -151,6 +160,33 @@ func (s *Service) movieWriteTarget(ctx context.Context, dir *os.Root, id int64, 
 		}
 	}
 	return target, nil
+}
+
+// The media volume determines case sensitivity. For a new NFO, look up the
+// existing video under the other spelling without creating probe files.
+func sameMovieSidecar(dir *os.Root, target, other, video string) (bool, error) {
+	if target == other {
+		return true, nil
+	}
+	if !strings.EqualFold(target, other) {
+		return false, nil
+	}
+	info, err := dir.Lstat(target)
+	if errors.Is(err, os.ErrNotExist) {
+		info, err = dir.Lstat(filepath.Base(video))
+		other = strings.TrimSuffix(other, ".nfo") + filepath.Ext(video)
+	}
+	if err != nil {
+		return false, err
+	}
+	alias, err := dir.Lstat(other)
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return os.SameFile(info, alias), nil
 }
 
 // Include overlapping sources. Close the rows before looking up sibling files on disk.
@@ -180,13 +216,10 @@ func (s *Service) movieSiblings(ctx context.Context, id int64, target string) ([
 		if folder != "." {
 			prefix = folder + string(filepath.Separator)
 		}
-		if filepath.Base(target) != "movie.nfo" {
-			prefix += strings.TrimSuffix(filepath.Base(target), ".nfo") + "."
-		}
 		matches, err := s.db.QueryContext(ctx, `SELECT m.relative_path FROM media_items m
             WHERE m.source_id=? AND m.id<>? AND m.missing=0
-              AND m.relative_path>=? AND m.relative_path<?
-              AND NOT EXISTS (SELECT 1 FROM tv_episodes e WHERE e.media_item_id=m.id)`, sourceID, id, prefix, prefix+string(unicode.MaxRune))
+              AND m.relative_path>=? AND m.relative_path<? AND instr(substr(m.relative_path,length(?)+1),?)=0
+              AND NOT EXISTS (SELECT 1 FROM tv_episodes e WHERE e.media_item_id=m.id)`, sourceID, id, prefix, prefix+string(unicode.MaxRune), prefix, string(filepath.Separator))
 		if err != nil {
 			return nil, err
 		}
@@ -196,9 +229,7 @@ func (s *Service) movieSiblings(ctx context.Context, id int64, target string) ([
 				matches.Close()
 				return nil, err
 			}
-			if filepath.Dir(path) == folder {
-				siblings = append(siblings, filepath.Base(path))
-			}
+			siblings = append(siblings, filepath.Base(path))
 		}
 		matches.Close()
 		if err := matches.Err(); err != nil {

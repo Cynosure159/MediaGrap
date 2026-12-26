@@ -34,12 +34,13 @@ function catalog(mediaKind: 'movies' | 'shows') {
 afterEach(() => vi.restoreAllMocks())
 
 describe('catalog scrape results', () => {
-  it('states the full show scope and retries only the failed file after an automatic match', async () => {
+  it.each(['failed', 'previewed'])('retries only the unwritten %s file after an automatic show match', async state => {
+    const auditFailed = state === 'previewed'
     const search = vi.spyOn(api, 'tvShowCandidates').mockResolvedValue({ items: [candidate] })
-    const select = vi.spyOn(api, 'selectTVShowCandidate').mockRejectedValue(new RequestError('partial', 409, 'nfo_write_failed', {
-      metadataSaved: true, nfoWritten: false, results: [
+    const select = vi.spyOn(api, 'selectTVShowCandidate').mockRejectedValue(new RequestError('partial', auditFailed ? 500 : 409, auditFailed ? 'nfo_audit_failed' : 'nfo_write_failed', {
+      metadataSaved: true, nfoWritten: false, auditFailed, results: [
         { ...failed, planId: 'first', seasonNumber: 1, state: 'applied', retryable: false, nfoWritten: true },
-        failed,
+        { ...failed, state },
       ],
     }))
     const apply = vi.spyOn(api, 'applyNfo').mockResolvedValue({
@@ -54,6 +55,7 @@ describe('catalog scrape results', () => {
       await flushPromises()
       const status = wrapper.get('[role=alert]')
       expect(status.text()).toContain(labels.nfoLibrarySaved)
+      if (auditFailed) expect(status.text()).toContain(labels.nfo_audit_failed)
       expect(status.text()).toContain('S02 · season.nfo')
       expect(status.text()).not.toContain('S01')
       expect(status.findAll('li button')).toHaveLength(1)

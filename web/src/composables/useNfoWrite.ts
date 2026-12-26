@@ -20,6 +20,10 @@ export async function nfoResult(operation: Promise<NfoWriteOutcome>): Promise<Nf
   }
 }
 
+export function canRetryNfo(item: NfoResult) {
+  return item.retryable && (item.state === 'failed' || item.state === 'previewed')
+}
+
 export function useNfoWrite(csrf: () => string) {
   const outcome = shallowRef<NfoWriteOutcome | null>(null)
 
@@ -27,7 +31,7 @@ export function useNfoWrite(csrf: () => string) {
   // including any uncertain publication, until the user leaves this selection.
   async function retryFile(item: NfoResult) {
     const previous = outcome.value
-    if (!previous?.results?.includes(item) || !item.retryable || item.state !== 'failed') return false
+    if (!previous?.results?.includes(item) || !canRetryNfo(item)) return false
     let result: NfoResult
     let auditFailed = previous.auditFailed
     try {
@@ -41,6 +45,7 @@ export function useNfoWrite(csrf: () => string) {
     }
     if (outcome.value !== previous) return false
     const results = previous.results.map(row => row === item ? result : row)
+    if (results.every(row => row.state === 'applied')) auditFailed = false
     outcome.value = { ...previous, auditFailed, results, nfoWritten: results.every(row => row.nfoWritten) }
     return true
   }
