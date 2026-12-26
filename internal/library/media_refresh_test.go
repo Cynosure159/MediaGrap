@@ -124,12 +124,33 @@ func TestRefreshSeasonAndAutomationPartialWrites(t *testing.T) {
 	if len(recorder.shows) != 0 {
 		t.Fatalf("failed season without publication refreshed %v", recorder.shows)
 	}
-	if _, err := service.db.Exec(`UPDATE tv_season_job_targets SET status='succeeded' WHERE job_id=2 AND target_id=1`); err != nil {
+	if _, err := service.db.Exec(`UPDATE tv_season_job_targets SET status='needs_review',error_code='intent_commit_failed' WHERE job_id=2 AND target_id=1`); err != nil {
+		t.Fatal(err)
+	}
+	service.refreshCompletedJob(t.Context(), jobs.Job{ID: 2, Kind: "tv_season_scrape", State: jobs.StateInterrupted})
+	if len(recorder.shows) != 0 {
+		t.Fatalf("intent commit failure refreshed %v", recorder.shows)
+	}
+	if _, err := service.db.Exec(`UPDATE tv_season_job_targets SET status='needs_review',error_code='interrupted_intent' WHERE job_id=2 AND target_id=1`); err != nil {
+		t.Fatal(err)
+	}
+	service.refreshCompletedJob(t.Context(), jobs.Job{ID: 2, Kind: "tv_season_scrape", State: jobs.StateInterrupted})
+	if len(recorder.shows) != 0 {
+		t.Fatalf("interrupted intent refreshed %v", recorder.shows)
+	}
+	if _, err := service.db.Exec(`UPDATE tv_season_job_targets SET status='needs_review',error_code='publication_uncertain' WHERE job_id=2 AND target_id=1`); err != nil {
 		t.Fatal(err)
 	}
 	service.refreshCompletedJob(t.Context(), jobs.Job{ID: 2, Kind: "tv_season_scrape", State: jobs.StateInterrupted})
 	if len(recorder.shows) != 1 || recorder.shows[0] != 2 {
-		t.Fatalf("season partial refresh %v", recorder.shows)
+		t.Fatalf("partial season publication refresh %v", recorder.shows)
+	}
+	if _, err := service.db.Exec(`UPDATE tv_season_job_targets SET status='succeeded',nfo_written=1,error_code='' WHERE job_id=2 AND target_id=1`); err != nil {
+		t.Fatal(err)
+	}
+	service.refreshCompletedJob(t.Context(), jobs.Job{ID: 2, Kind: "tv_season_scrape", State: jobs.StateInterrupted})
+	if len(recorder.shows) != 2 || recorder.shows[1] != 2 {
+		t.Fatalf("successful season refresh %v", recorder.shows)
 	}
 
 	if _, err := service.db.Exec(`INSERT INTO users(id,username,password_hash) VALUES(1,'admin','hash')`); err != nil {

@@ -301,7 +301,18 @@ func (s *Service) refreshCompletedJob(ctx context.Context, job Job) {
 		}
 	case "tv_season_scrape":
 		var id int64
-		if err := s.db.QueryRowContext(ctx, `SELECT show_id FROM tv_season_jobs WHERE job_id=? AND EXISTS (SELECT 1 FROM tv_season_job_targets WHERE job_id=? AND status IN ('succeeded','needs_review'))`, job.ID, job.ID).Scan(&id); err == nil {
+		if err := s.db.QueryRowContext(ctx, `SELECT show_id FROM tv_season_jobs WHERE job_id=? AND EXISTS (
+			SELECT 1 FROM tv_season_job_targets
+			WHERE job_id=? AND (
+				status='succeeded' OR nfo_written=1 OR
+				(status='needs_review' AND error_code IN (
+					'publication_uncertain',
+					'publication_sync_uncertain',
+					'publication_verification_failed',
+					'root_changed_after_publication'
+				))
+			)
+		)`, job.ID, job.ID).Scan(&id); err == nil {
 			showIDs = appendUniqueID(showIDs, id)
 		}
 	case "automation_apply", "automation_task":

@@ -166,7 +166,7 @@ Settings saved in the UI override environment fallbacks; clearing a saved field 
 
 ### Jellyfin refresh
 
-The **Settings → Integrations & API** page has an optional Jellyfin section. Enter the Jellyfin HTTP(S) URL and API key, then enable **Targeted media refresh**. After a successful local NFO, artwork, rename, TV season, or approved automation write, or a recorded partial publication, MediaGrap sends only the affected indexed file paths or show directory to Jellyfin's `Library/Media/Updated` endpoint. A disabled or unconfigured integration makes no request. Refresh retries are bounded and never repeat the local file operation when the remote request fails.
+The **Settings → Integrations & API** page has an optional Jellyfin section. Enter the Jellyfin HTTP(S) URL and API key, then enable **Targeted media refresh**. After a successful local NFO, artwork, rename, TV season, or approved automation write, or a target explicitly recorded as published or publication-uncertain, MediaGrap sends only the affected indexed file paths or show directory to Jellyfin's `Library/Media/Updated` endpoint. Pending intents and interrupted intents do not trigger a refresh. A disabled or unconfigured integration makes no request. Refresh retries are bounded and never repeat the local file operation when the remote request fails.
 
 | Environment fallback | Default / purpose |
 | --- | --- |
