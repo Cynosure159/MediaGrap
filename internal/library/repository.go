@@ -143,26 +143,23 @@ func (r *sqliteRepository) ListMedia(ctx context.Context, query string, page, pa
 	var countQuery string
 	var selectQuery string
 	var args []any
-
 	if trimmed == "" {
 		countQuery = `SELECT COUNT(*) FROM media_items m LEFT JOIN tv_episodes e ON e.media_item_id = m.id WHERE m.missing = 0 AND e.media_item_id IS NULL`
-		selectQuery = `SELECT m.id, m.source_id, m.relative_path, m.title_hint, m.year_hint, m.file_size, m.modified_at, COALESFF_METADATA_TITLE(meta.title), COALESFF_METADATA_POSTER(meta.poster_url) FROM media_items m LEFT JOIN tv_episodes e ON e.media_item_id = m.id LEFT JOIN media_metadata meta ON meta.media_item_id = m.id WHERE m.missing = 0 AND e.media_item_id IS NULL ORDER BY m.relative_path COLLATE NOCASE LIMIT ? OFFSET ?`
-		// Using standard SQL without custom UDFs:
-		selectQuery = `SELECT m.id, m.source_id, m.relative_path, m.title_hint, m.year_hint, m.file_size, m.modified_at, COALESCE(meta.title, ''), COALESCE(meta.poster_url, '') FROM media_items m LEFT JOIN tv_episodes e ON e.media_item_id = m.id LEFT JOIN media_metadata meta ON meta.media_item_id = m.id WHERE m.missing = 0 AND e.media_item_id IS NULL ORDER BY m.relative_path COLLATE NOCASE LIMIT ? OFFSET ?`
+		selectQuery = `SELECT m.id, m.source_id, m.relative_path, m.title_hint, m.year_hint, m.file_size, m.modified_at, COALESCE(meta.title, ''), COALESCE(meta.poster_url, ''), meta.year FROM media_items m LEFT JOIN tv_episodes e ON e.media_item_id = m.id LEFT JOIN media_metadata meta ON meta.media_item_id = m.id WHERE m.missing = 0 AND e.media_item_id IS NULL ORDER BY m.relative_path COLLATE NOCASE LIMIT ? OFFSET ?`
 		args = []any{pageSize, offset}
 	} else {
 		pattern := "%" + trimmed + "%"
 		countQuery = `SELECT COUNT(*) FROM media_items m LEFT JOIN tv_episodes e ON e.media_item_id = m.id LEFT JOIN media_metadata meta ON meta.media_item_id = m.id WHERE m.missing = 0 AND e.media_item_id IS NULL AND (m.relative_path LIKE ? OR m.title_hint LIKE ? OR meta.title LIKE ?)`
-		selectQuery = `SELECT m.id, m.source_id, m.relative_path, m.title_hint, m.year_hint, m.file_size, m.modified_at, COALESCE(meta.title, ''), COALESCE(meta.poster_url, '') FROM media_items m LEFT JOIN tv_episodes e ON e.media_item_id = m.id LEFT JOIN media_metadata meta ON meta.media_item_id = m.id WHERE m.missing = 0 AND e.media_item_id IS NULL AND (m.relative_path LIKE ? OR m.title_hint LIKE ? OR meta.title LIKE ?) ORDER BY m.relative_path COLLATE NOCASE LIMIT ? OFFSET ?`
+		selectQuery = `SELECT m.id, m.source_id, m.relative_path, m.title_hint, m.year_hint, m.file_size, m.modified_at, COALESCE(meta.title, ''), COALESCE(meta.poster_url, ''), meta.year FROM media_items m LEFT JOIN tv_episodes e ON e.media_item_id = m.id LEFT JOIN media_metadata meta ON meta.media_item_id = m.id WHERE m.missing = 0 AND e.media_item_id IS NULL AND (m.relative_path LIKE ? OR m.title_hint LIKE ? OR meta.title LIKE ?) ORDER BY m.relative_path COLLATE NOCASE LIMIT ? OFFSET ?`
 		args = []any{pattern, pattern, pattern, pageSize, offset}
 	}
 
 	var total int
 	countArgs := args
-	if trimmed != "" {
-		countArgs = []any{"%" + trimmed + "%", "%" + trimmed + "%", "%" + trimmed + "%"}
-	} else {
+	if trimmed == "" {
 		countArgs = nil
+	} else {
+		countArgs = args[:3]
 	}
 	if err := r.db.QueryRowContext(ctx, countQuery, countArgs...).Scan(&total); err != nil {
 		return Page{}, err
@@ -172,34 +169,32 @@ func (r *sqliteRepository) ListMedia(ctx context.Context, query string, page, pa
 	if err != nil {
 		return Page{}, err
 	}
-	defer rows.Close()
-
 	items := make([]MediaItem, 0)
 	for rows.Next() {
-		var item MediaItem
-		var year sql.NullInt64
-		var title, poster string
-		if err := rows.Scan(&item.ID, &item.SourceID, &item.RelativePath, &item.TitleHint, &year, &item.FileSize, &item.ModifiedAt, &title, &poster); err != nil {
-			return Page{}, err
+		item, scanErr := scanItem(rows)
+		if scanErr != nil {
+			rows.Close()
+			return Page{}, scanErr
 		}
-		if year.Valid {
-			y := int(year.Int64)
-			item.YearHint = &y
-		}
-		item.Title = title
-		item.PosterURL = poster
 		items = append(items, item)
 	}
-
-	for i := range items {
-		sidecars, err := r.GetSidecars(ctx, items[i].ID)
-		if err == nil {
-			items[i].Sidecars = sidecars
-			items[i].LocalPoster = HasLocalArtwork(sidecars, "poster")
-		}
+	rowsErr := rows.Err()
+	closeErr := rows.Close()
+	if rowsErr != nil {
+		return Page{}, rowsErr
 	}
-
-	return Page{Items: items, Total: total, Page: page, PageSize: pageSize}, rows.Err()
+	if closeErr != nil {
+		return Page{}, closeErr
+	}
+	for i := range items {
+		sidecars, sidecarErr := r.GetSidecars(ctx, items[i].ID)
+		if sidecarErr != nil {
+			return Page{}, sidecarErr
+		}
+		items[i].Sidecars = sidecars
+		items[i].LocalPoster = HasLocalArtwork(sidecars, "poster")
+	}
+	return Page{Items: items, Total: total, Page: page, PageSize: pageSize}, nil
 }
 
 func (r *sqliteRepository) GetMediaItem(ctx context.Context, id int64) (MediaItem, error) {
@@ -272,8 +267,17 @@ func (r *sqliteRepository) ListTVShows(ctx context.Context, query string) ([]TVS
 
 func (r *sqliteRepository) GetTVShowDetail(ctx context.Context, id int64) (TVShowDetail, error) {
 	var show TVShow
-	err := r.db.QueryRowContext(ctx, `SELECT s.id, s.source_id, s.relative_path, s.title_hint, s.year_hint, meta.year, (SELECT COUNT(DISTINCT e.season_number) FROM tv_episodes e JOIN media_items m ON m.id = e.media_item_id WHERE e.show_id = s.id AND m.missing = 0), (SELECT COUNT(*) FROM tv_episodes e JOIN media_items m ON m.id = e.media_item_id WHERE e.show_id = s.id AND m.missing = 0), COALESCE(meta.poster_url, '') FROM tv_shows s LEFT JOIN tv_metadata meta ON meta.show_id = s.id WHERE s.id = ?`, id).
-		Scan(&show.ID, &show.SourceID, &show.RelativePath, &show.TitleHint, &show.YearHint, &show.Year, &show.SeasonCount, &show.EpisodeCount, &show.PosterURL)
+	err := r.db.QueryRowContext(ctx, `SELECT s.id, s.source_id, s.relative_path, s.title_hint, s.year_hint, meta.year,
+		(SELECT COUNT(*) FROM tv_episodes e JOIN media_items m ON m.id = e.media_item_id WHERE e.show_id = s.id AND m.missing = 0),
+		(SELECT COUNT(DISTINCT e.season_number) FROM tv_episodes e JOIN media_items m ON m.id = e.media_item_id WHERE e.show_id = s.id AND m.missing = 0),
+		COALESCE(meta.title, ''), COALESCE(meta.poster_url, ''), s.created_at,
+		COALESCE((SELECT MAX(ep.air_date)
+			FROM tv_episode_metadata ep
+			JOIN tv_episodes e ON e.show_id = ep.show_id AND e.season_number = ep.season_number AND ep.episode_number BETWEEN e.episode_start AND e.episode_end
+			JOIN media_items m ON m.id = e.media_item_id
+			WHERE ep.show_id = s.id AND m.missing = 0), '')
+		FROM tv_shows s LEFT JOIN tv_metadata meta ON meta.show_id = s.id WHERE s.id = ?`, id).
+		Scan(&show.ID, &show.SourceID, &show.RelativePath, &show.TitleHint, &show.YearHint, &show.Year, &show.EpisodeCount, &show.SeasonCount, &show.Title, &show.PosterURL, &show.AddedAt, &show.LatestAirDate)
 	if err != nil {
 		return TVShowDetail{}, errors.New("tv show not found")
 	}

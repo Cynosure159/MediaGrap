@@ -80,7 +80,7 @@ Useful targeted tests and synthetic benchmarks:
 
 ```sh
 go test ./internal/library -run 'TestCatalogSingleConnection|TestScan|TestRenamePlanIncrementalClassification' -count=1
-go test ./internal/library -run 'TestMovieCatalogUsesIndexedSidecarsWithoutDirectoryReads|TestTVShowDetailSharesOneSnapshotPerDirectory' -count=1
+go test ./internal/library -run 'TestMovieCatalogUsesIndexedSidecarsWithoutDirectoryReads|TestMovieCatalogSearchIncludesRelativePath|TestTVShowDetailSharesOneSnapshotPerDirectory|TestTVShowListAndDetailIgnoreAiredDatesForMissingEpisodes' -count=1
 go test ./internal/httpapi -run 'TestReadiness|TestLiveness|TestSource|TestSession' -count=1
 go test ./internal/jobs -run TestConcurrentScanQueueAndRetry -count=1
 go test ./internal/library -run '^$' -bench '^BenchmarkScanReaders(NFO)?$' -benchtime=1x -count=3

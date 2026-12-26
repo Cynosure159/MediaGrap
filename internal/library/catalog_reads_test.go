@@ -75,6 +75,29 @@ func TestMovieCatalogUsesIndexedSidecarsWithoutDirectoryReads(t *testing.T) {
 	}
 }
 
+func TestMovieCatalogSearchIncludesRelativePath(t *testing.T) {
+	service, dbFile, source, root := catalogReadFixture(t)
+	relative := filepath.Join("Directory", "Video.mkv")
+	if err := os.MkdirAll(filepath.Dir(filepath.Join(root, relative)), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, relative), []byte("synthetic movie"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := dbFile.ExecContext(t.Context(), `INSERT INTO media_items(source_id,relative_path,title_hint,file_size,modified_at) VALUES(?,?,?,?,?)`, source.ID, relative, "Unrelated title", 100, "2026-01-01T00:00:00Z"); err != nil {
+		t.Fatal(err)
+	}
+	for _, query := range []string{"Directory", "Video"} {
+		page, err := service.ListMedia(t.Context(), query, 1, 50)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if page.Total != 1 || len(page.Items) != 1 || page.Items[0].RelativePath != relative {
+			t.Fatalf("query %q returned %+v", query, page)
+		}
+	}
+}
+
 func TestTVShowDetailSharesOneSnapshotPerDirectory(t *testing.T) {
 	service, dbFile, source, root := catalogReadFixture(t)
 	showRelative := filepath.Join("Shows", "Synthetic Show")
@@ -188,5 +211,77 @@ func TestTVShowDetailOrdersDuplicateEpisodesByRelativePath(t *testing.T) {
 	}
 	if detail.Episodes[0].RelativePath != filepath.Join(seasonRelative, "a-show.S01E01.mkv") || detail.Episodes[1].RelativePath != filepath.Join(seasonRelative, "z-show.S01E01.mkv") {
 		t.Fatalf("duplicate episode order: %q then %q", detail.Episodes[0].RelativePath, detail.Episodes[1].RelativePath)
+	}
+}
+
+func TestTVShowListAndDetailIgnoreAiredDatesForMissingEpisodes(t *testing.T) {
+	service, dbFile, source, root := catalogReadFixture(t)
+	showRelative := filepath.Join("Shows", "Synthetic Show")
+	seasonRelative := filepath.Join(showRelative, "Season 01")
+	if err := os.MkdirAll(filepath.Join(root, seasonRelative), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	result, err := dbFile.ExecContext(t.Context(), `INSERT INTO tv_shows(source_id,relative_path,title_hint,year_hint) VALUES(?,?,?,?)`, source.ID, showRelative, "Synthetic Show", 2026)
+	if err != nil {
+		t.Fatal(err)
+	}
+	showID, err := result.LastInsertId()
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, err = dbFile.ExecContext(t.Context(), `INSERT INTO tv_seasons(show_id,season_number) VALUES(?,?)`, showID, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seasonID, err := result.LastInsertId()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for episode := 1; episode <= 2; episode++ {
+		relative := filepath.Join(seasonRelative, fmt.Sprintf("Synthetic.Show.S01E%02d.mkv", episode))
+		if err := os.WriteFile(filepath.Join(root, relative), []byte("synthetic episode"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		result, err := dbFile.ExecContext(t.Context(), `INSERT INTO media_items(source_id,relative_path,title_hint,file_size,modified_at) VALUES(?,?,?,?,?)`, source.ID, relative, fmt.Sprintf("Episode %02d", episode), 200+episode, "2026-01-01T00:00:00Z")
+		if err != nil {
+			t.Fatal(err)
+		}
+		mediaID, err := result.LastInsertId()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := dbFile.ExecContext(t.Context(), `INSERT INTO tv_episodes(media_item_id,show_id,season_id,season_number,episode_start,episode_end,title_hint) VALUES(?,?,?,?,?,?,?)`, mediaID, showID, seasonID, 1, episode, episode, fmt.Sprintf("Episode %02d", episode)); err != nil {
+			t.Fatal(err)
+		}
+		airDate := "2024-01-01"
+		if episode == 2 {
+			airDate = "2025-01-01"
+		}
+		if _, err := dbFile.ExecContext(t.Context(), `INSERT INTO tv_episode_metadata(show_id,season_number,episode_number,air_date) VALUES(?,?,?,?)`, showID, 1, episode, airDate); err != nil {
+			t.Fatal(err)
+		}
+		if episode == 2 {
+			if _, err := dbFile.ExecContext(t.Context(), `UPDATE media_items SET missing=1 WHERE id=?`, mediaID); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Remove(filepath.Join(root, relative)); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+
+	shows, err := service.ListTVShows(t.Context(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(shows) != 1 || shows[0].LatestAirDate != "2024-01-01" {
+		t.Fatalf("listed latest air date: %+v", shows)
+	}
+	detail, err := service.TVShow(t.Context(), showID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if detail.Show.LatestAirDate != shows[0].LatestAirDate {
+		t.Fatalf("list/detail latest air date mismatch: list=%q detail=%q", shows[0].LatestAirDate, detail.Show.LatestAirDate)
 	}
 }
