@@ -88,11 +88,12 @@ func (s *Service) publishSelection(ctx context.Context, plans []WritePlan, allow
 		}
 		results = append(results, result.Result())
 	}
+	refreshCtx := context.WithoutCancel(ctx)
 	for _, id := range mediaIDs {
-		s.refreshMediaItem(ctx, id)
+		s.refreshMediaItem(refreshCtx, id)
 	}
 	for _, id := range showIDs {
-		s.refreshTVShow(ctx, id)
+		s.refreshTVShow(refreshCtx, id)
 	}
 	if failures != nil {
 		return results, &SelectionWriteError{Cause: failures, Results: results}
