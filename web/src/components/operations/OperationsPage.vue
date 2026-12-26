@@ -57,7 +57,7 @@ function updateWorkFilters(filters: { sourceId?: number; changeType?: string; re
 }
 
 function openWorkItem(item: ScanWorkItem) {
-  if (item.missing) {
+	if (item.missing || (!item.mediaItemId && !item.showId)) {
     void router.push({ name: 'jobs', query: {
       scan: String(item.scanId),
       ...(item.sourceId ? { sourceId: String(item.sourceId) } : {}),

@@ -83,6 +83,8 @@ type scanWorkTarget struct {
 	showID       *int64
 	episodeID    *int64
 	seasonNumber *int
+	mediaKind    string
+	scope        string
 }
 
 func (s *Service) recordScanWorkItems(ctx context.Context, scanID, sourceID int64, candidates []scanCandidate, enabled bool) error {
@@ -140,11 +142,11 @@ func (s *Service) insertScanWorkItem(ctx context.Context, tx *sql.Tx, scanID, so
 	if len(reasons) == 0 {
 		status = ScanWorkStatusCompleted
 	}
-	_, err = tx.ExecContext(ctx, `INSERT INTO scan_work_items(scan_job_id,source_id,media_item_id,show_id,episode_id,season_number,change_type,reasons_json,affected_files_json,next_action,status)
-		VALUES(?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(scan_job_id,media_item_id,change_type) DO UPDATE SET
+	_, err = tx.ExecContext(ctx, `INSERT INTO scan_work_items(scan_job_id,source_id,media_item_id,show_id,episode_id,season_number,media_kind,scope,change_type,reasons_json,affected_files_json,next_action,status)
+		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(scan_job_id,media_item_id,change_type) DO UPDATE SET
 		reasons_json=excluded.reasons_json,affected_files_json=excluded.affected_files_json,next_action=excluded.next_action,
-		status=excluded.status,updated_at=datetime('now'),completed_at=CASE WHEN excluded.status='completed' THEN datetime('now') ELSE NULL END`,
-		scanID, sourceID, mediaID, target.showID, target.episodeID, target.seasonNumber, changeType, string(reasonsJSON), string(filesJSON), nextAction, status)
+		media_kind=excluded.media_kind,scope=excluded.scope,status=excluded.status,updated_at=datetime('now'),completed_at=CASE WHEN excluded.status='completed' THEN datetime('now') ELSE NULL END`,
+		scanID, sourceID, mediaID, target.showID, target.episodeID, target.seasonNumber, target.mediaKind, target.scope, changeType, string(reasonsJSON), string(filesJSON), nextAction, status)
 	return err
 }
 
@@ -272,7 +274,7 @@ func scanWorkReasons(ctx context.Context, tx *sql.Tx, mediaID int64, nfoPresent 
 }
 
 func scanWorkTargetForMedia(ctx context.Context, tx *sql.Tx, mediaID int64) (scanWorkTarget, error) {
-	target := scanWorkTarget{mediaID: mediaID}
+	target := scanWorkTarget{mediaID: mediaID, mediaKind: "movie", scope: "movie"}
 	var showID, season int64
 	if err := tx.QueryRowContext(ctx, `SELECT show_id,season_number FROM tv_episodes WHERE media_item_id=?`, mediaID).Scan(&showID, &season); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
@@ -282,6 +284,8 @@ func scanWorkTargetForMedia(ctx context.Context, tx *sql.Tx, mediaID int64) (sca
 	}
 	target.showID = &showID
 	target.episodeID = &mediaID
+	target.mediaKind = "tv"
+	target.scope = "episode"
 	value := int(season)
 	target.seasonNumber = &value
 	return target, nil
@@ -340,8 +344,11 @@ func (s *Service) ListScanWorkItems(ctx context.Context, filters ScanWorkFilters
 		order = "w.id DESC"
 	}
 	rows, err := s.db.QueryContext(ctx, `SELECT w.id,w.scan_job_id,w.source_id,w.media_item_id,w.show_id,w.episode_id,w.season_number,
+		COALESCE(NULLIF(w.media_kind,''),CASE WHEN w.episode_id IS NOT NULL OR w.show_id IS NOT NULL THEN 'tv' ELSE 'movie' END),
+		COALESCE(NULLIF(w.scope,''),CASE WHEN w.episode_id IS NOT NULL THEN 'episode' WHEN w.show_id IS NOT NULL THEN 'show' ELSE 'movie' END),
 		w.change_type,w.reasons_json,w.affected_files_json,w.next_action,w.status,w.attempt,w.created_at,w.updated_at,
-		COALESCE(w.completed_at,''),COALESCE(NULLIF(meta.title,''),m.title_hint,''),COALESCE(m.relative_path,''),COALESCE(m.missing,0)
+		COALESCE(w.completed_at,''),COALESCE(NULLIF(meta.title,''),m.title_hint,''),COALESCE(m.relative_path,''),
+		CASE WHEN m.id IS NULL OR COALESCE(m.missing,0)<>0 OR w.change_type='missing' THEN 1 ELSE 0 END
 		FROM scan_work_items w
 		LEFT JOIN media_items m ON m.id=w.media_item_id
 		LEFT JOIN media_metadata meta ON meta.media_item_id=m.id
@@ -377,8 +384,11 @@ func (s *Service) GetScanWorkItem(ctx context.Context, id int64) (ScanWorkItem, 
 		return ScanWorkItem{}, ErrScanWorkItemNotFound
 	}
 	row := s.db.QueryRowContext(ctx, `SELECT w.id,w.scan_job_id,w.source_id,w.media_item_id,w.show_id,w.episode_id,w.season_number,
+		COALESCE(NULLIF(w.media_kind,''),CASE WHEN w.episode_id IS NOT NULL OR w.show_id IS NOT NULL THEN 'tv' ELSE 'movie' END),
+		COALESCE(NULLIF(w.scope,''),CASE WHEN w.episode_id IS NOT NULL THEN 'episode' WHEN w.show_id IS NOT NULL THEN 'show' ELSE 'movie' END),
 		w.change_type,w.reasons_json,w.affected_files_json,w.next_action,w.status,w.attempt,w.created_at,w.updated_at,
-		COALESCE(w.completed_at,''),COALESCE(NULLIF(meta.title,''),m.title_hint,''),COALESCE(m.relative_path,''),COALESCE(m.missing,0)
+		COALESCE(w.completed_at,''),COALESCE(NULLIF(meta.title,''),m.title_hint,''),COALESCE(m.relative_path,''),
+		CASE WHEN m.id IS NULL OR COALESCE(m.missing,0)<>0 OR w.change_type='missing' THEN 1 ELSE 0 END
 		FROM scan_work_items w
 		LEFT JOIN media_items m ON m.id=w.media_item_id
 		LEFT JOIN media_metadata meta ON meta.media_item_id=m.id
@@ -433,12 +443,14 @@ func (s *Service) UpdateScanWorkItem(ctx context.Context, id int64, status strin
 	}
 	item, err := scanScanWorkItem(s.db.QueryRowContext(ctx, `UPDATE scan_work_items
 		SET status=?,attempt=attempt+1,updated_at=datetime('now'),completed_at=CASE WHEN ?='completed' THEN datetime('now') ELSE NULL END
-		WHERE id=? RETURNING id,scan_job_id,source_id,media_item_id,show_id,episode_id,season_number,change_type,
+		WHERE id=? RETURNING id,scan_job_id,source_id,media_item_id,show_id,episode_id,season_number,
+		COALESCE(NULLIF(media_kind,''),CASE WHEN episode_id IS NOT NULL OR show_id IS NOT NULL THEN 'tv' ELSE 'movie' END),
+		COALESCE(NULLIF(scope,''),CASE WHEN episode_id IS NOT NULL THEN 'episode' WHEN show_id IS NOT NULL THEN 'show' ELSE 'movie' END),change_type,
 		reasons_json,affected_files_json,next_action,status,attempt,created_at,updated_at,COALESCE(completed_at,''),
 		COALESCE((SELECT NULLIF(meta.title,'') FROM media_metadata meta WHERE meta.media_item_id=scan_work_items.media_item_id),
 			(SELECT title_hint FROM media_items WHERE id=scan_work_items.media_item_id),''),
 		COALESCE((SELECT relative_path FROM media_items WHERE id=scan_work_items.media_item_id),''),
-		COALESCE((SELECT missing FROM media_items WHERE id=scan_work_items.media_item_id),0)`, status, status, id))
+		CASE WHEN (SELECT id FROM media_items WHERE id=scan_work_items.media_item_id) IS NULL OR COALESCE((SELECT missing FROM media_items WHERE id=scan_work_items.media_item_id),0)<>0 OR change_type='missing' THEN 1 ELSE 0 END`, status, status, id))
 	if errors.Is(err, sql.ErrNoRows) {
 		return ScanWorkItem{}, ErrScanWorkItemNotFound
 	}
@@ -520,26 +532,23 @@ func scanScanWorkItem(row interface{ Scan(...any) error }) (ScanWorkItem, error)
 	var item ScanWorkItem
 	var mediaID, showID, episodeID, season sql.NullInt64
 	var reasonsJSON, filesJSON, completedAt string
+	var mediaKind, scope string
 	var missing int
 	if err := row.Scan(&item.ID, &item.ScanID, &item.SourceID, &mediaID, &showID, &episodeID, &season,
-		&item.ChangeType, &reasonsJSON, &filesJSON, &item.NextAction, &item.Status, &item.Attempt,
+		&mediaKind, &scope, &item.ChangeType, &reasonsJSON, &filesJSON, &item.NextAction, &item.Status, &item.Attempt,
 		&item.CreatedAt, &item.UpdatedAt, &completedAt, &item.Title, &item.RelativePath, &missing); err != nil {
 		return ScanWorkItem{}, err
 	}
+	item.MediaKind = mediaKind
+	item.Scope = scope
 	if mediaID.Valid {
 		item.MediaItemID = &mediaID.Int64
-		item.MediaKind = "movie"
-		item.Scope = "movie"
 	}
 	if showID.Valid {
 		item.ShowID = &showID.Int64
-		item.MediaKind = "tv"
-		item.Scope = "show"
 	}
 	if episodeID.Valid {
 		item.EpisodeID = &episodeID.Int64
-		item.MediaKind = "tv"
-		item.Scope = "episode"
 	}
 	if season.Valid {
 		value := int(season.Int64)
@@ -553,5 +562,8 @@ func scanScanWorkItem(row interface{ Scan(...any) error }) (ScanWorkItem, error)
 	}
 	item.CompletedAt = completedAt
 	item.Missing = missing != 0
+	if item.RelativePath == "" && len(item.AffectedFiles) > 0 {
+		item.RelativePath = item.AffectedFiles[0]
+	}
 	return item, nil
 }

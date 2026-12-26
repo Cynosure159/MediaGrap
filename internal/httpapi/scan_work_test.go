@@ -79,6 +79,71 @@ func TestScanWorkItemEndpointsFilterAndAdvanceStatus(t *testing.T) {
 	}
 }
 
+func TestScanWorkItemMissingMediaKeepsStableDetailAfterDelete(t *testing.T) {
+	tc := setupTestContext(t)
+	tc.createAdminSession(t)
+	if _, err := tc.db.ExecContext(t.Context(), `INSERT INTO sources(id,name,root_path) VALUES(17,'Fixture','/media')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tc.db.ExecContext(t.Context(), `INSERT INTO jobs(id,kind,source_id,state) VALUES(19,'scan',17,'succeeded')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tc.db.ExecContext(t.Context(), `INSERT INTO media_items(id,source_id,relative_path,title_hint,file_size,modified_at) VALUES(23,17,'Gone.mkv','Gone',4,'now')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tc.db.ExecContext(t.Context(), `INSERT INTO scan_work_items(id,scan_job_id,source_id,media_item_id,change_type,reasons_json,affected_files_json,next_action,status) VALUES(29,19,17,23,'missing','["missing"]','["Gone.mkv"]','verify_source','pending')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tc.db.ExecContext(t.Context(), `DELETE FROM media_items WHERE id=23`); err != nil {
+		t.Fatal(err)
+	}
+	var mediaID any
+	if err := tc.db.QueryRowContext(t.Context(), `SELECT media_item_id FROM scan_work_items WHERE id=29`).Scan(&mediaID); err != nil {
+		t.Fatal(err)
+	}
+	if mediaID != nil {
+		t.Fatalf("deleted media should clear work-item media id, got %v", mediaID)
+	}
+	rec := tc.doRequest(httpTestRequest(http.MethodGet, "/api/v1/scan-work-items/29"), true, false)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("detail status %d: %s", rec.Code, rec.Body.String())
+	}
+	var item struct {
+		MediaItemID *int64 `json:"mediaItemId"`
+		MediaKind   string `json:"mediaKind"`
+		Scope       string `json:"scope"`
+		Missing     bool   `json:"missing"`
+		Relative    string `json:"relativePath"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &item); err != nil {
+		t.Fatal(err)
+	}
+	if item.MediaItemID != nil || !item.Missing || item.MediaKind != "movie" || item.Scope != "movie" || item.Relative != "Gone.mkv" {
+		t.Fatalf("unstable missing detail: %+v", item)
+	}
+}
+
+func TestScanWorkItemRetainsMissingMediaItemID(t *testing.T) {
+	tc := setupTestContext(t)
+	tc.createAdminSession(t)
+	if _, err := tc.db.ExecContext(t.Context(), `INSERT INTO sources(id,name,root_path) VALUES(27,'Fixture','/media')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tc.db.ExecContext(t.Context(), `INSERT INTO jobs(id,kind,source_id,state) VALUES(29,'scan',27,'succeeded')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tc.db.ExecContext(t.Context(), `INSERT INTO media_items(id,source_id,relative_path,title_hint,file_size,modified_at,missing) VALUES(33,27,'Missing.mkv','Missing',4,'now',1)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tc.db.ExecContext(t.Context(), `INSERT INTO scan_work_items(id,scan_job_id,source_id,media_item_id,change_type,reasons_json,affected_files_json,next_action,status) VALUES(39,29,27,33,'missing','["missing"]','["Missing.mkv"]','verify_source','pending')`); err != nil {
+		t.Fatal(err)
+	}
+	rec := tc.doRequest(httpTestRequest(http.MethodGet, "/api/v1/scan-work-items/39"), true, false)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"mediaItemId":33`) || !strings.Contains(rec.Body.String(), `"missing":true`) || !strings.Contains(rec.Body.String(), `"mediaKind":"movie"`) || !strings.Contains(rec.Body.String(), `"scope":"movie"`) {
+		t.Fatalf("missing media detail lost old id or scope: %d %s", rec.Code, rec.Body.String())
+	}
+}
+
 func httpTestRequest(method, path string) *http.Request {
 	return httptest.NewRequest(method, path, nil)
 }
