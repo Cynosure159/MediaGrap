@@ -5,7 +5,7 @@ import { RequestError } from '@/api/client'
 import { tvScopeKey, useTVEditDraft } from '@/composables/useTVEditDraft'
 import { showNfoCount } from '@/composables/autoScrapeMatch'
 import { useNfoRaw } from '@/composables/useNfoRaw'
-import { nfoMessage, nfoResult, useNfoWrite } from '@/composables/useNfoWrite'
+import { nfoMessage, nfoResult, useNfoWrite, type ReportWrite } from '@/composables/useNfoWrite'
 import NfoWriteStatus from './NfoWriteStatus.vue'
 import NfoPreview from './NfoPreview.vue'
 import MobileEditActions from './inspector/MobileEditActions.vue'
@@ -28,6 +28,7 @@ import { useMediaInspection } from '@/composables/useMediaInspection'
 const props = defineProps<{
   selection: api.TVSelection | null
   scanRevision?: number
+  reportWrite?: ReportWrite
   activeTab?: InspectorTab
   csrfToken: string
   labels: Record<string, string>
@@ -38,6 +39,7 @@ const emit = defineEmits<{
   selectTab: [tab: InspectorTab]
   selectEpisode: [selection: api.TVSelection]
   metadataSaved: []
+  writeIntent: []
 }>()
 
 const detail = shallowRef<api.TVShowDetail | null>(null)
@@ -64,7 +66,7 @@ let mutationSequence = 0
 let disposed = false
 onBeforeUnmount(() => { disposed = true; selectionGeneration++ })
 let detailRequestSequence = 0
-const { outcome, retryFile } = useNfoWrite(() => props.csrfToken)
+const { outcome, report, retryFile } = useNfoWrite(() => props.csrfToken, props.reportWrite)
 
 const showId = computed(() => props.selection?.showId ?? null)
 const inspectionEpisodeId = computed(() =>
@@ -489,10 +491,12 @@ async function handleScrape(candidate?: api.Candidate) {
   const selection = props.selection
   if (!selection || !detail.value || !canWrite.value || isSaving.value || writePlan.value) return
   if (candidate && selection.kind !== 'show') return
+  emit('writeIntent')
   if (selection.kind === 'show' && !candidate) {
     showScraperModal.value = true
     return
   }
+  const target = { item: detail.value.show, title: [candidate?.title, selectedUnitPath.value, scopeLabel.value].filter(Boolean).join(' · ') }
   const generation = selectionGeneration
   const operation = ++mutationSequence
   isSaving.value = true
@@ -506,10 +510,10 @@ async function handleScrape(candidate?: api.Candidate) {
       : selection.kind === 'season'
         ? api.scrapeTVSeason(props.csrfToken, showId, selection.seasonNumber, seasonNfoCount.value)
         : api.scrapeTVEpisode(props.csrfToken, showId, selection.seasonNumber, selection.episodeId))
+    report(target, result, generation === selectionGeneration)
     if (disposed) return
-    emit('metadataSaved')
+    if (generation === selectionGeneration || !props.reportWrite) emit('metadataSaved')
     if (generation !== selectionGeneration) return
-    outcome.value = result
     isEditing.value = false
     void loadNfoRaw()
     await loadDetail(showId)
@@ -558,6 +562,8 @@ async function submitEdit(action: 'save' | 'preview' | 'apply') {
   if (action !== 'save' && !canWrite.value) return
   const plan = writePlan.value
   if ((action === 'apply') !== !!plan) return
+  emit('writeIntent')
+  const target = { item: detail.value.show, title: selectedUnitPath.value + ' · ' + scopeLabel.value }
   const edit: api.TVEdit = { ...selection, title: draft.value.title.trim(), overview: draft.value.overview.trim() }
   const generation = selectionGeneration
   const current = () => !disposed && generation === selectionGeneration
@@ -580,13 +586,13 @@ async function submitEdit(action: 'save' | 'preview' | 'apply') {
     }
     outcome.value = null
     const result = plan ? await nfoResult(api.applyNfo(props.csrfToken, plan.id)) : null
-    if (!plan) await api.saveTVMetadata(props.csrfToken, edit)
+    if (result) report(target, result, current())
+    else await api.saveTVMetadata(props.csrfToken, edit)
     if (disposed) return
     markSaved(selection)
-    emit('metadataSaved')
+    if (!plan || current() || !props.reportWrite) emit('metadataSaved')
     if (!current()) return
     writePlan.value = null
-    outcome.value = result
     if (plan) void loadNfoRaw()
     await loadDetail(selection.showId)
     if (!current()) return

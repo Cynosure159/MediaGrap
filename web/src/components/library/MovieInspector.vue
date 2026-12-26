@@ -4,7 +4,7 @@ import * as api from '@/api/library'
 import { RequestError } from '@/api/client'
 import ScraperModal from './ScraperModal.vue'
 import { useNfoRaw } from '@/composables/useNfoRaw'
-import { nfoMessage, nfoResult, useNfoWrite } from '@/composables/useNfoWrite'
+import { nfoMessage, nfoResult, useNfoWrite, type ReportWrite } from '@/composables/useNfoWrite'
 import NfoWriteStatus from './NfoWriteStatus.vue'
 import NfoPreview from './NfoPreview.vue'
 import MobileEditActions from './inspector/MobileEditActions.vue'
@@ -22,6 +22,7 @@ import { useMediaInspection } from '@/composables/useMediaInspection'
 const props = defineProps<{
   itemId: number | null
   scanRevision?: number
+  reportWrite?: ReportWrite
   activeTab?: InspectorTab
   csrfToken: string
   labels: Record<string, string>
@@ -31,6 +32,7 @@ const emit = defineEmits<{
   close: []
   selectTab: [tab: InspectorTab]
   metadataSaved: []
+  writeIntent: []
 }>()
 
 const detail = shallowRef<{
@@ -48,7 +50,7 @@ const { raw, unreadable, reload: loadNfoRaw } = useNfoRaw(
   () => activeTab.value === 'nfo' ? props.itemId : null,
   () => api.movieNfoRaw(props.itemId!),
 )
-const { outcome, retryFile } = useNfoWrite(() => props.csrfToken)
+const { outcome, report, retryFile } = useNfoWrite(() => props.csrfToken, props.reportWrite)
 const previewOpener = shallowRef<HTMLElement | null>(null)
 const writePlan = shallowRef<api.WritePlan | null>(null)
 const isEditing = shallowRef(false)
@@ -279,6 +281,7 @@ async function triggerNfoPreview() {
   const id = props.itemId
   if (!id || !canWrite.value || isSaving.value || writePlan.value) return
   const generation = selectionGeneration
+  emit('writeIntent')
   previewOpener.value = document.activeElement instanceof HTMLElement ? document.activeElement : null
   isSaving.value = true
   error.value = null
@@ -297,9 +300,12 @@ async function triggerNfoPreview() {
 async function writeMovie(candidate?: api.Candidate) {
   const id = props.itemId
   const plan = writePlan.value
-  if (!id || !canWrite.value || isSaving.value) return
+  if (!id || !detail.value || !canWrite.value || isSaving.value) return
   if (candidate ? !!plan : !plan || plan.conflict || plan.mediaItemId !== id) return
+  emit('writeIntent')
   const generation = selectionGeneration
+  const item = detail.value.item
+  const target = { item, title: [candidate?.title, item.relativePath].filter(Boolean).join(' · ') }
   isSaving.value = true
   error.value = null
   outcome.value = null
@@ -307,8 +313,8 @@ async function writeMovie(candidate?: api.Candidate) {
     const result = await nfoResult(candidate
       ? api.selectCandidate(props.csrfToken, id, candidate.id)
       : api.applyNfo(props.csrfToken, plan!.id))
+    report(target, result, generation === selectionGeneration)
     if (generation !== selectionGeneration) return
-    outcome.value = result
     emit('metadataSaved')
     isEditing.value = false
     await loadDetail(id)
@@ -341,7 +347,9 @@ const headerVisible = computed(() => Boolean(detail.value && !isLoading.value))
 const canWrite = computed(() => Boolean(detail.value?.writable && !mutationsBlocked.value))
 
 function openScraper() {
-  if (canWrite.value && !isSaving.value && !writePlan.value) showScraperModal.value = true
+  if (!canWrite.value || isSaving.value || writePlan.value) return
+  emit('writeIntent')
+  showScraperModal.value = true
 }
 </script>
 

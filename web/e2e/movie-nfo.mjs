@@ -69,6 +69,10 @@ test('Movie raw XML, preview, cancellation, external edit and file-only retry', 
     await button('Save and write NFO').click()
     if (checkRetry) {
       await button('Retry file only').waitFor()
+      await page.getByRole('button', { name: /Back to list/ }).click()
+      await page.locator('.media-row .title-primary', { hasText: 'North' }).waitFor()
+      await page.locator('.write-status code', { hasText: 'North/movie.nfo' }).waitFor()
+      assert.ok(await button('Retry file only').evaluate(node => node.getBoundingClientRect().right <= innerWidth))
       assert.equal((await detail()).overview, 'River & sea')
       assert.equal(disk(), changed)
     }
@@ -77,6 +81,9 @@ test('Movie raw XML, preview, cancellation, external edit and file-only retry', 
   }
   if (checkRetry) await button('Retry file only').click()
   await page.locator('.write-status[role=status]', { hasText: 'NFO written' }).waitFor()
+  await page.locator('.write-status summary').click()
+  await page.locator('.write-status code', { hasText: 'North/movie.nfo' }).waitFor()
+  assert.equal(await page.locator('.write-status li button').count(), 0)
   assert.equal(writes.length, checkRetry ? 2 : 1)
   assert.match(writes[0], /^\/api\/v1\/write-plans\/[^/]+\/apply$/)
   if (checkRetry) assert.equal(writes[0], writes[1])

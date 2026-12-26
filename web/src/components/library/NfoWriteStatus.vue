@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import { canRetryNfo } from '@/composables/useNfoWrite'
+import { canRetryNfo, nfoComplete } from '@/composables/useNfoWrite'
 import type { NfoResult, NfoWriteOutcome } from '@/api/types'
 
 const props = defineProps<{
@@ -11,8 +11,7 @@ const props = defineProps<{
 }>()
 const emit = defineEmits<{ retry: [item: NfoResult]; dismiss: [] }>()
 const files = computed(() => props.outcome.results ?? [])
-const pending = computed(() => files.value.filter(item => item.state !== 'applied'))
-const complete = computed(() => props.outcome.nfoWritten && !pending.value.length && !props.outcome.auditFailed)
+const complete = computed(() => nfoComplete(props.outcome))
 
 function status(item: NfoResult) {
   if (item.state === 'applied') return props.labels.nfoWritten
@@ -31,7 +30,7 @@ function status(item: NfoResult) {
       <button type="button" class="btn btn-ghost btn-icon" :aria-label="labels.nfoDismiss" @click="emit('dismiss')">×</button>
     </div>
     <p v-if="outcome.auditFailed">{{ labels.nfo_audit_failed }}</p>
-    <p v-if="!outcome.nfoWritten && !pending.length">{{ labels.nfo_needs_review }}</p>
+    <p v-if="!outcome.nfoWritten && !files.length">{{ labels.nfo_needs_review }}</p>
     <details v-if="files.length" :open="!complete">
       <summary>{{ labels.nfoFileResults.replace('{count}', String(files.length)) }}</summary>
       <ul>

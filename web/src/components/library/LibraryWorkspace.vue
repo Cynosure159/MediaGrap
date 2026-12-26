@@ -7,7 +7,7 @@ import TVShowCatalog from './TVShowCatalog.vue'
 import TVShowInspector from './TVShowInspector.vue'
 import ScraperModal from './ScraperModal.vue'
 import NfoWriteStatus from './NfoWriteStatus.vue'
-import { nfoMessage, nfoResult, useNfoWrite } from '@/composables/useNfoWrite'
+import { nfoComplete, nfoMessage, nfoResult, retryNfoFile, type NfoReport } from '@/composables/useNfoWrite'
 import { RequestError } from '@/api/client'
 import { pickConfidentCandidate, showNfoCount } from '@/composables/autoScrapeMatch'
 import * as api from '@/api/library'
@@ -38,11 +38,25 @@ const submittingScans = shallowRef(false)
 const catalogRevision = shallowRef(0)
 type CatalogItem = MediaItem | TVShow
 const contextScraper = shallowRef<{ item: CatalogItem; initialCandidates?: Candidate[] } | null>(null)
-const { outcome, retryFile } = useNfoWrite(() => props.csrfToken)
-const writeTarget = shallowRef<{ item: CatalogItem; title: string } | null>(null)
+const reports = shallowRef<NfoReport[]>([])
 const applyingCandidate = shallowRef(false)
 let scrapeGeneration = 0
-onBeforeUnmount(() => { scrapeGeneration++ })
+let disposed = false
+onBeforeUnmount(() => { disposed = true; scrapeGeneration++ })
+
+function cancelAutoScrape() {
+  scrapeGeneration++
+}
+
+function rememberWrite(report: NfoReport, current = true) {
+  if (disposed) return
+  reports.value = [report, ...reports.value.filter(previous => !nfoComplete(previous.outcome))]
+  if (!current) void refreshWrittenItem(report.item)
+}
+
+function dismiss(report: NfoReport) {
+  reports.value = reports.value.filter(row => row !== report)
+}
 const movieInspector = shallowRef<InstanceType<typeof MovieInspector> | null>(null)
 const tvInspector = shallowRef<InstanceType<typeof TVShowInspector> | null>(null)
 const selectedMovieId = computed(() => props.selectedMovieId ?? null)
@@ -110,10 +124,10 @@ async function copyPath(path: string) {
 
 async function removeMovieRecord(id: number) {
   scrapeGeneration++
-  if (writeTarget.value?.item.id === id) outcome.value = null
   error.value = null
   try {
     await api.deleteMediaItem(props.csrfToken, id)
+    reports.value = reports.value.filter(({ item }) => 'seasonCount' in item || item.id !== id)
     if (selectedMovieId.value === id) emit('closeSelection')
     await refreshMedia(query.value)
   } catch (caught) {
@@ -123,10 +137,10 @@ async function removeMovieRecord(id: number) {
 
 async function removeTvShowRecord(showId: number) {
   scrapeGeneration++
-  if (writeTarget.value?.item.id === showId) outcome.value = null
   error.value = null
   try {
     await api.deleteTVShow(props.csrfToken, showId)
+    reports.value = reports.value.filter(({ item }) => !('seasonCount' in item) || item.id !== showId)
     if (selectedTvSelection.value?.showId === showId) emit('closeSelection')
     await refreshTVShows(query.value)
   } catch (caught) {
@@ -136,7 +150,6 @@ async function removeTvShowRecord(showId: number) {
 
 async function removeTvEpisodeRecord(episodeId: number, showId: number) {
   scrapeGeneration++
-  if (writeTarget.value?.item.id === showId) outcome.value = null
   error.value = null
   try {
     await api.deleteMediaItem(props.csrfToken, episodeId)
@@ -182,15 +195,13 @@ async function applyScrapedCandidate(item: CatalogItem, candidate: Candidate, au
   applyingCandidate.value = true
   const modal = contextScraper.value
   error.value = null
-  outcome.value = null
   try {
     const result = await nfoResult('seasonCount' in item
       ? api.selectTVShowCandidate(props.csrfToken, item.id, candidate.id, showNfoCount(item))
       : api.selectCandidate(props.csrfToken, item.id, candidate.id))
     const match = autoMatched ? props.labels.autoScrapeMatched + ' · ' : ''
     const year = candidate.year ? ` (${candidate.year})` : ''
-    writeTarget.value = { item, title: `${match}${candidate.title}${year} · ${item.relativePath}` }
-    outcome.value = result
+    rememberWrite({ item, title: `${match}${candidate.title}${year} · ${item.relativePath}`, outcome: result })
     await refreshWrittenItem(item)
   } catch (caught) {
     if (caught instanceof RequestError && caught.code === 'nfo_scope_changed') await refreshTVShows(query.value)
@@ -201,13 +212,15 @@ async function applyScrapedCandidate(item: CatalogItem, candidate: Candidate, au
   }
 }
 
-async function retryWrite(file: api.NfoResult) {
-  const item = writeTarget.value?.item
-  if (!item || scrapeBlocked(item)) return
+async function retryWrite(report: NfoReport, file: api.NfoResult) {
+  if (!reports.value.includes(report) || scrapeBlocked(report.item)) return
   scrapeGeneration++
   applyingCandidate.value = true
   try {
-    if (await retryFile(file)) await refreshWrittenItem(item)
+    const outcome = await retryNfoFile(props.csrfToken, report.outcome, file)
+    if (!outcome || disposed) return
+    reports.value = reports.value.map(row => row === report ? { ...report, outcome } : row)
+    await refreshWrittenItem(report.item)
   } finally {
     applyingCandidate.value = false
   }
@@ -251,8 +264,11 @@ onMounted(async () => {
 <template>
   <div class="workspace-shell">
     <p v-if="error" class="workspace-alert" role="alert">{{ error }}</p>
-    <NfoWriteStatus v-if="outcome && writeTarget" :outcome="outcome" :title="writeTarget.title"
-      :labels="labels" :disabled="!!scrapeBlocked(writeTarget.item)" @retry="retryWrite" @dismiss="outcome = null" />
+    <div v-if="reports.length" class="write-reports">
+      <NfoWriteStatus v-for="report in reports" :key="report.outcome.results?.[0]?.planId ?? report.title"
+        :outcome="report.outcome" :title="report.title" :labels="labels" :disabled="!!scrapeBlocked(report.item)"
+        @retry="retryWrite(report, $event)" @dismiss="dismiss(report)" />
+    </div>
     <!-- Sources are still loading or failed to load: never show onboarding. -->
     <div v-if="!sourcesLoaded && !hasSources && !hasSelection" class="source-onboarding" role="status">
       <div v-if="sourcesError" class="onboarding-card source-load-state">
@@ -307,6 +323,8 @@ onMounted(async () => {
         <MovieInspector
           ref="movieInspector"
           :key="selectedMovieId ?? 'no-selection'"
+          :report-write="rememberWrite"
+          @write-intent="cancelAutoScrape"
           :scan-revision="scanRevision + catalogRevision"
           :item-id="selectedMovieId"
           :active-tab="activeTab"
@@ -341,6 +359,8 @@ onMounted(async () => {
         <TVShowInspector
           ref="tvInspector"
           @select-episode="emit('selectTvSelection', $event)"
+          :report-write="rememberWrite"
+          @write-intent="cancelAutoScrape"
           :scan-revision="scanRevision + catalogRevision"
           :selection="selectedTvSelection"
           @metadata-saved="refreshTVShows(query)"
@@ -378,6 +398,12 @@ onMounted(async () => {
   display: flex;
   flex-direction: column;
   min-width: 0;
+}
+
+.write-reports {
+  flex: none;
+  max-height: 30dvh;
+  overflow: auto;
 }
 
 .workspace-alert {

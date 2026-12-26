@@ -73,7 +73,7 @@ make build
 npm --prefix web run test:nfo
 ```
 
-Each test starts the development binary on loopback with an isolated SQLite database. The movie case checks the on-disk XML, cancellation, an external edit and file-only retry. The TV case covers two synthetic shows, shared season targets, switching shows during a save, changing episodes during a preview, and reopening saved details. Together they check actual file contents at 1366, 360 and 390 px. Run as a non-root user to exercise read-only permissions. On macOS, use `TMPDIR=/private/tmp` when the default temporary directory contains a symlink and the relocation test rejects it.
+Each test starts the development binary on loopback with an isolated SQLite database. The movie case checks the on-disk XML, cancellation, an external edit and a file-only retry after returning to the catalog. The TV case covers two synthetic shows, shared season targets, switching shows during a save, changing episodes during a preview, and reopening saved details. Together they check actual file contents at 1366, 360 and 390 px. Run as a non-root user to exercise read-only permissions. On macOS, use `TMPDIR=/private/tmp` when the default temporary directory contains a symlink and the relocation test rejects it.
 
 Useful targeted tests and synthetic benchmarks:
 

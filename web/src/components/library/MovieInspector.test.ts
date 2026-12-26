@@ -5,6 +5,7 @@ import { RequestError } from "@/api/client";
 import type { MovieDraft } from "./inspector/MovieOverviewTab.vue";
 import { heroButton, inspectorStubs, previewPlan, labels as inspectorLabels } from "./test/inspectorControls";
 import MovieInspector from "./MovieInspector.vue";
+import { movieDetail as detail } from "./test/inspectorFixtures";
 
 vi.mock("@/api/library", () => ({
   mediaDetail: vi.fn(),
@@ -21,48 +22,6 @@ const labels = {
   errorLoadMedia: "Failed",
   loading: "Loading",
 };
-function detail(
-  id: number,
-  warning = "",
-): Awaited<ReturnType<typeof api.mediaDetail>> {
-  return {
-    item: {
-      id,
-      sourceId: 1,
-      relativePath: `Movie${id}.mkv`,
-      titleHint: `Movie ${id}`,
-      yearHint: 2022,
-      fileSize: 1,
-      modifiedAt: "",
-      sidecars: [],
-      posterUrl: `/poster/${id}`,
-    },
-    metadata: {
-      mediaItemId: id,
-      provider: "",
-      providerId: "",
-      title: "",
-      originalTitle: "",
-      year: null,
-      overview: "",
-      runtimeMinutes: null,
-      genres: [],
-      posterUrl: "",
-      backdropUrl: "",
-      directors: [],
-      writers: [],
-      studios: [],
-      cast: [],
-      lockedFields: [],
-      rating: null,
-      votes: null,
-      contentRating: "",
-    },
-    metadataOrigin: "empty",
-    metadataWarning: warning,
-    writable: true,
-  };
-}
 function mount() {
   return shallowMount(MovieInspector, {
     global: { stubs: inspectorStubs },

@@ -5,7 +5,8 @@ import { RequestError } from '@/api/client'
 import * as api from '@/api/library'
 import { useLibrary } from '@/composables/useLibrary'
 import LibraryWorkspace from './LibraryWorkspace.vue'
-import { labels, previewPlan } from './test/inspectorControls'
+import { movieDetail, showDetail } from './test/inspectorFixtures'
+import { heroButton, labels, previewPlan } from './test/inspectorControls'
 
 vi.mock('@/composables/useLibrary', () => ({ useLibrary: vi.fn() }))
 
@@ -13,7 +14,7 @@ const item = { id: 1, sourceId: 1, titleHint: 'North', yearHint: 2024, relativeP
 const candidate = { id: '42', title: 'North', originalTitle: '', overview: '', posterUrl: '', year: 2024 }
 const failed = { planId: 'second', state: 'failed', targetPath: 'season.nfo', seasonNumber: 2, retryable: true, nfoWritten: false }
 
-function catalog(mediaKind: 'movies' | 'shows') {
+function catalog(mediaKind: 'movies' | 'shows', inspect = false) {
   const refreshMedia = vi.fn()
   const refreshTVShows = vi.fn()
   const tvShowItems = shallowRef([{ ...item, seasonCount: 2, episodeCount: 6 }])
@@ -27,7 +28,7 @@ function catalog(mediaKind: 'movies' | 'shows') {
   } as unknown as ReturnType<typeof useLibrary>)
   const wrapper = mount(LibraryWorkspace, {
     props: { csrfToken: 'csrf', username: '', labels, mediaKind },
-    global: { stubs: { MovieInspector: true, TVShowInspector: true, teleport: true } },
+    global: { stubs: { MovieInspector: !inspect, TVShowInspector: !inspect, teleport: true } },
   })
   return { wrapper, refreshMedia, refreshTVShows, tvShowItems }
 }
@@ -146,6 +147,130 @@ describe('catalog scrape results', () => {
       await flushPromises()
       expect(select).not.toHaveBeenCalled()
       expect(wrapper.find('[role=dialog]').exists()).toBe(false)
+    } finally { wrapper.unmount() }
+  })
+})
+
+function partialWrite(planId: string, targetPath: string) {
+  return new RequestError('partial', 409, 'nfo_write_failed', {
+    metadataSaved: true, nfoWritten: false, results: [{ ...failed, planId, targetPath, seasonNumber: undefined }],
+  })
+}
+
+describe('inspector and catalog write ownership', () => {
+  const inspection: api.MediaInspection = {
+    probeStatus: 'unavailable', cached: false, format: { name: '', durationSeconds: 0, bitRate: 0 },
+    video: [], audio: [], subtitles: [], files: [],
+  }
+  it.each(['movies', 'shows'] as const)('keeps the explicit %s match when an earlier automatic search returns', async mediaKind => {
+    vi.spyOn(api, 'mediaDetail').mockResolvedValue(movieDetail(1))
+    vi.spyOn(api, 'mediaInspection').mockResolvedValue(inspection)
+    vi.spyOn(api, 'tvShowDetail').mockResolvedValue(showDetail)
+    let finish!: () => void
+    const search = mediaKind === 'movies' ? 'candidates' : 'tvShowCandidates'
+    vi.spyOn(api, search).mockImplementationOnce(() => new Promise(resolve => {
+      finish = () => resolve({ items: [candidate] })
+    })).mockResolvedValue({ items: [{ ...candidate, id: '77', title: 'Explicit match' }] })
+    const select = vi.spyOn(api, mediaKind === 'movies' ? 'selectCandidate' : 'selectTVShowCandidate')
+      .mockResolvedValue({ ...movieDetail(1).metadata, ...showDetail.metadata, metadataSaved: true, nfoWritten: true })
+    const { wrapper } = catalog(mediaKind, true)
+    try {
+      await wrapper.setProps(mediaKind === 'movies' ? { selectedMovieId: 1 } : { selectedTvSelection: { kind: 'show', showId: 1 } })
+      await flushPromises()
+      await wrapper.get('.media-row').trigger('contextmenu')
+      await wrapper.get('[role=menuitem]').trigger('click')
+      await heroButton(wrapper, labels.scrape).trigger('click')
+      await flushPromises()
+      await wrapper.get('[role=dialog] .cand-action-col button').trigger('click')
+      await flushPromises()
+      finish()
+      await flushPromises()
+      expect(select.mock.calls.map(call => call[2])).toEqual(['77'])
+      expect(wrapper.findAll('.write-status')).toHaveLength(1)
+      expect(wrapper.get('.write-status').text()).toContain('Explicit match')
+    } finally { wrapper.unmount() }
+  })
+
+  it('keeps separate retry plans when two movie selections finish out of order', async () => {
+    vi.spyOn(api, 'mediaDetail').mockImplementation(async id => movieDetail(id))
+    vi.spyOn(api, 'mediaInspection').mockResolvedValue(inspection)
+    vi.spyOn(api, 'candidates').mockResolvedValue({ items: [candidate] })
+    let finish!: () => void
+    const select = vi.spyOn(api, 'selectCandidate').mockImplementationOnce(() => new Promise((_, reject) => {
+      finish = () => reject(partialWrite('one', 'Movie1.nfo'))
+    })).mockRejectedValueOnce(partialWrite('two', 'Movie2.nfo'))
+    const retry = vi.spyOn(api, 'applyNfo').mockResolvedValue({ ...previewPlan, id: 'one', state: 'applied', nfoWritten: true, metadataSaved: true })
+    const { wrapper, refreshMedia } = catalog('movies', true)
+    try {
+      for (const selectedMovieId of [1, 2]) {
+        await wrapper.setProps({ selectedMovieId })
+        await flushPromises()
+        await heroButton(wrapper, labels.scrape).trigger('click')
+        await flushPromises()
+        await wrapper.get('[role=dialog] .cand-action-col button').trigger('click')
+        if (selectedMovieId === 1) await wrapper.get('[role=dialog] .modal-close-btn').trigger('click')
+        await flushPromises()
+      }
+      finish()
+      await flushPromises()
+      expect(wrapper.get('h1').text()).toContain('Movie 2')
+      expect(refreshMedia).toHaveBeenCalledExactlyOnceWith('')
+      await wrapper.setProps({ selectedMovieId: 1 })
+      await flushPromises()
+      const rows = wrapper.findAll('.write-status')
+      expect(rows).toHaveLength(2)
+      await rows.find(row => row.text().includes('Movie1.mkv'))!.get('li button').trigger('click')
+      await flushPromises()
+      expect(retry).toHaveBeenCalledExactlyOnceWith('csrf', 'one')
+      expect(select).toHaveBeenCalledTimes(2)
+      expect(wrapper.get('.write-status[role=alert]').text()).toContain('Movie2.nfo')
+      expect(wrapper.get('.write-status[role=status]').text()).toContain('Movie1.nfo')
+    } finally { wrapper.unmount() }
+  })
+
+  it.each(['candidate', 'confirmation'])('preserves a late TV %s result without changing the new show', async mode => {
+    vi.spyOn(api, 'tvShowDetail').mockImplementation(async id => ({
+      ...showDetail, show: { ...showDetail.show, id, relativePath: 'Folder ' + id },
+      metadata: { ...showDetail.metadata, showId: id, title: 'Show ' + id },
+    }))
+    vi.spyOn(api, 'tvShowCandidates').mockResolvedValue({ items: [candidate] })
+    vi.spyOn(api, 'previewTVNfoPlans').mockImplementation(async (_, edit) => ({ items: [{ ...previewPlan, id: 'first', tvEdit: edit }] }))
+    let finish!: () => void
+    const pending = new Promise<never>((_, reject) => {
+      finish = () => reject(partialWrite('first', 'Folder 1/tvshow.nfo'))
+    })
+    const select = vi.spyOn(api, 'selectTVShowCandidate').mockReturnValue(pending)
+    const apply = vi.spyOn(api, 'applyNfo')
+    if (mode === 'confirmation') apply.mockReturnValueOnce(pending)
+    apply.mockResolvedValue({ ...previewPlan, id: 'first', state: 'applied', nfoWritten: true, metadataSaved: true })
+    const { wrapper, refreshTVShows } = catalog('shows', true)
+    try {
+      await wrapper.setProps({ selectedTvSelection: { kind: 'show', showId: 1 } })
+      await flushPromises()
+      if (mode === 'candidate') {
+        await heroButton(wrapper, labels.scrape).trigger('click')
+        await flushPromises()
+        await wrapper.get('.cand-action-col button').trigger('click')
+      } else {
+        await heroButton(wrapper, labels.edit).trigger('click')
+        await wrapper.get('.edit-title-input').setValue('Edited')
+        await heroButton(wrapper, labels.previewTvNfo).trigger('click')
+        await flushPromises()
+        await wrapper.get('[role=dialog] .btn-primary').trigger('click')
+      }
+      await wrapper.setProps({ selectedTvSelection: { kind: 'show', showId: 2 } })
+      await flushPromises()
+      finish()
+      await flushPromises()
+      expect(wrapper.get('h1.main-title').text()).toBe('Show 2')
+      expect(refreshTVShows).toHaveBeenCalledExactlyOnceWith('')
+      expect(wrapper.get('.write-status strong').text()).toContain('Folder 1')
+      await wrapper.get('.write-status li button').trigger('click')
+      await flushPromises()
+      expect(apply).toHaveBeenLastCalledWith('csrf', 'first')
+      expect(select).toHaveBeenCalledTimes(mode === 'candidate' ? 1 : 0)
+      expect(wrapper.get('.write-status[role=status]').text()).toContain('Folder 1/tvshow.nfo')
+      expect(wrapper.get('h1.main-title').text()).toBe('Show 2')
     } finally { wrapper.unmount() }
   })
 })

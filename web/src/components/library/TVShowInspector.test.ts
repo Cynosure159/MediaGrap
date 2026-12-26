@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import TVShowInspector from './TVShowInspector.vue'
+import { showDetail as detail } from './test/inspectorFixtures'
 
 describe('TVShowInspector', () => {
   it('renders no selection state when selection is null', () => {
@@ -23,12 +24,6 @@ import TVOverviewTab from './inspector/TVOverviewTab.vue'
 import TVArtworkTab from './inspector/TVArtworkTab.vue'
 import TVSeasonJobPanel from './inspector/TVSeasonJobPanel.vue'
 
-const detail: api.TVShowDetail = {
-  show: { id: 1, sourceId: 1, relativePath: 'Synthetic', titleHint: 'Saved show', yearHint: null, episodeCount: 1, seasonCount: 1 },
-  episodes: [{ id: 3, sourceId: 1, titleHint: 'Episode', yearHint: null, modifiedAt: '', seasonNumber: 0, episodeStart: 1, episodeEnd: 1, relativePath: 'Synthetic/S00E01.mkv', fileSize: 1, sidecars: [] }],
-  artwork: [], writable: true, metadataOrigin: 'draft',
-  metadata: { showId: 1, provider: 'tmdb', providerId: '42', title: 'Saved show', originalTitle: '', year: null, overview: '', genres: [], posterUrl: '', backdropUrl: '', rating: null, votes: null, status: '', network: '', cast: [], episodes: [] },
-}
 const running: api.TVJobResult = {
   job: { id: 7, kind: 'tv_season_scrape', state: 'running', progressCurrent: 0, progressTotal: 2, message: '', errorMessage: '' },
   showId: 1, seasonNumber: 0, provider: 'tmdb', providerId: '42', counts: { pending: 2, running: 0, succeeded: 0, failed: 0, needs_review: 0 }, needsReview: false, retryEligible: false, targets: [],
