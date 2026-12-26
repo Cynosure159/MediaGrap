@@ -31,12 +31,14 @@ export function useRenamePlan(options: RenameOptions, pattern: () => string) {
   const error = shallowRef('')
   const previewing = shallowRef(false)
   const submitting = shallowRef(false)
+  const submitted = shallowRef(false)
+  const checking = shallowRef(false)
   const statusUnavailable = shallowRef(false)
   const active = computed(() => job.value?.state === 'queued' || job.value?.state === 'running')
   const busy = computed(() => submitting.value || active.value)
   const canExecute = computed(() => {
     const value = plan.value
-    return !!value && !job.value && !busy.value && !previewing.value && !options.disabled && !options.readOnly &&
+    return !!value && !submitted.value && !busy.value && !previewing.value && !options.disabled && !options.readOnly &&
       value.state === 'previewed' && !value.hasConflicts && matchesTarget(value, options.target, pattern().trim()) &&
       value.items.some(row => row.operation !== 'keep') && !value.items.some(row => row.conflict)
   })
@@ -54,12 +56,14 @@ export function useRenamePlan(options: RenameOptions, pattern: () => string) {
     error.value = ''
     previewing.value = false
     submitting.value = false
+    submitted.value = false
+    checking.value = false
     statusUnavailable.value = false
   }
 
   watch([() => options.target.kind === 'movie' ? 'movie:' + options.target.mediaItemId : tvScopeKey(options.target), pattern], clear, { flush: 'sync' })
   watch(() => options.scanRevision, () => {
-    if (!job.value && !submitting.value) clear()
+    if (!submitted.value) clear()
   })
   onScopeDispose(clear)
 
@@ -87,18 +91,20 @@ export function useRenamePlan(options: RenameOptions, pattern: () => string) {
     }
   }
 
-  // A status retry only reads the existing job and its persisted file results.
+  // The server can accept a move even if the job response never arrives.
+  // In that case the preview ID is still sufficient to read the file results.
   async function refreshStatus() {
-    if (!job.value || !plan.value) return
+    if (!submitted.value || !plan.value || checking.value) return
     const request = generation
     const planId = plan.value.id
-    statusUnavailable.value = false
+    checking.value = true
     controller = new AbortController()
     const signal = controller.signal
     try {
-      const latest = await api.job(job.value.id, signal)
+      const latest = job.value && await api.job(job.value.id, signal)
       if (request !== generation) return
-      if (latest.state === 'queued' || latest.state === 'running') {
+      statusUnavailable.value = false
+      if (latest?.state === 'queued' || latest?.state === 'running') {
         job.value = latest
         timer = setTimeout(refreshStatus, 1200)
         return
@@ -109,12 +115,15 @@ export function useRenamePlan(options: RenameOptions, pattern: () => string) {
       job.value = latest
     } catch {
       if (request === generation) statusUnavailable.value = true
+    } finally {
+      if (request === generation) checking.value = false
     }
   }
 
   async function execute() {
     if (!canExecute.value || !plan.value) return
     const request = generation
+    submitted.value = true
     submitting.value = true
     try {
       const accepted = await api.applyRenamePlan(options.csrfToken, plan.value.id)
@@ -123,14 +132,14 @@ export function useRenamePlan(options: RenameOptions, pattern: () => string) {
       void refreshStatus()
     } catch (caught) {
       if (request !== generation) return
-      plan.value = null
-      error.value = caught instanceof RequestError && caught.code === 'rename_conflict'
-        ? options.labels.rename_conflict
-        : options.labels.renameSubmitError
+      if (caught instanceof RequestError && caught.status >= 400 && caught.status < 500 && caught.status !== 408) {
+        clear()
+        error.value = caught.code === 'rename_conflict' ? options.labels.rename_conflict : caught.message
+      }
     } finally {
       if (request === generation) submitting.value = false
     }
   }
 
-  return { plan, job, previewing, submitting, busy, canExecute, error, statusUnavailable, preview, execute, clear, refreshStatus }
+  return { plan, job, previewing, submitting, submitted, checking, busy, canExecute, error, statusUnavailable, preview, execute, clear, refreshStatus }
 }

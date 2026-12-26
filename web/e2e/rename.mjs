@@ -156,7 +156,19 @@ test('Movie folder previews list their contents and reject stale selections and 
   const names = readdirSync(folder).sort()
   const subtitle = join(folder, 'South.en.srt')
   writeFileSync(subtitle, 'Edited after preview')
+  // Let the server enqueue the real job, then lose only its response to the browser.
+  const accepted = Promise.withResolvers()
+  await page.route('**/rename-plans/*/apply', async route => {
+    const response = await route.fetch()
+    accepted.resolve(await response.json())
+    await route.abort('failed')
+  }, { times: 1 })
   await confirm.click()
+  const job = await accepted.promise
+  await page.locator('.result-info', { hasText: 'Confirmation uncertain' }).waitFor()
+  assert.equal(await confirm.count(), 0)
+  await waitUntil(async () => (await api('jobs/' + job.id)).state === 'failed')
+  await page.locator('.result-info').getByRole('button', { name: 'Refresh', exact: true }).click()
   await page.locator('.plan-warning', { hasText: 'Source files changed' }).waitFor()
   assert.equal(await rows.filter({ hasText: 'South.en.srt' }).locator('.file-result').textContent(), 'Failed')
   assert.equal(await rows.filter({ hasText: 'South.mp4' }).locator('.file-result').textContent(), 'Skipped')
@@ -164,5 +176,44 @@ test('Movie folder previews list their contents and reject stale selections and 
   assert.equal(applies.length, 1)
   assert.deepEqual(readdirSync(folder).sort(), names)
   assert.equal(readFileSync(subtitle, 'utf8'), 'Edited after preview')
+  assert.deepEqual(errors, [])
+})
+
+
+test('Cancelling a queued rename finishes its plan without replaying files', { timeout: 60_000 }, async t => {
+  const { page, media, api, headers, errors } = await startLibrary(t, fixture)
+  const { items } = await api('media')
+  const north = items.find(film => film.relativePath === 'Before/North.mkv')
+  const { rows, confirm, preview, applies } = planner(page)
+  await page.goto('/movies?movie=' + north.id + '&tab=files')
+  let planId = ''
+  await page.route('**/api/v1/media/' + north.id + '/rename-plans', async route => {
+    const response = await route.fetch()
+    const data = await response.json()
+    planId = data.id
+    await route.fulfill({ response, body: JSON.stringify(data) })
+  }, { times: 1 })
+  await preview('After/Cancelled')
+  const accepted = Promise.withResolvers()
+  await page.route('**/rename-plans/*/apply', async route => {
+    const response = await route.fetch()
+    const job = await response.json()
+    accepted.resolve(job)
+    const cancelled = await api('jobs/' + job.id + '/cancel', { method: 'POST', headers })
+    assert.equal(cancelled.state, 'cancelled')
+    await route.fulfill({ response })
+  }, { times: 1 })
+  await confirm.click()
+  const job = await accepted.promise
+  await page.locator('.result-info', { hasText: 'Cancelled' }).waitFor()
+  await waitUntil(async () => (await api('jobs/' + job.id)).state === 'cancelled')
+  assert.deepEqual(await rows.locator('.file-result').allTextContents(), ['Skipped', 'Skipped', 'Skipped', 'Skipped', 'Skipped'])
+  assert.equal(await confirm.count(), 0)
+  const plan = await api('rename-plans/' + planId)
+  assert.equal(plan.state, 'cancelled')
+  const replay = await page.request.fetch('/api/v1/rename-plans/' + planId + '/apply', { method: 'POST', headers })
+  assert.equal(replay.status(), 409)
+  assert.deepEqual(readdirSync(join(media, 'Before')).sort(), ['North.mkv', 'South.en.srt', 'South.mp4', 'poster.jpg'])
+  assert.deepEqual(applies, [new URL('/api/v1/rename-plans/' + planId + '/apply', page.url()).pathname])
   assert.deepEqual(errors, [])
 })

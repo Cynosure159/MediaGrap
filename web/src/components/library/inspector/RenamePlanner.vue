@@ -6,7 +6,7 @@ import { useRenamePlan, type RenameOptions } from '@/composables/useRenamePlan'
 const props = defineProps<RenameOptions & { scopeLabel: string }>()
 const movie = props.target.kind === 'movie'
 const { pattern, selectedPreset } = useRenamePattern(movie ? 'movie' : 'tv')
-const { plan, job, previewing, submitting, busy, canExecute, error, statusUnavailable, preview, execute, clear, refreshStatus } =
+const { plan, job, previewing, submitting, submitted, checking, busy, canExecute, error, statusUnavailable, preview, execute, clear, refreshStatus } =
   useRenamePlan(props, () => pattern.value)
 const collapsed = shallowRef(false)
 watch(plan, () => { collapsed.value = false })
@@ -37,17 +37,25 @@ function appendToken(name: string) {
 }
 
 const fileCount = computed(() => plan.value?.items.filter(item => item.kind !== 'directory').length ?? 0)
-const movedWithDirectory = computed(() => plan.value?.items.filter(item => item.operation === 'move_with_dir').length ?? 0)
+const movedWithDirectory = computed(() => plan.value?.items.filter(item => item.operation === 'move_with_dir' && item.kind !== 'directory').length ?? 0)
 const blocked = computed(() => !!plan.value?.hasConflicts || plan.value?.state === 'conflicted')
+const canRefresh = computed(() => submitted.value && !submitting.value && (
+  statusUnavailable.value || plan.value?.state === 'needs_review' ||
+  (plan.value?.state === 'previewed' && (!job.value || job.value.state === 'cancelled'))
+))
 const summary = computed(() => {
   if (statusUnavailable.value) return props.labels.renameStatusUnavailable
-  if (job.value) {
-    if (plan.value?.state === 'needs_review' || plan.value?.state === 'partial') return props.labels.rename_needs_review
+  if (submitted.value) {
+    if (submitting.value) return props.labels.loading
+    const state = plan.value?.state
+    if (state === 'needs_review' || state === 'partial') return props.labels.rename_needs_review
     if (blocked.value) return props.labels.rename_conflict
-    return props.labels['jobState_' + job.value.state] || job.value.state
+    if (state === 'applied') return props.labels.jobState_succeeded
+    if (state === 'failed' || state === 'cancelled') return props.labels['jobState_' + state]
+    return job.value ? props.labels['jobState_' + job.value.state] || job.value.state : props.labels.renameSubmitError
   }
+  if (props.readOnly || plan.value?.warnings.includes('read_only')) return props.labels.renameReadOnly
   if (blocked.value) return props.labels.conflictsDetected
-  if (props.readOnly) return props.labels.renameReadOnly
   if (!plan.value?.items.some(item => item.operation !== 'keep')) return props.labels.renameUnchanged
   return props.labels.noConflictsDetected
 })
@@ -112,11 +120,11 @@ function reason(code: string) {
           <button type="button" class="btn-preview-action" :disabled="busy" @click="clear">{{ labels.closePreview }}</button>
         </div>
       </div>
-      <div class="result-info" :class="{ warning: blocked || statusUnavailable || plan.state === 'needs_review' }" role="status">
+      <div class="result-info" :class="{ warning: blocked || canRefresh }" role="status">
         <span v-if="job" class="font-code">#{{ job.id }}</span>
         {{ summary }}
-        <button v-if="statusUnavailable" type="button" class="btn btn-outline" @click="refreshStatus">{{ labels.refresh }}</button>
-        <span v-if="movedWithDirectory">{{ labels.renameCollateral.replace('{count}', String(movedWithDirectory)) }}</span>
+        <button v-if="canRefresh" type="button" class="btn btn-outline" :disabled="checking" @click="refreshStatus">{{ labels.refresh }}</button>
+        <span v-if="movedWithDirectory">{{ movedWithDirectory === 1 ? labels.renameCollateralOne : labels.renameCollateral.replace('{count}', String(movedWithDirectory)) }}</span>
       </div>
       <p v-for="warning in plan.warnings" :key="warning" class="warning plan-warning">{{ reason(warning) }}</p>
       <div v-show="!collapsed" class="preview-items-list">
@@ -127,7 +135,7 @@ function reason(code: string) {
               {{ labels[operations[entry.operation]] || entry.operation }}
             </span>
             <span>{{ labels['renameKind_' + entry.kind] || entry.kind }}</span>
-            <span v-if="job" class="file-result">{{ labels['renameStatus_' + entry.status] || entry.status }}</span>
+            <span v-if="submitted && (job || plan.state !== 'previewed')" class="file-result">{{ labels['renameStatus_' + entry.status] || entry.status }}</span>
           </div>
           <div class="rename-paths font-code">
             <span class="current-path">{{ entry.currentPath }}</span>
@@ -196,7 +204,7 @@ button:disabled { cursor: default; opacity: .55; }
 .sticky-action-bar { position: sticky; bottom: 22px; border: 1px solid var(--outline-variant); border-radius: var(--radius-md); z-index: 25; background: var(--surface-container); box-shadow: 0 -6px 20px #0005; }
 @media (max-width: 768px) {
   .sticky-action-bar { bottom: 0; }
-  .token-pill, .btn-preview-action, .preset-select, .pattern-input, .pattern-action-row .btn, .action-bar-right .btn { min-height: 44px; }
+  .token-pill, .btn-preview-action, .preset-select, .pattern-input, .pattern-action-row .btn, .action-bar-right .btn, .result-info .btn { min-height: 44px; }
 }
 @media (max-width: 700px) {
   .action-bar-right { flex-wrap: wrap; }

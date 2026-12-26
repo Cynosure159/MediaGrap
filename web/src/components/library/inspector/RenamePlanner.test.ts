@@ -133,6 +133,75 @@ describe('rename confirmation', () => {
     wrapper.unmount()
   })
 
+  it('reads the original plan after a lost response even if a scan finishes first', async () => {
+    vi.mocked(api.applyRenamePlan).mockRejectedValueOnce(new TypeError('connection lost'))
+    vi.mocked(api.getRenamePlan)
+      .mockResolvedValueOnce(movie)
+      .mockRejectedValueOnce(new TypeError('offline'))
+      .mockResolvedValueOnce({
+        ...movie, state: 'conflicted', hasConflicts: true, warnings: ['source_changed'],
+        items: movie.items.map(row => ({ ...row, status: row.kind === 'subtitle' ? 'failed' : 'skipped' })),
+      })
+    const wrapper = open()
+    await wrapper.get(preview).trigger('click')
+    await flushPromises()
+    await wrapper.get(submit).trigger('click')
+    await flushPromises()
+    await wrapper.setProps({ scanRevision: 2 })
+
+    for (const message of [labels.renameSubmitError, labels.renameSubmitError, labels.renameStatusUnavailable]) {
+      expect(wrapper.get('.result-info').text()).toContain(message)
+      expect(wrapper.find(submit).exists()).toBe(false)
+      await wrapper.get('.result-info button').trigger('click')
+      await flushPromises()
+    }
+    expect(wrapper.get('.result-info').text()).toContain(labels.rename_conflict)
+    expect(wrapper.findAll('.file-result').map(row => row.text())).toEqual([
+      labels.renameStatus_skipped, labels.renameStatus_skipped, labels.renameStatus_failed,
+    ])
+    expect(wrapper.find('.result-info button').exists()).toBe(false)
+    expect(wrapper.find(submit).exists()).toBe(false)
+    expect(api.job).not.toHaveBeenCalled()
+    expect(vi.mocked(api.getRenamePlan).mock.calls.map(([id]) => id)).toEqual(['north', 'north', 'north'])
+    expect(api.applyRenamePlan).toHaveBeenCalledTimes(1)
+    wrapper.unmount()
+  })
+
+  it('reads the persisted file results of a cancelled TV job', async () => {
+    vi.mocked(api.job).mockResolvedValueOnce({ ...queued, state: 'cancelled' })
+    vi.mocked(api.getRenamePlan).mockResolvedValueOnce({
+      ...tv, state: 'cancelled', items: tv.items.map(row => ({ ...row, status: 'skipped' })),
+    })
+    const wrapper = open(seasonTarget)
+    await wrapper.get(preview).trigger('click')
+    await flushPromises()
+    await wrapper.get(submit).trigger('click')
+    await flushPromises()
+    expect(wrapper.get('.result-info').text()).toContain(labels.jobState_cancelled)
+    expect(wrapper.findAll('.file-result').map(row => row.text())).toEqual(tv.items.map(() => labels.renameStatus_skipped))
+    expect(wrapper.find(submit).exists()).toBe(false)
+    expect(wrapper.find('.result-info button').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('explains a read-only folder and excludes subdirectories from the carried file count', async () => {
+    vi.mocked(api.previewMediaRename).mockResolvedValueOnce({
+      ...movie, hasConflicts: true, warnings: ['read_only'],
+      items: [...movie.items, {
+        kind: 'directory', currentPath: 'Old/art', plannedPath: 'New/art',
+        operation: 'move_with_dir', status: 'pending', conflict: false,
+      }],
+    })
+    const wrapper = open()
+    await wrapper.get(preview).trigger('click')
+    await flushPromises()
+    expect(wrapper.get('.result-info').text()).toContain(labels.renameCollateralOne)
+    expect(wrapper.get('.result-info').text()).toContain(labels.renameReadOnly)
+    expect(wrapper.get('.plan-warning').text()).toBe(labels.rename_read_only)
+    expect(wrapper.find(submit).exists()).toBe(false)
+    wrapper.unmount()
+  })
+
   it('stops following the previous movie job on navigation', async () => {
     vi.useFakeTimers()
     vi.mocked(api.job).mockResolvedValue({ ...queued, state: 'running' })
