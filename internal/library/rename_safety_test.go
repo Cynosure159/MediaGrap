@@ -454,6 +454,15 @@ func TestRenameReviewDestinationOwnership(t *testing.T) {
 	assertRenameBlocked(t, s, p, "scope_changed")
 }
 
+func TestRenameReviewExistingDestinationOwnership(t *testing.T) {
+	s, _, _, id := renameFixture(t, "Old.mkv", "Old.extended.zh-Hans.srt", "After/Film.extended.mp4")
+	p, err := s.PreviewRenamePlan(t.Context(), id, "After/Film")
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertRenameBlocked(t, s, p, "scope_changed")
+}
+
 func TestRenameReviewNestedSourceRoot(t *testing.T) {
 	s, _, root, id := renameFixture(t, "Before/Film.mkv", "Before/Nested/Other.mkv")
 	other, err := s.CreateSource(t.Context(), "Nested", filepath.Join(root, "Before/Nested"))

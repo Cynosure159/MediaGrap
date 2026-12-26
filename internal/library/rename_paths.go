@@ -92,6 +92,7 @@ func (s *Service) checkRenameOwnership(ctx context.Context, root *os.Root, p *Re
 	}
 	planned := make(map[string]*plannedDirectory)
 	actual := make(map[string]map[string][]auditSidecar)
+	sourceEntries := make(map[string]struct{})
 	for dir := range currentDirs {
 		entries, err := fs.ReadDir(root.FS(), dir)
 		if err != nil {
@@ -107,6 +108,7 @@ func (s *Service) checkRenameOwnership(ctx context.Context, root *os.Root, p *Re
 		actual[dir] = auditSidecarNames(names)
 		for _, name := range names {
 			current := filepath.Join(dir, name)
+			sourceEntries[current] = struct{}{}
 			target := current
 			if item, ok := items[current]; ok {
 				target = item.PlannedPath
@@ -118,6 +120,44 @@ func (s *Service) checkRenameOwnership(ctx context.Context, root *os.Root, p *Re
 				planned[targetDir] = &plannedDirectory{}
 			}
 			planned[targetDir].names = append(planned[targetDir].names, filepath.Base(target))
+		}
+	}
+	// Include files already present in each destination directory. They are part
+	// of the post-rename attribution even when they are outside the selection.
+	// Entries from a scanned source directory are omitted here because their
+	// planned destinations were added above, including files that move away.
+	for dir, destination := range planned {
+		entries, err := fs.ReadDir(root.FS(), dir)
+		if err != nil {
+			if _, source := currentDirs[dir]; !source {
+				// Target-only paths are validated later with the usual unsafe or
+				// read-only reason. They may be absent or behind a symlink ancestor.
+				continue
+			}
+		}
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		names := make(map[string]struct{}, len(destination.names))
+		for _, name := range destination.names {
+			names[name] = struct{}{}
+		}
+		for _, entry := range entries {
+			if entry.IsDir() || entry.Type()&os.ModeSymlink != 0 {
+				continue
+			}
+			current := filepath.Join(dir, entry.Name())
+			if _, ok := sourceEntries[current]; ok {
+				continue
+			}
+			if _, ok := names[entry.Name()]; ok {
+				continue
+			}
+			destination.names = append(destination.names, entry.Name())
+			names[entry.Name()] = struct{}{}
 		}
 	}
 
