@@ -10,7 +10,7 @@ Product priorities: **Data safety → Low resource use → Smooth desktop & mobi
 - TMDb matching, manual editing, persisted movie field locks, Fanart.tv artwork, and cached `ffprobe` inspection.
 - Show, season and episode title and plot edits with library-only saves and single-file NFO preview and confirmation. Existing Kodi entries retain unrelated XML.
 - Movie and TV NFO comparisons, stale preview detection and individual file retries after a library save.
-- Previewable artwork write plans, movie/TV rename templates (including optional conditional affixes), and background execution.
+- Previewable artwork writes and movie/TV rename templates with optional affixes. Rename previews show subtitle suffixes, multi-episode ranges and files carried by folder moves. Background jobs report per-path results.
 - Background TV season scrape-and-write jobs with per-target status, cancellation, and failed-only retry.
 - Persisted job queue with SSE updates, scheduled scans, outbound proxies, Webhooks, and source-scoped MCP automation with browser approval for movie file plans.
 - Bilingual UI (English/Chinese), dark/light/system themes, responsive PWA, non-root single Docker image, and AGPL-3.0-only source delivery.

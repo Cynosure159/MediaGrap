@@ -10,7 +10,7 @@ Add mounted container paths in **Settings → Library Sources** (paths must stay
 
 - **Read-only by default**: Scanning only reads media/NFO/artwork to update SQLite. It never modifies files or calls external scrapers.
 - **Supported videos**: `mkv`, `mp4`, `m4v`, `avi`, `mov`, `webm` (symlinks are skipped).
-- **TV detection**: Recognizes standard patterns (`Show.S02E03.mkv`, `Show - 1x02 - Pilot.mp4`, `Show.S01E01E02.mkv`), `Show/Season 01/`, Season 0, and nested `Show/Specials/` (including optional season subfolders). Episode filename tokens remain authoritative; a source-relative top-level `Specials/` keeps its own identity. Records previously indexed as a separate `Show/Specials` show are repaired automatically on startup or the next scan (incremental or full) without rewriting files; saved parent metadata wins and saved episode metadata is carried over, while legacy show metadata is retained. Multi-episode files currently use the first recognized episode for display and NFO.
+- **TV detection**: Recognizes standard patterns (`Show.S02E03.mkv`, `Show - 1x02 - Pilot.mp4`, `Show.S01E01E02.mkv`), `Show/Season 01/`, Season 0, and nested `Show/Specials/` (including optional season subfolders). Episode filename tokens remain authoritative; a source-relative top-level `Specials/` keeps its own identity. Records previously indexed as a separate `Show/Specials` show are repaired automatically on startup or the next scan (incremental or full) without rewriting files; saved parent metadata wins and saved episode metadata is carried over, while legacy show metadata is retained. The catalog and single-file NFO editor use the first recognized episode of a multi-episode video. File audit shows the range and counts the video once.
 - **Samples & extras**: Files ending in `-sample`/`.sample`/`_sample` (or named `sample`) and direct `Extra`/`Extras` folders under a main video are skipped during indexing. For movies that are the sole main video in their folder, **File Audit** displays a read-only view of nearby sample/extra videos (never included in rename or NFO plans).
 - **Scan modes & schedules**:
   - **Incremental**: Walks the folder tree and skips unchanged files using stat-based video/sidecar fingerprints.
@@ -109,15 +109,21 @@ Cancellation uses `POST /api/v1/jobs/{id}/cancel`. Browser session + CSRF are re
 ## File audit and rename
 
 - **Inspection**: Shows real `Lstat` size/mtime/mode, XML/MIME checks, and optional `ffprobe` stream details (30s timeout, 8 MiB output cap, cached by file size + mtime).
-- **Rename templates**: 1–1024 UTF-8 bytes using `${token}` expressions. Use `/` for relative subfolders. Missing values fail unless wrapped in an optional expression `${prefix,token,suffix}` (renders `prefix + value + suffix` when present, or nothing when empty). Examples: `${ (,year,)}`, `${ [,resolution,]}`, `${ - ,edition,}`.
+- **Rename templates**: 1–1024 UTF-8 bytes using `${token}` expressions. A filename alone keeps the current directory. Paths with `/` start at the source root. Missing values fail unless wrapped in an optional expression `${prefix,token,suffix}` (renders `prefix + value + suffix` when present, or nothing when empty). Examples: `${ (,year,)}`, `${ [,resolution,]}`, `${ - ,audioCodec,}`.
 
 | Type | Supported tokens |
 | --- | --- |
-| Movie | `${title}`, `${originalTitle}`, `${year}`, `${resolution}`, `${videoCodec}`, `${audioCodec}`, `${edition}`, `${imdbId}` |
-| TV | `${showTitle}`, `${seasonNumber}`, `${seasonNumberPad}`, `${episodeNumber}`, `${episodeNumberPad}`, `${episodeTitle}`, `${year}`, `${resolution}`, `${videoCodec}`, `${audioCodec}` |
+| Movie | `${title}`, `${originalTitle}`, `${year}`, `${resolution}`, `${videoCodec}`, `${audioCodec}` |
+| TV | `${showTitle}`, `${originalTitle}`, `${seasonNumber}`, `${seasonNumberPad}`, `${episodeNumber}`, `${episodeNumberPad}`, `${episodeTitle}`, `${year}`, `${resolution}`, `${videoCodec}`, `${audioCodec}` |
 
-- **Preview & apply**: Every rename requires an explicit dry-run preview first. Conflicting destinations block execution. Applying runs a persisted `rename_execute` job; directory and video renames preserve database media identity and sidecars, and partial/failed renames report job failure clearly so you can inspect the plan results and Audit log.
-- Default templates are saved in **Settings → Rename Patterns** (`/settings?section=renaming`). The live sample calls `POST /api/v1/settings/rename-preview` with the session CSRF token, template, media kind, and sample values. The server returns a rendered folder and filename stem or a template error. The form adds the example video extension.
+### Preview and confirm a rename
+
+1. Open **File audit** on a movie, show, season or episode. Set the template and choose **Preview rename**. For example, `New.S${seasonNumberPad}E${episodeNumberPad}` renames `Old.S01E01E02.mkv` to `New.S01E01E02.mkv` in place. Its `.nfo`, `.zh-Hans.srt` and `.ass` files keep their full suffixes.
+2. Read the current and proposed paths. **WITH FOLDER** marks files carried along by a directory rename, including other movies and shared images. A move that would take samples, extras or episodes outside the selected TV scope is blocked. Resolve occupied paths, ambiguous ownership and any change to season or episode numbers before previewing again.
+3. Choose **Confirm rename and move**. The background job checks the preview against the current files and creates any required destination directories. Changing the template or selecting another title requires a new preview.
+4. Check the result for each path. **Refresh** after a status error retrieves the same job. If a move stops partway through, inspect both directories and the audit log before making a fresh preview. Completed moves stay in place. The Jobs page does not replay a rename.
+
+Default templates are saved in **Settings → Rename Patterns** (`/settings?section=renaming`). The live sample calls `POST /api/v1/settings/rename-preview` with the session CSRF token, template, media kind, and sample values. The server returns a rendered folder and filename stem or a template error. The form adds the example video extension.
 
 ## Jobs and drafts
 
