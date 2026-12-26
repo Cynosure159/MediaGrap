@@ -64,6 +64,26 @@ func TestTVSeasonJobHonorsLockedEpisodes(t *testing.T) {
 	}
 }
 
+func TestTVProviderReplacementHonorsEpisodeLock(t *testing.T) {
+	batch, _, db, _ := newTVBatchFixture(t, 1)
+	service := batch.metadata
+	providerYear := 2025
+	service.provider = staticTVProvider{details: TVDetails{Candidate: Candidate{ID: "42", Title: "Provider", Year: &providerYear, Overview: "Provider plot"}}, episodes: []TVEpisodeDetails{{SeasonNumber: 1, EpisodeNumber: 1, Title: "Provider episode"}}}
+	if _, err := service.SaveTV(t.Context(), TVRecord{ShowID: 1, Provider: "tmdb", ProviderID: "old", Title: "Saved", LockedFields: []string{"episodes"}, Episodes: []TVEpisodeDetails{{SeasonNumber: 1, EpisodeNumber: 1, Title: "Local episode"}}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := service.SelectTV(t.Context(), 1, "42", nil); err != nil {
+		t.Fatal(err)
+	}
+	var title string
+	if err := db.QueryRow(`SELECT title FROM tv_episode_metadata WHERE show_id=1 AND season_number=1 AND episode_number=1`).Scan(&title); err != nil {
+		t.Fatal(err)
+	}
+	if title != "Local episode" {
+		t.Fatalf("provider replacement changed locked episode: %q", title)
+	}
+}
+
 func TestTVDirectEditHonorsLockedShowFields(t *testing.T) {
 	batch, _, db, _ := newTVBatchFixture(t, 1)
 	service := batch.metadata
@@ -107,5 +127,15 @@ func TestTVDirectSeasonAndEpisodeEditsHonorPersistedEpisodesLock(t *testing.T) {
 	}
 	if title != "" {
 		t.Fatalf("season edit bypassed persisted episodes lock: %q", title)
+	}
+}
+
+func TestTVBatchRejectsWriteBlockedSource(t *testing.T) {
+	batch, _, db, _ := newTVBatchFixture(t, 1)
+	if _, err := db.Exec(`UPDATE sources SET write_blocked=1 WHERE id=1`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := batch.Preview(t.Context(), tvBatchEpisodeRequests(1)); err != ErrTVBatchConflict {
+		t.Fatalf("write-blocked source preview error=%v", err)
 	}
 }

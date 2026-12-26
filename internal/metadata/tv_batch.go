@@ -142,6 +142,7 @@ type tvBatchShow struct {
 	ProviderID      string
 	MetadataUpdated string
 	Title           string
+	WriteBlocked    bool
 }
 
 type TVBatchService struct {
@@ -198,6 +199,9 @@ func (s *TVBatchService) Preview(ctx context.Context, requests []TVBatchTargetRe
 			}
 			show = loaded
 			showCache[request.ShowID] = show
+		}
+		if show.WriteBlocked {
+			return TVBatchPlan{}, ErrTVBatchConflict
 		}
 		if sourceID == 0 {
 			sourceID = show.SourceID
@@ -465,7 +469,8 @@ func intValue(value *int, fallback int) int {
 func (s *TVBatchService) loadBatchShow(ctx context.Context, showID int64) (tvBatchShow, error) {
 	var show tvBatchShow
 	var provider, providerID, title, metadataUpdated sql.NullString
-	err := s.db.QueryRowContext(ctx, `SELECT sh.id,sh.source_id,s.created_at,s.root_path,sh.relative_path,sh.created_at,tm.provider,tm.provider_id,tm.title,tm.updated_at FROM tv_shows sh JOIN sources s ON s.id=sh.source_id LEFT JOIN tv_metadata tm ON tm.show_id=sh.id WHERE sh.id=? AND s.enabled=1`, showID).Scan(&show.ID, &show.SourceID, &show.SourceCreated, &show.RootPath, &show.RelativePath, &show.CreatedAt, &provider, &providerID, &title, &metadataUpdated)
+	var writeBlocked int
+	err := s.db.QueryRowContext(ctx, `SELECT sh.id,sh.source_id,s.created_at,s.root_path,sh.relative_path,sh.created_at,tm.provider,tm.provider_id,tm.title,tm.updated_at,s.write_blocked FROM tv_shows sh JOIN sources s ON s.id=sh.source_id LEFT JOIN tv_metadata tm ON tm.show_id=sh.id WHERE sh.id=? AND s.enabled=1`, showID).Scan(&show.ID, &show.SourceID, &show.SourceCreated, &show.RootPath, &show.RelativePath, &show.CreatedAt, &provider, &providerID, &title, &metadataUpdated, &writeBlocked)
 	if errors.Is(err, sql.ErrNoRows) {
 		return tvBatchShow{}, ErrTVBatchConflict
 	}
@@ -473,6 +478,7 @@ func (s *TVBatchService) loadBatchShow(ctx context.Context, showID int64) (tvBat
 		return tvBatchShow{}, err
 	}
 	show.Provider, show.ProviderID, show.Title, show.MetadataUpdated = provider.String, providerID.String, title.String, metadataUpdated.String
+	show.WriteBlocked = writeBlocked != 0
 	return show, nil
 }
 

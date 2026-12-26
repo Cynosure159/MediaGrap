@@ -359,6 +359,9 @@ func saveTVRecordMode(ctx context.Context, tx *sql.Tx, record TVRecord, mode tvS
 	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM json_each(locked_fields_json) WHERE value='episodes') FROM tv_metadata WHERE show_id=?`, record.ShowID).Scan(&episodeLocked); err != nil {
 		return err
 	}
+	if episodeLocked != 0 && mode == tvSaveProvider {
+		return nil
+	}
 	if record.Provider == "nfo" {
 		for _, season := range record.Seasons {
 			if _, err = tx.ExecContext(ctx, `UPDATE tv_seasons SET title=?, overview=? WHERE show_id=? AND season_number=? AND title=''`, season.Title, season.Overview, record.ShowID, season.SeasonNumber); err != nil {
