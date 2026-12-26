@@ -76,7 +76,7 @@ const {
   inspection,
   isLoading: isInspectionLoading,
   error: inspectionError,
-} = useMediaInspection(() => inspectionEpisodeId.value, () => props.csrfToken)
+} = useMediaInspection(() => inspectionEpisodeId.value)
 
 const selectedUnitEpisode = computed(() => {
   const selection = props.selection
@@ -805,6 +805,9 @@ const canWrite = computed(() => Boolean(detail.value?.writable && !mutationsBloc
             v-else-if="activeTab === 'files'"
             :show-id="showId"
             :episodes="scopedEpisodes"
+            :disabled="mutationsBlocked || isSaving"
+            :read-only="!detail.writable"
+            :scan-revision="scanRevision"
             :selection="selection"
             :inspection="inspection"
             :inspection-loading="isInspectionLoading"

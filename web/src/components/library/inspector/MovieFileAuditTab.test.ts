@@ -1,8 +1,22 @@
-import source from "./MovieFileAuditTab.vue?raw";
-import { describe, expect, it } from "vitest";
-import { mount } from "@vue/test-utils";
+import source from "./RenamePlanner.vue?raw";
+import * as api from "@/api/library";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { flushPromises, mount } from "@vue/test-utils";
 import MovieFileAuditTab from "./MovieFileAuditTab.vue";
 import type { MediaInspection, MediaItem } from "@/api/types";
+
+vi.mock("@/api/library", () => ({
+  settings: vi.fn(async () => ({})),
+  previewMediaRename: vi.fn(),
+  applyRenamePlan: vi.fn(),
+  job: vi.fn(),
+  getRenamePlan: vi.fn(),
+}));
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  vi.mocked(api.previewMediaRename).mockRejectedValue(new Error("No preview"));
+});
 
 const labels = new Proxy<Record<string, string>>(
   {},
@@ -79,7 +93,7 @@ describe("MovieFileAuditTab", () => {
     );
   });
 
-  it("renders real file and stream values and emits a read-only preview request", async () => {
+  it("renders real file and stream values and requests a preview", async () => {
     const wrapper = mount(MovieFileAuditTab, {
       props: {
         item,
@@ -87,8 +101,6 @@ describe("MovieFileAuditTab", () => {
         inspection,
         inspectionLoading: false,
         inspectionError: null,
-        namingPreview: null,
-        previewLoading: false,
       },
     });
     expect(wrapper.text()).toContain("3840×2160");
@@ -96,9 +108,9 @@ describe("MovieFileAuditTab", () => {
     expect(wrapper.text()).toContain("HDR10");
 
     await wrapper.find(".btn-primary").trigger("click");
-    expect(wrapper.emitted("previewRename")?.[0]).toEqual([
+    expect(api.previewMediaRename).toHaveBeenCalledExactlyOnceWith("", 7,
       "${title} (${year})/${title} (${year})",
-    ]);
+    );
   });
 
   it("renders read-only supplemental samples and extras with bounded status", async () => {
@@ -172,15 +184,13 @@ describe("MovieFileAuditTab", () => {
         inspection: warned,
         inspectionLoading: false,
         inspectionError: null,
-        namingPreview: null,
-        previewLoading: false,
       },
     });
     expect(wrapper.text()).toContain("audit_symlink");
     expect(wrapper.find(".audit-row--warning").exists()).toBe(true);
   });
 
-  it("renders rename plan and emits apply-rename when confirmed", async () => {
+  it("renders the directory move and permits only one submission", async () => {
     const renamePlan = {
       id: "plan-123",
       mediaItemId: 7,
@@ -209,41 +219,35 @@ describe("MovieFileAuditTab", () => {
       ],
     };
 
-    const wrapper = mount(MovieFileAuditTab, {
-      props: {
-        item,
-        labels,
-        inspection,
-        inspectionLoading: false,
-        inspectionError: null,
-        renamePlan,
-        previewLoading: false,
-        isApplying: false,
-      },
-    });
-
+    const queued: api.Job = { id: 9, state: "queued", progressCurrent: 0, message: "", errorMessage: "" };
+    let accept!: (job: api.Job) => void;
+    vi.mocked(api.previewMediaRename).mockResolvedValueOnce(renamePlan);
+    vi.mocked(api.applyRenamePlan).mockReturnValueOnce(new Promise(resolve => { accept = resolve; }));
+    vi.mocked(api.job).mockResolvedValueOnce({ ...queued, state: "succeeded" });
+    vi.mocked(api.getRenamePlan).mockResolvedValueOnce({ ...renamePlan, state: "applied" });
+    const wrapper = mount(MovieFileAuditTab, { props: { item, labels, inspection } });
+    await wrapper.get(".pattern-action-row button").trigger("click");
+    await flushPromises();
     expect(wrapper.text()).toContain("Movie (2024)");
     expect(wrapper.text()).toContain("noConflictsDetected");
-    expect(wrapper.find(".sticky-action-bar").exists()).toBe(true);
-
-    await wrapper.find(".btn-primary").trigger("click");
-    expect(wrapper.emitted("applyRename")).toBeTruthy();
-
-    await wrapper.setProps({ isApplying: true });
-    expect(wrapper.get(".btn-primary").attributes("disabled")).toBeDefined();
-    await wrapper.get(".btn-primary").trigger("click");
-    expect(wrapper.emitted("applyRename")).toHaveLength(1);
-
-    await wrapper.setProps({
-      isApplying: false,
-      renamePlan: { ...renamePlan, hasConflicts: true },
-    });
+    const submit = wrapper.get(".sticky-action-bar .btn-primary");
+    await submit.trigger("click");
+    expect(submit.attributes("disabled")).toBeDefined();
+    await submit.trigger("click");
+    accept(queued);
+    await flushPromises();
+    expect(api.applyRenamePlan).toHaveBeenCalledExactlyOnceWith("", "plan-123");
+    expect(api.getRenamePlan).toHaveBeenCalledWith("plan-123", expect.any(AbortSignal));
+    expect(wrapper.text()).toContain("jobState_succeeded");
     expect(wrapper.find(".sticky-action-bar").exists()).toBe(false);
-
-    await wrapper.setProps({ renamePlan });
-    await wrapper.get(".sticky-action-bar .btn-ghost").trigger("click");
-    expect(wrapper.emitted("clearRename")).toHaveLength(1);
+    vi.mocked(api.previewMediaRename).mockResolvedValueOnce({ ...renamePlan, hasConflicts: true });
+    await wrapper.get(".pattern-action-row button").trigger("click");
+    await flushPromises();
+    expect(wrapper.text()).toContain("conflictsDetected");
     expect(wrapper.find(".sticky-action-bar").exists()).toBe(false);
+    await wrapper.get(".plan-header-actions button:last-child").trigger("click");
+    expect(wrapper.find(".rename-plan-card").exists()).toBe(false);
+    wrapper.unmount();
   });
 
   it("updates pattern when preset is changed", async () => {
@@ -254,7 +258,6 @@ describe("MovieFileAuditTab", () => {
         inspection,
         inspectionLoading: false,
         inspectionError: null,
-        previewLoading: false,
       },
     });
 
@@ -265,8 +268,8 @@ describe("MovieFileAuditTab", () => {
     ).toBe("${title} (${year})/${title} (${year})");
 
     await wrapper.find(".btn-primary").trigger("click");
-    expect(wrapper.emitted("previewRename")?.[0]).toEqual([
+    expect(api.previewMediaRename).toHaveBeenCalledExactlyOnceWith("", 7,
       "${title} (${year})/${title} (${year})",
-    ]);
+    );
   });
 });

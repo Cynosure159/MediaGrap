@@ -519,11 +519,15 @@ export interface SettingsUpdate {
   locale: "en" | "zh-CN";
 }
 
+export type RenameTarget = { kind: "movie"; mediaItemId: number } | TVSelection;
+
 export interface RenamePlanItem {
   kind: string;
+  reason?: string;
+  mediaItemId?: number;
   currentPath: string;
   plannedPath: string;
-  operation: "keep" | "rename" | "rename_dir" | "conflict";
+  operation: "keep" | "rename" | "rename_dir" | "move_with_dir" | "conflict";
   conflict: boolean;
   status: string;
 }
@@ -532,8 +536,10 @@ export interface RenamePlan {
   id: string;
   mediaItemId?: number;
   tvShowId?: number;
+  seasonNumber?: number;
+  episodeId?: number;
   pattern: string;
-  state: "previewed" | "applied" | "partial" | "failed" | "cancelled";
+  state: "previewed" | "applied" | "conflicted" | "needs_review" | "partial" | "failed" | "cancelled";
   items: ReadonlyArray<RenamePlanItem>;
   warnings: ReadonlyArray<string>;
   hasConflicts: boolean;

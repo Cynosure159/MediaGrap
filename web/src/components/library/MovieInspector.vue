@@ -69,17 +69,9 @@ let detailController: AbortController | undefined
 onBeforeUnmount(() => { detailRequestSequence++; detailController?.abort() })
 const {
   inspection,
-  namingPreview,
-  renamePlan,
   isLoading: isInspectionLoading,
-  isPreviewing: isNamingPreviewLoading,
-  isApplying,
   error: inspectionError,
-  previewNaming,
-  previewRename,
-  clearRenamePlan,
-  applyRename,
-} = useMediaInspection(() => props.itemId, () => props.csrfToken)
+} = useMediaInspection(() => props.itemId)
 
 const draft = reactive<MovieDraft>({
   title: '',
@@ -232,7 +224,7 @@ const { retry: retryScanRefresh, waitForCheck } = useInspectorScanRefresh(
   () => props.scanRevision,
   // Artwork/file workshops own preview and mutation state: defer until leaving them.
   () => isEditing.value || draftIsDirty.value || isSaving.value || isLoading.value ||
-    showScraperModal.value || !!writePlan.value || isApplying.value || isNamingPreviewLoading.value || activeTab.value === 'artwork' || activeTab.value === 'files',
+    showScraperModal.value || !!writePlan.value || activeTab.value === 'artwork' || activeTab.value === 'files',
   async (canApply, signal, isCurrent) => {
     const id = props.itemId
     if (!id) return
@@ -473,12 +465,10 @@ function openScraper() {
           :inspection="inspection"
           :inspection-loading="isInspectionLoading"
           :inspection-error="inspectionError"
-          :rename-plan="renamePlan"
-          :preview-loading="isNamingPreviewLoading"
-          :is-applying="isApplying"
-          @preview-rename="!mutationsBlocked && previewRename($event)"
-          @apply-rename="!mutationsBlocked && applyRename()"
-          @clear-rename="clearRenamePlan"
+          :csrf-token="csrfToken"
+          :disabled="mutationsBlocked || isSaving"
+          :read-only="!detail.writable"
+          :scan-revision="scanRevision"
         />
       </div>
     </div>

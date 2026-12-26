@@ -1,11 +1,14 @@
 import { describe, expect, it, vi } from 'vitest'
-import { mount } from '@vue/test-utils'
+import { flushPromises, mount } from '@vue/test-utils'
 import TVFileAuditTab from './TVFileAuditTab.vue'
 import type { MediaInspection, TVEpisode } from '@/api/types'
 import * as api from '@/api/library'
 import { useLocale } from '@/composables/useLocale'
 
 vi.mock('@/api/library', () => ({
+  settings: vi.fn(async () => ({})),
+  job: vi.fn(),
+  getRenamePlan: vi.fn(),
   previewTVRename: vi.fn(),
   applyRenamePlan: vi.fn(),
 }))
@@ -78,6 +81,7 @@ describe('TVFileAuditTab', () => {
     const mockPlan = {
       id: 'plan-tv-1',
       tvShowId: 1,
+      seasonNumber: 1,
       pattern: '${showTitle}/Season ${seasonNumber}/${showTitle} - S${seasonNumberPad}E${episodeNumberPad} - ${episodeTitle}',
       state: 'previewed' as const,
       hasConflicts: false,
@@ -118,17 +122,22 @@ describe('TVFileAuditTab', () => {
       { seasonNumber: 1 }
     )
 
-    // Wait for promise resolution
-    await wrapper.vm.$nextTick()
-    await new Promise(r => setTimeout(r, 10))
+    await flushPromises()
 
     expect(wrapper.text()).toContain('Breaking Bad - S01E01 - Pilot.mkv')
     expect(wrapper.find('.sticky-action-bar').exists()).toBe(true)
 
     // Execute rename
-    vi.mocked(api.applyRenamePlan).mockResolvedValueOnce({ status: 'queued' })
+    const queued = { id: 5, state: 'queued', progressCurrent: 0, message: '', errorMessage: '' }
+    vi.mocked(api.applyRenamePlan).mockResolvedValueOnce(queued)
+    vi.mocked(api.job).mockResolvedValueOnce({ ...queued, state: 'succeeded' })
+    vi.mocked(api.getRenamePlan).mockResolvedValueOnce({ ...mockPlan, state: 'applied' })
     await wrapper.find('.btn-primary').trigger('click')
+    await flushPromises()
     expect(api.applyRenamePlan).toHaveBeenCalledWith('csrf-123', 'plan-tv-1')
+    expect(wrapper.find('.sticky-action-bar').exists()).toBe(false)
+    expect(wrapper.text()).toContain(labels.jobState_succeeded)
+    wrapper.unmount()
   })
 
   it('automatically derives single episode scope when an episode is selected', async () => {
@@ -146,7 +155,7 @@ describe('TVFileAuditTab', () => {
     const wrapper = mount(TVFileAuditTab, {
       props: {
         showId: 1,
-        episodes: [episodes[0]],
+        episodes: [{ ...episodes[0]!, episodeEnd: 2 }],
         selection: { kind: 'episode', showId: 1, seasonNumber: 1, episodeId: 101 },
         inspection,
         inspectionLoading: false,
@@ -156,7 +165,7 @@ describe('TVFileAuditTab', () => {
       },
     })
 
-    expect(wrapper.find('.scope-pill').text()).toContain('S01E01')
+    expect(wrapper.find('.scope-pill').text()).toContain('S01E01–E02')
 
     await wrapper.find('.btn-primary').trigger('click')
     expect(api.previewTVRename).toHaveBeenCalledWith(

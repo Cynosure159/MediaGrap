@@ -506,11 +506,11 @@ export const previewTVRename = (
     }),
   });
 
-export const getRenamePlan = (id: string) =>
-  request<RenamePlan>(`/api/v1/rename-plans/${id}`);
+export const getRenamePlan = (id: string, signal?: AbortSignal) =>
+  request<RenamePlan>(`/api/v1/rename-plans/${id}`, { signal });
 
 export const applyRenamePlan = (csrf: string, id: string) =>
-  request<any>(`/api/v1/rename-plans/${id}/apply`, {
+  request<Job>(`/api/v1/rename-plans/${id}/apply`, {
     method: "POST",
     headers: { "X-CSRF-Token": csrf },
   });
