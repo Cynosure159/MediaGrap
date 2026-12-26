@@ -194,3 +194,23 @@ func TestNFOUpgradeRetainsOriginalSourceRoot(t *testing.T) {
 		t.Fatalf("upgraded plan root %q: %v", root, err)
 	}
 }
+
+func TestNFOUpgradeAfterSourceRelocation(t *testing.T) {
+	db := openBeforeMigration(t, "0024")
+	if _, err := db.Exec(`INSERT INTO sources(id,name,root_path) VALUES(1,'legacy','/new');
+        INSERT INTO media_items(id,source_id,relative_path,title_hint,file_size,modified_at)
+            VALUES(1,1,'雾中/Season 01/E01.mkv','One',7,'old'),(2,1,'雾中/Season 02/E01.mkv','Two',7,'old');
+        INSERT INTO write_plans(id,media_item_id,target_path,media_path,content,state,metadata_saved)
+            SELECT id,id,'/old/' || replace(relative_path,'E01.mkv','season.nfo'),'/old/' || relative_path,'saved','conflicted',1 FROM media_items`); err != nil {
+		t.Fatal(err)
+	}
+	if err := Migrate(t.Context(), db); err != nil {
+		t.Fatal(err)
+	}
+	var count int
+	err := db.QueryRow(`SELECT count(DISTINCT substr(target_path,length(source_root)+2)) FROM write_plans
+        WHERE source_root='/old' AND state='conflicted' AND metadata_saved=1`).Scan(&count)
+	if err != nil || count != 2 {
+		t.Fatalf("original season paths: count=%d, err=%v", count, err)
+	}
+}
