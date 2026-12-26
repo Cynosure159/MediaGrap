@@ -174,8 +174,14 @@ type TVContextTarget =
   | { kind: 'episode'; show: TVShow; episode: api.TVEpisode }
 
 const contextMenu = shallowRef<{ x: number; y: number; target: TVContextTarget } | null>(null)
-const contextMenuItems = computed<ContextMenuItem[]>(() => {
+const contextTarget = computed(() => {
   const target = contextMenu.value?.target
+  if (target?.kind !== 'show') return target
+  const show = props.items.find(item => item.id === target.show.id)
+  return show && { kind: 'show' as const, show }
+})
+const contextMenuItems = computed<ContextMenuItem[]>(() => {
+  const target = contextTarget.value
   if (!target) return []
   if (target.kind === 'show') {
     const isExpanded = expandedShowIds.has(target.show.id)
@@ -217,7 +223,7 @@ function openContextMenu(event: MouseEvent, target: TVContextTarget) {
 }
 
 function handleContextAction(actionId: string) {
-  const target = contextMenu.value?.target
+  const target = contextTarget.value
   if (!target) return
   if (target.kind === 'show') {
     const sel: TVSelection = { kind: 'show', showId: target.show.id }

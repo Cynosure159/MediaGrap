@@ -262,23 +262,26 @@ export const selectTVShowCandidate = (
   csrf: string,
   id: number,
   candidateId: string,
+  expectedNfoCount: number,
 ) =>
   request<TVMetadata & NfoWriteOutcome>(`/api/v1/tv/shows/${id}/select`, {
     method: "POST",
     headers: { "Content-Type": "application/json", "X-CSRF-Token": csrf },
-    body: JSON.stringify({ candidateId }),
+    body: JSON.stringify({ candidateId, expectedNfoCount }),
   });
 
 export const scrapeTVSeason = (
   csrf: string,
   showId: number,
   seasonNumber: number,
+  expectedNfoCount: number,
 ) =>
   request<TVMetadata & NfoWriteOutcome>(
     `/api/v1/tv/shows/${showId}/seasons/${seasonNumber}/scrape`,
     {
       method: "POST",
-      headers: { "X-CSRF-Token": csrf },
+      headers: { "Content-Type": "application/json", "X-CSRF-Token": csrf },
+      body: JSON.stringify({ expectedNfoCount }),
     },
   );
 

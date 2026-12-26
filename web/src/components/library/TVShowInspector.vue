@@ -3,6 +3,7 @@ import { computed, onBeforeUnmount, shallowRef, watch } from 'vue'
 import * as api from '@/api/library'
 import { RequestError } from '@/api/client'
 import { tvScopeKey, useTVEditDraft } from '@/composables/useTVEditDraft'
+import { showNfoCount } from '@/composables/autoScrapeMatch'
 import { useNfoRaw } from '@/composables/useNfoRaw'
 import { nfoMessage, nfoResult, useNfoWrite } from '@/composables/useNfoWrite'
 import NfoWriteStatus from './NfoWriteStatus.vue'
@@ -85,10 +86,11 @@ const selectedUnitSeasonEpisodes = computed(() =>
   props.selection?.kind === 'season' ? (seasonsMap.value.get(props.selection.seasonNumber) ?? []) : []
 )
 
+const seasonNfoCount = computed(() => 1 + selectedUnitSeasonEpisodes.value.length)
 const directWrite = computed(() => {
   if (props.selection?.kind === 'episode') return props.labels.nfoDirectEpisode
   if (props.selection?.kind === 'season') {
-    return props.labels.nfoDirectSeason.replace('{count}', String(1 + selectedUnitSeasonEpisodes.value.length))
+    return props.labels.nfoDirectSeason.replace('{count}', String(seasonNfoCount.value))
   }
   return ''
 })
@@ -395,7 +397,11 @@ const { retry: retryScanRefresh } = useInspectorScanRefresh(
       }
       if (!canApply()) {
         if (detail.value) {
-          detail.value = { ...detail.value, writable: result.writable, nfoWarnings: result.nfoWarnings, sharedSeasonNumbers: result.sharedSeasonNumbers }
+          // Keep the editor's metadata, but disclose the latest file set before a direct write.
+          detail.value = {
+            ...detail.value, show: result.show, episodes: result.episodes, writable: result.writable,
+            nfoWarnings: result.nfoWarnings, sharedSeasonNumbers: result.sharedSeasonNumbers,
+          }
         }
         return
       }
@@ -481,7 +487,7 @@ function cancelEditing() {
 
 async function handleScrape(candidate?: api.Candidate) {
   const selection = props.selection
-  if (!selection || !canWrite.value || isSaving.value || writePlan.value) return
+  if (!selection || !detail.value || !canWrite.value || isSaving.value || writePlan.value) return
   if (candidate && selection.kind !== 'show') return
   if (selection.kind === 'show' && !candidate) {
     showScraperModal.value = true
@@ -496,9 +502,9 @@ async function handleScrape(candidate?: api.Candidate) {
   try {
     const { showId } = selection
     const result = await nfoResult(selection.kind === 'show'
-      ? api.selectTVShowCandidate(props.csrfToken, showId, candidate!.id)
+      ? api.selectTVShowCandidate(props.csrfToken, showId, candidate!.id, showNfoCount(detail.value.show))
       : selection.kind === 'season'
-        ? api.scrapeTVSeason(props.csrfToken, showId, selection.seasonNumber)
+        ? api.scrapeTVSeason(props.csrfToken, showId, selection.seasonNumber, seasonNfoCount.value)
         : api.scrapeTVEpisode(props.csrfToken, showId, selection.seasonNumber, selection.episodeId))
     if (disposed) return
     emit('metadataSaved')
@@ -508,6 +514,10 @@ async function handleScrape(candidate?: api.Candidate) {
     void loadNfoRaw()
     await loadDetail(showId)
   } catch (caught) {
+    if (generation !== selectionGeneration) return
+    if (caught instanceof RequestError && caught.code === 'nfo_scope_changed') {
+      await loadDetail(selection.showId, true)
+    }
     if (generation === selectionGeneration) error.value = nfoMessage(caught, props.labels)
   } finally {
     if (generation === selectionGeneration) showScraperModal.value = false

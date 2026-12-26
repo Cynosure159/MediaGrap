@@ -8,7 +8,8 @@ import TVShowInspector from './TVShowInspector.vue'
 import ScraperModal from './ScraperModal.vue'
 import NfoWriteStatus from './NfoWriteStatus.vue'
 import { nfoMessage, nfoResult, useNfoWrite } from '@/composables/useNfoWrite'
-import { pickConfidentCandidate } from '@/composables/autoScrapeMatch'
+import { RequestError } from '@/api/client'
+import { pickConfidentCandidate, showNfoCount } from '@/composables/autoScrapeMatch'
 import * as api from '@/api/library'
 import type { Candidate, MediaItem, TVSelection, TVShow, CatalogOptions } from '@/api/library'
 import type { InspectorTab } from '@/router'
@@ -57,6 +58,11 @@ watch([() => props.mediaKind, selectedMovieId, selectedTvSelection], () => {
 })
 
 const { scanning, scanRevision, sourceItems, mediaItems, mediaTotal, mediaLoading, mediaError, mediaHasMore, loadMoreMedia, refreshMedia, refreshTVShows, tvShowItems, jobItems, error, sourcesLoaded, sourcesError, hasSources, refresh, scan: queueScan } = useLibrary(() => props.csrfToken)
+const scraperItem = computed(() => {
+  const item = contextScraper.value?.item
+  if (!item || !('seasonCount' in item)) return item
+  return tvShowItems.value.find(show => show.id === item.id)
+})
 const activeJobs = computed(() => jobItems.value.filter(job => job.state === 'queued' || job.state === 'running'))
 // Jobs are listed newest first, so a just-queued job can hide the scan that is
 // actually running. Prefer running scans, then any running job, then scans.
@@ -178,14 +184,16 @@ async function applyScrapedCandidate(item: CatalogItem, candidate: Candidate, au
   error.value = null
   outcome.value = null
   try {
-    const select = 'seasonCount' in item ? api.selectTVShowCandidate : api.selectCandidate
-    const result = await nfoResult(select(props.csrfToken, item.id, candidate.id))
+    const result = await nfoResult('seasonCount' in item
+      ? api.selectTVShowCandidate(props.csrfToken, item.id, candidate.id, showNfoCount(item))
+      : api.selectCandidate(props.csrfToken, item.id, candidate.id))
     const match = autoMatched ? props.labels.autoScrapeMatched + ' · ' : ''
     const year = candidate.year ? ` (${candidate.year})` : ''
     writeTarget.value = { item, title: `${match}${candidate.title}${year} · ${item.relativePath}` }
     outcome.value = result
     await refreshWrittenItem(item)
   } catch (caught) {
+    if (caught instanceof RequestError && caught.code === 'nfo_scope_changed') await refreshTVShows(query.value)
     error.value = nfoMessage(caught, props.labels)
   } finally {
     applyingCandidate.value = false
@@ -216,6 +224,14 @@ async function autoScrape(item: CatalogItem) {
     const res = await searchCandidates(item.id, title)
     if (generation !== scrapeGeneration) return
     const list = res.items || []
+    if ('seasonCount' in item) {
+      const latest = tvShowItems.value.find(show => show.id === item.id)
+      if (!latest || showNfoCount(latest) !== showNfoCount(item)) {
+        error.value = props.labels.nfo_scope_changed
+        if (latest) openScraper(latest, list)
+        return
+      }
+    }
     const match = pickConfidentCandidate(list, title, year)
     if (match) {
       await applyScrapedCandidate(item, match, true)
@@ -338,16 +354,16 @@ onMounted(async () => {
     </div>
 
     <ScraperModal
-      v-if="contextScraper"
-      :key="contextScraper.item.id"
-      :item-id="contextScraper.item.id"
-      :item-title="contextScraper.item.title || contextScraper.item.titleHint"
-      :item-year="contextScraper.item.year ?? contextScraper.item.yearHint"
-      :disabled="!!scrapeBlocked(contextScraper.item)"
+      v-if="contextScraper && scraperItem"
+      :key="scraperItem.id"
+      :item-id="scraperItem.id"
+      :item-title="scraperItem.title || scraperItem.titleHint"
+      :item-year="scraperItem.year ?? scraperItem.yearHint"
+      :disabled="!!scrapeBlocked(scraperItem)"
       :initial-candidates="contextScraper.initialCandidates"
-      :show="'seasonCount' in contextScraper.item ? contextScraper.item : undefined"
+      :show="'seasonCount' in scraperItem ? scraperItem : undefined"
       :labels="labels"
-      @select="applyScrapedCandidate(contextScraper.item, $event)"
+      @select="applyScrapedCandidate(scraperItem, $event)"
       @close="contextScraper = null"
     />
   </div>

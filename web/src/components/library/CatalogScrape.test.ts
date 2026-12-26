@@ -16,11 +16,12 @@ const failed = { planId: 'second', state: 'failed', targetPath: 'season.nfo', se
 function catalog(mediaKind: 'movies' | 'shows') {
   const refreshMedia = vi.fn()
   const refreshTVShows = vi.fn()
+  const tvShowItems = shallowRef([{ ...item, seasonCount: 2, episodeCount: 6 }])
   vi.mocked(useLibrary).mockReturnValue({
     scanRevision: shallowRef(0), scanning: shallowRef(false),
     jobItems: shallowRef([]), sourceItems: shallowRef([]),
     mediaItems: shallowRef([{ ...item, relativePath: 'North.mkv', sidecars: [], modifiedAt: '', fileSize: 9 }]),
-    tvShowItems: shallowRef([{ ...item, seasonCount: 2, episodeCount: 6 }]),
+    tvShowItems,
     error: shallowRef(null), hasSources: shallowRef(true), sourcesLoaded: shallowRef(true),
     refresh: vi.fn(), refreshMedia, refreshTVShows,
   } as unknown as ReturnType<typeof useLibrary>)
@@ -28,7 +29,7 @@ function catalog(mediaKind: 'movies' | 'shows') {
     props: { csrfToken: 'csrf', username: '', labels, mediaKind },
     global: { stubs: { MovieInspector: true, TVShowInspector: true, teleport: true } },
   })
-  return { wrapper, refreshMedia, refreshTVShows }
+  return { wrapper, refreshMedia, refreshTVShows, tvShowItems }
 }
 
 afterEach(() => vi.restoreAllMocks())
@@ -57,15 +58,54 @@ describe('catalog scrape results', () => {
       expect(status.text()).toContain(labels.nfoLibrarySaved)
       if (auditFailed) expect(status.text()).toContain(labels.nfo_audit_failed)
       expect(status.text()).toContain('S02 · season.nfo')
-      expect(status.text()).not.toContain('S01')
+      expect(status.text()).toContain('S01 · season.nfo')
+      expect(status.text()).toContain(labels.nfoWritten)
       expect(status.findAll('li button')).toHaveLength(1)
       await status.get('li button').trigger('click')
       await flushPromises()
       expect(search).toHaveBeenCalledExactlyOnceWith(1, 'North')
-      expect(select).toHaveBeenCalledExactlyOnceWith('csrf', 1, '42')
+      expect(select).toHaveBeenCalledExactlyOnceWith('csrf', 1, '42', 9)
       expect(apply).toHaveBeenCalledExactlyOnceWith('csrf', 'second')
       expect(wrapper.get('.write-status[role=status]').text()).toContain(labels.nfoWritten)
       expect(refreshTVShows).toHaveBeenCalledTimes(2)
+    } finally { wrapper.unmount() }
+  })
+
+  it.each(['manual', 'automatic'])('requires a new choice for a changed %s show scope', async mode => {
+    let finish!: () => void
+    vi.spyOn(api, 'tvShowCandidates').mockImplementation(() => new Promise(resolve => {
+      finish = () => resolve({ items: [candidate] })
+    }))
+    const select = vi.spyOn(api, 'selectTVShowCandidate').mockResolvedValue({
+      metadataSaved: true, nfoWritten: true, results: [
+        { ...failed, targetPath: 'North/Season 01/season.nfo', planId: 'first', state: 'applied', retryable: false, nfoWritten: true },
+        { ...failed, targetPath: 'North/Season 02/season.nfo', state: 'applied', retryable: false, nfoWritten: true },
+      ],
+    } as Awaited<ReturnType<typeof api.selectTVShowCandidate>>)
+    const { wrapper, tvShowItems } = catalog('shows')
+    try {
+      await wrapper.get('.media-row').trigger('contextmenu')
+      const actions = wrapper.findAll('[role=menuitem]')
+      await (mode === 'automatic' ? actions[0]! : actions.find(action => action.text() === labels.contextScrape)!).trigger('click')
+      if (mode === 'manual') {
+        finish()
+        await flushPromises()
+        expect(wrapper.get('[role=dialog] .cand-action-col button').text()).toContain(labels.nfoDirectShow.replace('{count}', '9'))
+      }
+      tvShowItems.value = [{ ...tvShowItems.value[0]!, episodeCount: 7 }]
+      if (mode === 'automatic') finish()
+      await flushPromises()
+      expect(select).not.toHaveBeenCalled()
+      const choice = wrapper.get('[role=dialog] .cand-action-col button')
+      expect(choice.text()).toContain(labels.nfoDirectShow.replace('{count}', '10'))
+      await choice.trigger('click')
+      await flushPromises()
+      expect(select).toHaveBeenCalledExactlyOnceWith('csrf', 1, '42', 10)
+      const results = wrapper.get('.write-status details')
+      expect(results.attributes('open')).toBeUndefined()
+      expect(results.text()).toContain('North/Season 01/season.nfo')
+      expect(results.text()).toContain('North/Season 02/season.nfo')
+      expect(results.find('button').exists()).toBe(false)
     } finally { wrapper.unmount() }
   })
 

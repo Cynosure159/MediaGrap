@@ -12,8 +12,8 @@ export function nfoMessage(error: unknown, labels: Record<string, string>) {
 // a committed library change should trigger the inspector's saved-state refresh.
 export async function nfoResult(operation: Promise<NfoWriteOutcome>): Promise<NfoWriteOutcome> {
   try {
-    const { metadataSaved, nfoWritten } = await operation
-    return { metadataSaved, nfoWritten }
+    const { metadataSaved, nfoWritten, results, auditFailed } = await operation
+    return { metadataSaved, nfoWritten, results, auditFailed }
   } catch (error) {
     if (error instanceof RequestError && error.write?.metadataSaved) return error.write
     throw error

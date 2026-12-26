@@ -10,10 +10,12 @@ const props = defineProps<{
   title?: string
 }>()
 const emit = defineEmits<{ retry: [item: NfoResult]; dismiss: [] }>()
-const pending = computed(() => props.outcome.results?.filter(item => item.state !== 'applied') ?? [])
+const files = computed(() => props.outcome.results ?? [])
+const pending = computed(() => files.value.filter(item => item.state !== 'applied'))
 const complete = computed(() => props.outcome.nfoWritten && !pending.value.length && !props.outcome.auditFailed)
 
 function status(item: NfoResult) {
+  if (item.state === 'applied') return props.labels.nfoWritten
   if (item.state === 'needs_review') return props.labels.nfo_needs_review
   if (item.state === 'conflicted') return props.labels.nfo_stale
   return props.labels.nfoNotWritten
@@ -30,14 +32,17 @@ function status(item: NfoResult) {
     </div>
     <p v-if="outcome.auditFailed">{{ labels.nfo_audit_failed }}</p>
     <p v-if="!outcome.nfoWritten && !pending.length">{{ labels.nfo_needs_review }}</p>
-    <ul v-if="pending.length">
-      <li v-for="item in pending" :key="item.planId">
-        <code><template v-if="item.seasonNumber != null">S{{ String(item.seasonNumber).padStart(2, '0') }} · </template>{{ item.targetPath }}</code>
-        <span>{{ status(item) }}</span>
-        <button v-if="canRetryNfo(item)" class="btn btn-outline" type="button"
-          :disabled="disabled" @click="emit('retry', item)">{{ labels.nfoRetryWrite }}</button>
-      </li>
-    </ul>
+    <details v-if="files.length" :open="!complete">
+      <summary>{{ labels.nfoFileResults.replace('{count}', String(files.length)) }}</summary>
+      <ul>
+        <li v-for="item in files" :key="item.planId" :class="{ complete: item.state === 'applied' }">
+          <code><template v-if="item.seasonNumber != null">S{{ String(item.seasonNumber).padStart(2, '0') }} · </template>{{ item.targetPath }}</code>
+          <span>{{ status(item) }}</span>
+          <button v-if="canRetryNfo(item)" class="btn btn-outline" type="button"
+            :disabled="disabled" @click="emit('retry', item)">{{ labels.nfoRetryWrite }}</button>
+        </li>
+      </ul>
+    </details>
   </section>
 </template>
 
@@ -53,6 +58,7 @@ function status(item: NfoResult) {
   font-size: .8125rem;
   overflow-wrap: anywhere;
 }
+summary { cursor: pointer; padding-block: .25rem; }
 .complete { color: var(--success); }
 .summary, li { display: flex; align-items: center; flex-wrap: wrap; gap: .5rem; }
 .summary button { margin-left: auto; }
