@@ -383,6 +383,42 @@ export interface Job {
   maxRetries?: number;
 }
 
+export type ScanWorkStatus = "pending" | "completed" | "snoozed" | "ignored" | "failed" | "needs_review";
+export type ScanWorkChangeType = "added" | "restored" | "missing" | "updated";
+export type ScanWorkReason = "unmatched" | "nfo_missing" | "nfo_invalid" | "write_needs_review" | "missing";
+export interface ScanWorkItem {
+  id: number;
+  scanId: number;
+  sourceId: number;
+  mediaItemId?: number;
+  showId?: number;
+  episodeId?: number;
+  seasonNumber?: number;
+  changeType: ScanWorkChangeType;
+  reasons: ScanWorkReason[];
+  affectedFiles: string[];
+  nextAction: string;
+  status: ScanWorkStatus;
+  attempt: number;
+  title: string;
+  relativePath: string;
+  missing: boolean;
+  createdAt: string;
+  updatedAt: string;
+  completedAt?: string;
+}
+export interface ScanWorkSummary {
+  actionable: number;
+  byReason: Record<string, number>;
+  byChangeType: Record<string, number>;
+}
+export interface ScanWorkPage {
+  items: ScanWorkItem[];
+  total: number;
+  nextCursor: number;
+  summary: ScanWorkSummary;
+}
+
 export type TVJobTargetStatus = "pending" | "running" | "succeeded" | "failed" | "needs_review";
 export interface TVJobTarget {
   id: number;

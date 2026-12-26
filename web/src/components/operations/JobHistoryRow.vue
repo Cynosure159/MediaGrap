@@ -2,7 +2,7 @@
 import { computed } from 'vue'
 import type { Job } from '@/api/types'
 const props = defineProps<{ job: Job; labels: Record<string, string> }>()
-const emit = defineEmits<{ retry: [id: number] }>()
+const emit = defineEmits<{ retry: [id: number]; workItems: [payload: { job: Job; changeType?: string }] }>()
 const recovery = computed(() => {
   if (!['failed', 'cancelled', 'interrupted'].includes(props.job.state)) return null
   if (props.job.kind === 'tv_season_scrape') return null
@@ -13,6 +13,10 @@ const recovery = computed(() => {
 })
 function jobLabel(kind = ''): string {
   return props.labels[`jobKind_${kind}`] || kind.replaceAll('_', ' ')
+}
+
+function scanCount(key: 'scanAdded' | 'scanRestored' | 'scanMissing'): number {
+  return props.job[key] ?? 0
 }
 </script>
 
@@ -28,7 +32,11 @@ function jobLabel(kind = ''): string {
       <p class="history-desc" :class="{ 'history-desc--err': !!job.errorMessage }">
         {{ job.errorMessage || job.message || '—' }}
       </p>
-      <p v-if="job.scanAdded != null" class="recovery-hint">{{ labels.scanAdded }} {{ job.scanAdded }} · {{ labels.scanRestored }} {{ job.scanRestored }} · {{ labels.scanMissing }} {{ job.scanMissing }}</p>
+      <div v-if="job.kind === 'scan' && job.scanAdded != null" class="scan-result-links">
+        <button v-if="scanCount('scanAdded')" type="button" class="scan-result-link" @click="emit('workItems', { job, changeType: 'added' })">{{ labels.scanAdded }} {{ scanCount('scanAdded') }}</button>
+        <button v-if="scanCount('scanRestored')" type="button" class="scan-result-link" @click="emit('workItems', { job, changeType: 'restored' })">{{ labels.scanRestored }} {{ scanCount('scanRestored') }}</button>
+        <button v-if="scanCount('scanMissing')" type="button" class="scan-result-link" @click="emit('workItems', { job, changeType: 'missing' })">{{ labels.scanMissing }} {{ scanCount('scanMissing') }}</button>
+      </div>
       <p v-if="recovery && recovery !== 'retry'" class="recovery-hint">{{ labels[recovery] }}</p>
     </div>
 
@@ -126,6 +134,9 @@ function jobLabel(kind = ''): string {
   margin: 4px 0 0;
   font-size: 0.8rem;
 }
+.scan-result-links { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 4px; }
+.scan-result-link { padding: 2px 6px; color: var(--primary, #c0c1ff); background: var(--surface-container-high, #23293c); border: 1px solid var(--outline-variant, #2e3447); border-radius: 4px; font-size: 10px; cursor: pointer; }
+.scan-result-link:hover { background: color-mix(in srgb, var(--primary) 14%, transparent); }
 .history-desc--err {
   color: var(--error, #ffb4ab);
 }

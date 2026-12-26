@@ -50,6 +50,18 @@ describe('LibraryRouteView', () => {
     wrapper.unmount()
   })
 
+  it('retains scan review context when switching inspector tabs', async () => {
+    await router.push('/movies?movie=1&tab=nfo&todo=11&todoScan=7&todoSource=3&todoChange=added&todoReason=nfo_missing')
+    const wrapper = mount(LibraryRouteView, {
+      props: { mediaKind: 'movies', csrfToken: 'csrf', username: 'admin', labels: {} },
+      global: { plugins: [router], stubs: { LibraryWorkspace: true } },
+    })
+    wrapper.getComponent({ name: 'LibraryWorkspace' }).vm.$emit('selectTab', 'files')
+    await flushPromises()
+    expect(router.currentRoute.value.fullPath).toBe('/movies?movie=1&tab=files&todo=11&todoScan=7&todoSource=3&todoChange=added&todoReason=nfo_missing')
+    wrapper.unmount()
+  })
+
   it('keeps a direct TV selection rendered through the real workspace', async () => {
     vi.spyOn(api, 'sources').mockResolvedValue({ items: [{ id: 1, name: 'TV', rootPath: '/tv', sourceType: 'tv', enabled: true, itemCount: 1, writable: true, scanMode: 'incremental', scheduleEnabled: false, scheduleIntervalMinutes: 1440 }] })
     vi.spyOn(api, 'media').mockResolvedValue({ items: [], total: 0 })

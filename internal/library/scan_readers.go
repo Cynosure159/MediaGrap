@@ -77,8 +77,15 @@ func (s *Service) hydrateScanBatch(ctx context.Context, batch []scanCandidate) e
 				return err
 			}
 			err := prepared.err
+			if window[i].nfoPresent {
+				window[i].nfoState = "invalid"
+			}
 			if err == nil && prepared.found {
+				window[i].nfoState = "valid"
 				err = s.metadataHydrator.HydratePreparedNFO(ctx, prepared.record)
+			}
+			if err == nil && !prepared.found && window[i].nfoPresent {
+				window[i].nfoState = "unknown"
 			}
 			if err != nil {
 				s.logger.Warn("existing movie NFO hydration failed", "media_item_id", window[i].id, "error", err)

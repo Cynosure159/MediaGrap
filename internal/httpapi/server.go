@@ -186,6 +186,11 @@ func NewServer(
 	mux.HandleFunc("POST /api/v1/rename-plans/{id}/retry-index", application.retryRenameIndex)
 
 	// Jobs
+	mux.HandleFunc("GET /api/v1/scan-work-items", application.listScanWorkItems)
+	mux.HandleFunc("GET /api/v1/scan-work-items/summary", application.scanWorkSummary)
+	mux.HandleFunc("POST /api/v1/scan-work-items/{id}/status", application.updateScanWorkItem)
+	mux.HandleFunc("PUT /api/v1/scan-work-items/{id}/status", application.updateScanWorkItem)
+	mux.HandleFunc("GET /api/v1/jobs/{id}/scan-work-items", application.listJobScanWorkItems)
 	mux.HandleFunc("GET /api/v1/jobs", application.listJobs)
 	mux.HandleFunc("GET /api/v1/jobs/{id}", application.getJob)
 	mux.HandleFunc("GET /api/v1/jobs/events", application.streamJobEvents)

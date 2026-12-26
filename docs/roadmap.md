@@ -16,6 +16,7 @@ Product priorities: **Data safety → Low resource use → Smooth desktop & mobi
 - Offline config backups and restore previews include SQLite WAL state, the separately mounted Webhook key, source/lock/job verification, and the recorded image build. Sidecar archives keep NFO/artwork separate and require an inspected, explicit per-file restore confirmation.
 - Fresh instances require a mode `0600` one-time setup credential before the first administrator can be created.
 - Library summary Webhook events with deep links for changed scans, aired missing episodes, and scoped review results. Optional Jellyfin integration performs bounded, targeted refreshes after successful local writes or recorded partial publications and can be disabled from Settings.
+- Scan result review queue with clickable added/restored/missing totals, durable per-item reasons and statuses, source/change filters, and next-item navigation.
 - Bilingual UI (English/Chinese), dark/light/system themes, responsive PWA, non-root single Docker image, and AGPL-3.0-only source delivery.
 
 ## Highest priority

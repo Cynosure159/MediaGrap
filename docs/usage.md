@@ -34,6 +34,14 @@ In **Settings → Library Sources**, expand **Missing files and source relocatio
 2. Click **Confirm path and scan** to switch the source root and run a full scan. Media IDs, saved metadata, and schedules are preserved; no files are moved on disk.
 3. Use **View missing files** to inspect missing paths (100 per page).
 
+### Scan results and review queue
+
+After a rescan, the Jobs page makes the **Added**, **Restored**, and **Newly missing** totals links. Open one to see the durable review items for that scan and source. The list keeps one row per indexed media item, combines its current issues, shows the affected video and sidecars, and gives the next action. Filters for source, scan change, and reason include unmatched metadata, missing local NFO, invalid NFO, writes needing review, and missing files.
+
+Selecting a row opens the matching movie, show, season, or episode in the appropriate workshop tab. The task bar keeps the scan and reason filter in the URL, so browser back returns to the same result list. **Handled · Next item**, **Snooze**, and **Ignore** update the durable item and move through the remaining actionable rows. Failed and needs-review rows stay visible for another attempt. Completed rows are excluded from the default view and reappear when a later scan changes the file.
+
+The first completed scan of a source establishes its inventory and only reports the aggregate counts. Later changes create review items. Scans remain read-only, and resolving a missing-file item never writes to an unavailable path.
+
 ## Catalog and existing metadata
 
 - **Saved metadata wins**: Once a movie or show has saved metadata in SQLite, local NFO edits won't overwrite it during scans. Unsaved items can import existing same-basename `.nfo` (or `movie.nfo` / `tvshow.nfo`). Malformed/unreadable NFOs show an `invalid_nfo` warning and are never silently overwritten.
@@ -159,6 +167,7 @@ Default templates are saved in **Settings → Rename Patterns** (`/settings?sect
 
 - Jobs persist in SQLite (`queued`, `running`, `succeeded`, `failed`, `cancelled`, `interrupted`) and stream live updates over SSE. On restart, abandoned running jobs are marked `interrupted` rather than silently resumed.
 - Background scan refreshes never wipe unsaved edits or remount open inspectors. Missing or unreachable targets keep your draft visible while disabling new writes until availability is rechecked.
+- Scan review items are persisted with the scan job, source, affected files, reason list, next action, status, and attempt count. Retrying a scan replaces only its staged review rows, and a changed file reopens a snoozed or ignored row as pending.
 
 ## Provider and interface settings
 

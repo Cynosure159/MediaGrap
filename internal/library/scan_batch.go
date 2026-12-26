@@ -24,7 +24,8 @@ type scanCandidate struct {
 	size                                                         int64
 	assets                                                       []Sidecar
 	added, restored                                              bool
-	changed, classify, hydrate, nfoPresent                       bool
+	changed, changedOnDisk, classify, hydrate, nfoPresent        bool
+	nfoState                                                     string
 	tv                                                           *scanTVEpisode
 }
 
@@ -49,7 +50,7 @@ func prepareScanCandidate(root, path string, entry fs.DirEntry, snapshot directo
 		return scanCandidate{}, fmt.Errorf("scan video must remain a regular file")
 	}
 	title, year := parseHint(entry.Name())
-	c := scanCandidate{relative: relative, path: path, title: title, year: year, size: info.Size(), modified: info.ModTime().UTC().Format(time.RFC3339)}
+	c := scanCandidate{relative: relative, path: path, title: title, year: year, size: info.Size(), modified: info.ModTime().UTC().Format(time.RFC3339), nfoState: "missing"}
 	c.assets = snapshot.sidecars(root, relative)
 	markInvalidSidecars(root, c.assets)
 	h := sha256.New()
@@ -71,6 +72,9 @@ func prepareScanCandidate(root, path string, entry fs.DirEntry, snapshot directo
 		}
 		c.nfoPresent = c.nfoPresent || fingerprint != "absent"
 		fmt.Fprintf(nh, "%q:%s\n", filepath.Base(nfoPath), fingerprint)
+	}
+	if c.nfoPresent {
+		c.nfoState = "unknown"
 	}
 	c.nfoFingerprint = fmt.Sprintf("%x", nh.Sum(nil))
 	fmt.Fprint(h, c.nfoFingerprint)
@@ -153,7 +157,8 @@ func (r scanRepository) applyBatchWithSourceType(ctx context.Context, sourceID i
 		}
 		c := &candidates[byPath[relative]]
 		c.id, c.added, c.restored = id, false, missing
-		c.changed = mode == "full" || fingerprint != c.fingerprint
+		c.changedOnDisk = fingerprint != c.fingerprint
+		c.changed = mode == "full" || c.changedOnDisk
 		c.classify = mode == "full" || fingerprint == "" || normalizeSourceType(classificationSourceType) != normalizeSourceType(sourceType)
 		c.hydrate = c.tv == nil && c.nfoPresent && (mode == "full" || nfoFingerprint != c.nfoFingerprint || metadataTitle == "")
 	}

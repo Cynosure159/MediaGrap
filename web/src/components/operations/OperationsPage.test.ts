@@ -2,6 +2,7 @@ import { flushPromises, mount } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import * as api from '@/api/library'
 import OperationsPage from './OperationsPage.vue'
+import { router } from '@/router'
 
 vi.mock('@/api/library', () => ({
   jobs: vi.fn(),
@@ -10,6 +11,8 @@ vi.mock('@/api/library', () => ({
   cancelJob: vi.fn(),
   retryJob: vi.fn(),
   testConnection: vi.fn(),
+  scanWorkItems: vi.fn(),
+  updateScanWorkItem: vi.fn(),
 }))
 
 class FakeEventSource {
@@ -94,5 +97,45 @@ describe('OperationsPage lifecycle', () => {
     expect(FakeEventSource.instances[0].url).toBe('/api/v1/jobs/events')
     wrapper.unmount()
     expect(FakeEventSource.instances[0].closed).toBe(true)
+  })
+
+  it('opens a scan item with its source and reason filter in the library route', async () => {
+    await router.push('/jobs?scan=7&sourceId=3&changeType=added&reason=nfo_missing')
+    vi.mocked(api.jobs).mockResolvedValue({ items: [] })
+    vi.mocked(api.auditEntries).mockResolvedValue({ items: [] })
+    vi.mocked(api.operationsStatus).mockResolvedValue(status)
+    const wrapper = mount(OperationsPage, {
+      props: { csrfToken: 'csrf', labels: {} },
+      global: {
+        plugins: [router],
+        stubs: {
+          JobCenter: true,
+          AuditCenter: true,
+          SystemStatusPanel: true,
+          ScanWorkPanel: { name: 'ScanWorkPanel', emits: ['open'], template: '<div />' },
+        },
+      },
+    })
+    await flushPromises()
+    wrapper.getComponent({ name: 'ScanWorkPanel' }).vm.$emit('open', {
+      id: 11,
+      scanId: 7,
+      sourceId: 3,
+      mediaItemId: 42,
+      changeType: 'added',
+      reasons: ['nfo_missing'],
+      affectedFiles: ['Movie.mkv'],
+      nextAction: 'write_nfo',
+      status: 'pending',
+      attempt: 0,
+      title: 'Movie',
+      relativePath: 'Movie.mkv',
+      missing: false,
+      createdAt: '',
+      updatedAt: '',
+    })
+    await flushPromises()
+    expect(router.currentRoute.value.fullPath).toBe('/movies?movie=42&todo=11&todoScan=7&todoSource=3&todoChange=added&todoReason=nfo_missing&tab=nfo')
+    wrapper.unmount()
   })
 })

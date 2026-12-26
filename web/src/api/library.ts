@@ -33,6 +33,9 @@ import type {
   OperationsStatus,
   ConnectionTest,
   RenamePlan,
+  ScanWorkPage,
+  ScanWorkSummary,
+  ScanWorkStatus,
 } from "./types";
 
 export * from "./types";
@@ -583,6 +586,49 @@ export const retryJob = (csrf: string, id: number) =>
   request<Job>(`/api/v1/jobs/${id}/retry`, {
     method: "POST",
     headers: { "X-CSRF-Token": csrf },
+  });
+
+export const scanWorkItems = (filters: {
+  scanId?: number;
+  sourceId?: number;
+  changeType?: string;
+  reason?: string;
+  status?: string;
+  after?: number;
+  limit?: number;
+}, signal?: AbortSignal) => {
+  const params = new URLSearchParams();
+  if (filters.scanId !== undefined) params.set("scanId", String(filters.scanId));
+  if (filters.sourceId !== undefined) params.set("sourceId", String(filters.sourceId));
+  if (filters.changeType) params.set("changeType", filters.changeType);
+  if (filters.reason) params.set("reason", filters.reason);
+  if (filters.status) params.set("status", filters.status);
+  if (filters.after) params.set("after", String(filters.after));
+  if (filters.limit) params.set("limit", String(filters.limit));
+  const query = params.toString();
+  return request<ScanWorkPage>(`/api/v1/scan-work-items${query ? `?${query}` : ""}`, { signal });
+};
+
+export const scanWorkSummary = (filters: {
+  scanId?: number;
+  sourceId?: number;
+  changeType?: string;
+  reason?: string;
+  status?: string;
+}, signal?: AbortSignal) => {
+  const params = new URLSearchParams();
+  for (const [key, value] of Object.entries(filters)) {
+    if (value !== undefined && value !== "") params.set(key, String(value));
+  }
+  const query = params.toString();
+  return request<ScanWorkSummary>(`/api/v1/scan-work-items/summary${query ? `?${query}` : ""}`, { signal });
+};
+
+export const updateScanWorkItem = (csrf: string, id: number, status: ScanWorkStatus) =>
+  request<import("./types").ScanWorkItem>(`/api/v1/scan-work-items/${id}/status`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "X-CSRF-Token": csrf },
+    body: JSON.stringify({ status }),
   });
 
 export const auditEntries = (signal?: AbortSignal) =>

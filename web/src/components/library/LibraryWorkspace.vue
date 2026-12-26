@@ -5,6 +5,7 @@ import MediaCatalog from './MediaCatalog.vue'
 import MovieInspector from './MovieInspector.vue'
 import TVShowCatalog from './TVShowCatalog.vue'
 import TVShowInspector from './TVShowInspector.vue'
+import TodoContextBar from './TodoContextBar.vue'
 import ScraperModal from './ScraperModal.vue'
 import NfoWriteStatus from './NfoWriteStatus.vue'
 import { nfoComplete, nfoMessage, nfoResult, retryNfoFile, retryNfoIndex, type NfoReport } from '@/composables/useNfoWrite'
@@ -25,6 +26,11 @@ const props = defineProps<{
   activeTab?: InspectorTab
   catalogQuery?: string
   catalogOptions?: CatalogOptions
+  todoWorkItemId?: number | null
+  todoScanId?: number | null
+  todoSourceId?: number | null
+  todoChangeType?: string
+  todoReason?: string
 }>()
 
 const emit = defineEmits<{
@@ -337,6 +343,16 @@ onMounted(async () => {
 
 <template>
   <div class="workspace-shell">
+    <TodoContextBar
+      v-if="props.todoWorkItemId && props.todoScanId"
+      :work-item-id="props.todoWorkItemId"
+      :scan-id="props.todoScanId"
+      :source-id="props.todoSourceId"
+      :change-type="props.todoChangeType"
+      :reason="props.todoReason"
+      :csrf-token="csrfToken"
+      :labels="labels"
+    />
     <p v-if="error" class="workspace-alert" role="alert">{{ error }}</p>
     <div v-if="emptyScanJob" class="workspace-alert source-empty-alert" role="alert">
       <span>{{ labels.scanEmptyConfirmation || 'The source appears empty. Check that the media mount is connected before confirming removal.' }}</span>

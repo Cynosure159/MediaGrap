@@ -1150,6 +1150,14 @@ func (s *Service) scanWithOptions(ctx context.Context, jobID, sourceID int64, mo
 		}
 		return fmt.Errorf("%w: source root is not a directory", ErrScanSourceUnavailable)
 	}
+	var lastScanAt string
+	if err := s.db.QueryRowContext(ctx, `SELECT COALESCE(last_scan_at,'') FROM sources WHERE id=?`, sourceID).Scan(&lastScanAt); err != nil {
+		return err
+	}
+	trackingEnabled := strings.TrimSpace(lastScanAt) != "" && jobID > 0
+	if _, err := s.db.ExecContext(ctx, `DELETE FROM scan_work_items WHERE scan_job_id=?`, jobID); err != nil {
+		return err
+	}
 	// Reconcile absence only after a successful complete walk. Marking the whole
 	// source missing first can erase the visible catalog on a failed/offline scan.
 	seenAt := time.Now().UTC().Format(time.RFC3339Nano)
@@ -1184,6 +1192,9 @@ func (s *Service) scanWithOptions(ctx context.Context, jobID, sourceID int64, mo
 			return err
 		}
 		if err := s.hydrateScanBatch(ctx, batch); err != nil {
+			return err
+		}
+		if err := s.recordScanWorkItems(ctx, jobID, sourceID, batch, trackingEnabled); err != nil {
 			return err
 		}
 		for _, c := range batch {
@@ -1299,7 +1310,7 @@ func (s *Service) scanWithOptions(ctx context.Context, jobID, sourceID int64, mo
 		return err
 	}
 	defer tx.Rollback()
-	result, err := tx.ExecContext(ctx, `UPDATE media_items SET missing=1 WHERE source_id=? AND missing=0 AND last_seen_at<>?`, sourceID, seenAt)
+	removed, err := s.insertMissingScanWorkItems(ctx, tx, jobID, sourceID, seenAt, trackingEnabled)
 	if err != nil {
 		return err
 	}
@@ -1322,10 +1333,6 @@ func (s *Service) scanWithOptions(ctx context.Context, jobID, sourceID int64, mo
 		s.logger.Info("legacy TV grouping reconciled", "job_id", jobID, "source_id", sourceID, "episode_count", moved)
 	}
 	if _, err := tx.ExecContext(ctx, `UPDATE sources SET last_scan_at=datetime('now'),write_blocked=0 WHERE id=?`, sourceID); err != nil {
-		return err
-	}
-	removed, err := result.RowsAffected()
-	if err != nil {
 		return err
 	}
 	if _, err = tx.ExecContext(ctx, `UPDATE jobs SET scan_added=?,scan_restored=?,scan_missing=? WHERE id=?`, added, restored, removed, jobID); err != nil {
