@@ -17,6 +17,8 @@ type NFOResult struct {
 	State        string `json:"state"`
 	NFOWritten   bool   `json:"nfoWritten"`
 	Retryable    bool   `json:"retryable"`
+	IndexState   string `json:"indexState,omitempty"`
+	IndexError   string `json:"indexError,omitempty"`
 }
 
 type MovieSelection struct {
@@ -34,7 +36,7 @@ func (p WritePlan) Result() NFOResult {
 	if err != nil || !filepath.IsLocal(relative) {
 		relative = filepath.Base(p.TargetPath)
 	}
-	result := NFOResult{PlanID: p.ID, TargetPath: filepath.ToSlash(relative), State: p.State, NFOWritten: p.NFOWritten, Retryable: p.Retryable}
+	result := NFOResult{PlanID: p.ID, TargetPath: filepath.ToSlash(relative), State: p.State, NFOWritten: p.NFOWritten, Retryable: p.Retryable, IndexState: p.IndexState, IndexError: p.IndexError}
 	if p.TVEdit != nil && p.TVEdit.Kind == "season" {
 		result.SeasonNumber = &p.TVEdit.SeasonNumber
 	}

@@ -50,6 +50,7 @@ func prepareScanCandidate(root, path string, entry fs.DirEntry, snapshot directo
 	title, year := parseHint(entry.Name())
 	c := scanCandidate{relative: relative, path: path, title: title, year: year, size: info.Size(), modified: info.ModTime().UTC().Format(time.RFC3339)}
 	c.assets = snapshot.sidecars(root, relative)
+	markInvalidSidecars(root, c.assets)
 	h := sha256.New()
 	fmt.Fprintf(h, "v1:%d:%d:%d\n", info.Size(), info.ModTime().UnixNano(), info.Mode())
 	for _, asset := range c.assets {
@@ -172,7 +173,11 @@ func (r scanRepository) applyBatch(ctx context.Context, sourceID int64, seenAt, 
 				return err
 			}
 			for _, asset := range c.assets {
-				if _, err := tx.ExecContext(ctx, `INSERT INTO sidecar_assets(media_item_id,relative_path,kind) VALUES(?,?,?)`, c.id, asset.RelativePath, asset.Kind); err != nil {
+				valid := 1
+				if asset.Valid != nil && !*asset.Valid {
+					valid = 0
+				}
+				if _, err := tx.ExecContext(ctx, `INSERT INTO sidecar_assets(media_item_id,relative_path,kind,valid) VALUES(?,?,?,?)`, c.id, asset.RelativePath, asset.Kind, valid); err != nil {
 					return err
 				}
 			}

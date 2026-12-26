@@ -62,7 +62,7 @@ const existingArtworkKinds = computed<Partial<Record<ArtworkCandidate['kind'], b
   Object.fromEntries(artworkKinds.map(kind => [kind, hasExistingArtwork(kind)]))
 )
 
-const { groups, selected, plan, error, isLoading, isApplying, load, scrape, select, preview, apply, closePlan } = useArtwork(
+const { groups, selected, plan, error, isLoading, isApplying, load, scrape, select, preview, apply, retryIndex, closePlan } = useArtwork(
   () => props.itemId,
   () => props.csrfToken,
   kind => existingArtworkKinds.value[kind] === true,
@@ -89,6 +89,10 @@ async function handleApply() {
 	if (plan.value?.state === 'queued') {
     emit('applied')
   }
+}
+
+async function handleRetryIndex() {
+  if (await retryIndex()) emit('applied')
 }
 
 function findArtworkUrl(keywords: string[]): string | undefined {
@@ -253,6 +257,7 @@ const resolvedBannerUrl = computed(() => {
       :error="error"
       :labels="labels"
       @apply="handleApply"
+      @retry-index="handleRetryIndex"
       @close="closePlan"
     />
     <ArtworkSelectionDialog

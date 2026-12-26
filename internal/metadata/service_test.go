@@ -514,12 +514,15 @@ func TestApplyTVArtworkWritesKodiSeasonTarget(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if applied.State != "applied" {
-		t.Fatalf("unexpected plan state: %s", applied.State)
+	if applied.State != "applied" || applied.IndexState != "updated" {
+		t.Fatalf("unexpected plan state: %s index=%s", applied.State, applied.IndexState)
 	}
 	contents, err := os.ReadFile(filepath.Join(showDirectory, "season01-poster.jpg"))
 	if err != nil || !bytes.Equal(contents, []byte{0xff, 0xd8, 0xff, 't', 'v'}) {
 		t.Fatalf("unexpected TV artwork: %x, %v", contents, err)
+	}
+	if _, err := service.RetryTVArtworkIndex(ctx, plan.ID); err != nil {
+		t.Fatalf("retry TV artwork index: %v", err)
 	}
 }
 

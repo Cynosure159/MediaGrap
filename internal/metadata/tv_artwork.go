@@ -49,11 +49,13 @@ type TVArtworkAsset struct {
 }
 
 type TVArtworkPlan struct {
-	ID        string           `json:"id"`
-	ShowID    int64            `json:"showId"`
-	State     string           `json:"state"`
-	CreatedAt string           `json:"createdAt"`
-	Assets    []TVArtworkAsset `json:"assets"`
+	ID         string           `json:"id"`
+	ShowID     int64            `json:"showId"`
+	State      string           `json:"state"`
+	CreatedAt  string           `json:"createdAt"`
+	IndexState string           `json:"indexState,omitempty"`
+	IndexError string           `json:"indexError,omitempty"`
+	Assets     []TVArtworkAsset `json:"assets"`
 }
 
 func (s *Service) TVArtworkCandidates(ctx context.Context, showID int64, scope string, seasonNumber *int) ([]TVArtworkCandidate, error) {
@@ -169,6 +171,30 @@ func (s *Service) TVArtworkPlan(ctx context.Context, id string) (TVArtworkPlan, 
 	return s.repo.GetTVArtworkPlan(ctx, id)
 }
 
+// RetryTVArtworkIndex repairs only the indexed TV artwork rows after files
+// were published. It never downloads or replaces an image again.
+func (s *Service) RetryTVArtworkIndex(ctx context.Context, id string) (TVArtworkPlan, error) {
+	plan, err := s.TVArtworkPlan(ctx, id)
+	if err != nil {
+		return TVArtworkPlan{}, err
+	}
+	if plan.State != "applied" {
+		return plan, errors.New("TV artwork must be written before its index can be retried")
+	}
+	for _, asset := range plan.Assets {
+		if err := s.repo.SetTVArtworkAsset(ctx, asset, plan.ShowID); err != nil {
+			plan.IndexState, plan.IndexError = "pending", err.Error()
+			_ = s.repo.SetTVArtworkPlanIndexState(ctx, plan.ID, plan.IndexState, plan.IndexError)
+			return plan, err
+		}
+	}
+	plan.IndexState, plan.IndexError = "updated", ""
+	if err := s.repo.SetTVArtworkPlanIndexState(ctx, plan.ID, plan.IndexState, ""); err != nil {
+		return plan, err
+	}
+	return plan, nil
+}
+
 func (s *Service) QueueTVArtwork(ctx context.Context, id string, allowed func(string) bool) (TVArtworkPlan, error) {
 	if s.jobQueue == nil {
 		return TVArtworkPlan{}, errors.New("artwork job service is unavailable")
@@ -255,6 +281,8 @@ func (s *Service) applyTVArtworkFiles(ctx context.Context, plan TVArtworkPlan, u
 	s.artworkMu.RLock()
 	client := s.artworkClient
 	s.artworkMu.RUnlock()
+	indexPending := false
+	indexError := ""
 	for index, asset := range plan.Assets {
 		updateProgress(index, "Downloading "+asset.Kind)
 		if err := validateArtworkSource(asset.Provider, asset.SourceURL); err != nil {
@@ -283,12 +311,22 @@ func (s *Service) applyTVArtworkFiles(ctx context.Context, plan TVArtworkPlan, u
 			return TVArtworkPlan{}, fmt.Errorf("replace TV %s artwork: %w", asset.Kind, err)
 		}
 		if err := s.repo.SetTVArtworkAsset(ctx, asset, plan.ShowID); err != nil {
-			return TVArtworkPlan{}, err
+			indexPending = true
+			indexError = err.Error()
+			s.logger.Warn("TV artwork index refresh pending", "show_id", plan.ShowID, "target_path", asset.TargetPath, "error", err)
 		}
 		updateProgress(index+1, "Saved "+asset.Kind)
 	}
 	if err := s.repo.UpdateTVArtworkPlanState(ctx, plan.ID, "applied"); err != nil {
 		return TVArtworkPlan{}, err
+	}
+	if indexPending {
+		plan.IndexState, plan.IndexError = "pending", indexError
+	} else {
+		plan.IndexState, plan.IndexError = "updated", ""
+	}
+	if err := s.repo.SetTVArtworkPlanIndexState(ctx, plan.ID, plan.IndexState, plan.IndexError); err != nil {
+		s.logger.Warn("TV artwork index state update failed", "plan_id", plan.ID, "show_id", plan.ShowID, "error", err)
 	}
 	for _, asset := range plan.Assets {
 		detail := "TV artwork created atomically"

@@ -50,7 +50,7 @@ const { raw, unreadable, reload: loadNfoRaw } = useNfoRaw(
   () => activeTab.value === 'nfo' ? props.itemId : null,
   () => api.movieNfoRaw(props.itemId!),
 )
-const { outcome, report, retryFile } = useNfoWrite(() => props.csrfToken, props.reportWrite)
+const { outcome, report, retryFile, retryIndex } = useNfoWrite(() => props.csrfToken, props.reportWrite)
 const previewOpener = shallowRef<HTMLElement | null>(null)
 const writePlan = shallowRef<api.WritePlan | null>(null)
 const isEditing = shallowRef(false)
@@ -335,6 +335,19 @@ async function retryWrite(item: api.NfoResult) {
   }
 }
 
+async function retryCatalogIndex(item: api.NfoResult) {
+  if (!canWrite.value || isSaving.value || writePlan.value) return
+  isSaving.value = true
+  try {
+    if (await retryIndex(item) && !disposed) {
+      void loadNfoRaw()
+      emit('metadataSaved')
+    }
+  } finally {
+    isSaving.value = false
+  }
+}
+
 const headerVisible = computed(() => Boolean(detail.value && !isLoading.value))
 const canWrite = computed(() => Boolean(detail.value?.writable && !mutationsBlocked.value))
 
@@ -359,7 +372,7 @@ function openScraper() {
     </div>
 
     <NfoWriteStatus v-if="outcome" :outcome="outcome" :labels="labels"
-      :disabled="!canWrite || isSaving || !!writePlan" @retry="retryWrite" @dismiss="outcome = null" />
+      :disabled="!canWrite || isSaving || !!writePlan" @retry="retryWrite" @retry-index="retryCatalogIndex" @dismiss="outcome = null" />
 
     <div v-if="error" class="inspector-error" role="alert">
       {{ error }}

@@ -86,7 +86,7 @@ Open <http://127.0.0.1:8080> to create your admin account. If you deploy behind 
 1. Go to **Settings → Library Sources** and add the container path `/media` (not the host path `/srv/media`).
 2. Click **Scan** to index your library. Scans only update the database—they never modify files or call external scrapers.
 3. Browse **Movies** or **TV shows** to inspect Overview, Artwork, Cast, NFO Raw, and File Audit.
-   - For a movie or TV edit, open **Preview write** to compare **On disk**, **Proposed**, and **Changes**. Cancel keeps your draft. If the library save succeeds and a file fails, use **Retry file only** on that file.
+   - For a movie or TV edit, open **Preview write** to compare **On disk**, **Proposed**, and **Changes**. Cancel keeps your draft. Results separate the library save, file write, and catalog-index refresh. If the library save succeeds and a file fails, use **Retry file only** on that file; if the file is already written and only indexing is pending, use **Retry index only**.
    - For a TV show, season or episode, use **Overview → Edit** to change its title and plot. Choose **Save to library only** or **Preview write** to review one NFO before confirming.
 4. Add your TMDb (and optional Fanart.tv) API key in **Settings → Metadata Providers** when ready to scrape.
    - **Heads up:** Selecting a TMDb candidate or using **Auto-scrape and replace** with a unique match immediately saves the metadata and writes the indicated NFO files after validation. Back up sidecars first.

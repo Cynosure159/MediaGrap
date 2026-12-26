@@ -201,6 +201,12 @@ export const applyNfo = (csrf: string, id: string) =>
     headers: { "X-CSRF-Token": csrf },
   });
 
+export const retryNfoIndex = (csrf: string, id: string) =>
+  request<WritePlan>(`/api/v1/write-plans/${id}/retry-index`, {
+    method: "POST",
+    headers: { "X-CSRF-Token": csrf },
+  });
+
 export const previewArtwork = (
   csrf: string,
   id: number,
@@ -242,6 +248,15 @@ export const previewArtworkSelection = (
 
 export const applyArtwork = (csrf: string, id: string) =>
   request<ArtworkPlan>(`/api/v1/artwork-plans/${id}/apply`, {
+    method: "POST",
+    headers: { "X-CSRF-Token": csrf },
+  });
+
+export const getArtworkPlan = (id: string, signal?: AbortSignal) =>
+  request<ArtworkPlan>(`/api/v1/artwork-plans/${id}`, { signal });
+
+export const retryArtworkIndex = (csrf: string, id: string) =>
+  request<ArtworkPlan>(`/api/v1/artwork-plans/${id}/retry-index`, {
     method: "POST",
     headers: { "X-CSRF-Token": csrf },
   });
@@ -392,6 +407,15 @@ export const applyTVArtwork = (csrf: string, planId: string) =>
     headers: { "X-CSRF-Token": csrf },
   });
 
+export const getTVArtworkPlan = (planId: string, signal?: AbortSignal) =>
+  request<TVArtworkPlan>(`/api/v1/tv/artwork-plans/${planId}`, { signal });
+
+export const retryTVArtworkIndex = (csrf: string, planId: string) =>
+  request<TVArtworkPlan>(`/api/v1/tv/artwork-plans/${planId}/retry-index`, {
+    method: "POST",
+    headers: { "X-CSRF-Token": csrf },
+  });
+
 function tvArtworkQuery(scope: "show" | "season", seasonNumber?: number) {
   const query = new URLSearchParams({ scope });
   if (scope === "season" && seasonNumber !== undefined)
@@ -511,6 +535,12 @@ export const getRenamePlan = (id: string, signal?: AbortSignal) =>
 
 export const applyRenamePlan = (csrf: string, id: string) =>
   request<Job>(`/api/v1/rename-plans/${id}/apply`, {
+    method: "POST",
+    headers: { "X-CSRF-Token": csrf },
+  });
+
+export const retryRenameIndex = (csrf: string, id: string) =>
+  request<RenamePlan>(`/api/v1/rename-plans/${id}/retry-index`, {
     method: "POST",
     headers: { "X-CSRF-Token": csrf },
   });

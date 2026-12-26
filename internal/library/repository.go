@@ -337,7 +337,7 @@ func collectTVArtwork(root string, detail TVShowDetail) []TVArtwork {
 }
 
 func (r *sqliteRepository) GetSidecars(ctx context.Context, mediaItemID int64) ([]Sidecar, error) {
-	rows, err := r.db.QueryContext(ctx, `SELECT relative_path, kind FROM sidecar_assets WHERE media_item_id = ? ORDER BY relative_path`, mediaItemID)
+	rows, err := r.db.QueryContext(ctx, `SELECT relative_path, kind, valid FROM sidecar_assets WHERE media_item_id = ? ORDER BY relative_path`, mediaItemID)
 	if err != nil {
 		return nil, err
 	}
@@ -346,8 +346,13 @@ func (r *sqliteRepository) GetSidecars(ctx context.Context, mediaItemID int64) (
 	items := make([]Sidecar, 0)
 	for rows.Next() {
 		var s Sidecar
-		if err := rows.Scan(&s.RelativePath, &s.Kind); err != nil {
+		var valid int
+		if err := rows.Scan(&s.RelativePath, &s.Kind, &valid); err != nil {
 			return nil, err
+		}
+		if valid == 0 {
+			ready := false
+			s.Valid = &ready
 		}
 		items = append(items, s)
 	}

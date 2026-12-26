@@ -6,7 +6,7 @@ import { useRenamePlan, type RenameOptions } from '@/composables/useRenamePlan'
 const props = defineProps<RenameOptions & { scopeLabel: string }>()
 const movie = props.target.kind === 'movie'
 const { pattern, selectedPreset } = useRenamePattern(movie ? 'movie' : 'tv')
-const { plan, job, previewing, submitting, submitted, checking, busy, canExecute, error, statusUnavailable, preview, execute, clear, refreshStatus } =
+const { plan, job, previewing, submitting, submitted, checking, retryingIndex, busy, canExecute, error, statusUnavailable, preview, execute, retryIndex, clear, refreshStatus } =
   useRenamePlan(props, () => pattern.value)
 const collapsed = shallowRef(false)
 watch(plan, () => { collapsed.value = false })
@@ -123,6 +123,10 @@ function reason(code: string) {
       <div class="result-info" :class="{ warning: blocked || canRefresh }" role="status">
         <span v-if="job" class="font-code">#{{ job.id }}</span>
         {{ summary }}
+        <span v-if="submitted && plan.state === 'applied' && plan.indexState === 'updated'">{{ labels.renameIndexUpdated }}</span>
+        <span v-else-if="submitted && plan.state === 'applied' && plan.indexState === 'pending'">{{ labels.renameIndexPending }}</span>
+        <button v-if="submitted && plan.state === 'applied' && plan.indexState === 'pending'" type="button" class="btn btn-outline"
+          :disabled="retryingIndex" @click="retryIndex">{{ labels.renameRetryIndex }}</button>
         <button v-if="canRefresh" type="button" class="btn btn-outline" :disabled="checking" @click="refreshStatus">{{ labels.refresh }}</button>
         <span v-if="movedWithDirectory">{{ movedWithDirectory === 1 ? labels.renameCollateralOne : labels.renameCollateral.replace('{count}', String(movedWithDirectory)) }}</span>
       </div>

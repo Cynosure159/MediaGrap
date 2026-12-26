@@ -2,6 +2,8 @@ package library
 
 import (
 	"context"
+	"encoding/xml"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -62,10 +64,54 @@ func (snapshot directorySnapshot) sidecars(root, relative string) []Sidecar {
 		}
 		relative, err := filepath.Rel(root, path)
 		if err == nil {
-			assets = append(assets, Sidecar{RelativePath: relative, Kind: sidecarExtensions[strings.ToLower(filepath.Ext(name))]})
+			kind := sidecarExtensions[strings.ToLower(filepath.Ext(name))]
+			assets = append(assets, Sidecar{RelativePath: relative, Kind: kind})
 		}
 	}
 	return assets
+}
+
+func markInvalidSidecars(root string, assets []Sidecar) {
+	for i := range assets {
+		if assets[i].Kind != "nfo" || sidecarValid(filepath.Join(root, assets[i].RelativePath), assets[i].Kind) {
+			continue
+		}
+		ready := false
+		assets[i].Valid = &ready
+	}
+}
+
+// sidecarValid only gates readiness. It deliberately parses the bounded NFO
+// document without importing metadata state, so a malformed local sidecar can
+// never make a catalog row appear ready.
+func sidecarValid(path, kind string) bool {
+	if kind != "nfo" {
+		return true
+	}
+	file, err := os.Open(path)
+	if err != nil {
+		return false
+	}
+	defer file.Close()
+	decoder := xml.NewDecoder(io.LimitReader(file, 1<<20+1))
+	var root struct {
+		XMLName xml.Name
+		Title   string `xml:"title"`
+	}
+	if err := decoder.Decode(&root); err != nil || root.XMLName.Local == "" {
+		return false
+	}
+	if _, err := decoder.Token(); err != io.EOF {
+		return false
+	}
+	switch root.XMLName.Local {
+	case "movie", "tvshow", "season", "episodedetails":
+	default:
+		return false
+	}
+	// Kodi NFOs used by this application all have a title-bearing root entry.
+	// A valid XML fragment with no title is still unusable metadata.
+	return strings.TrimSpace(root.Title) != ""
 }
 
 // walkScanDirectories indexes direct files before descending. The helper's

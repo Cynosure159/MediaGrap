@@ -46,6 +46,31 @@ func assertRenameBlocked(t *testing.T, s *Service, p RenamePlan, reason string) 
 	}
 }
 
+func TestRetryRenameIndexDoesNotMoveFilesAgain(t *testing.T) {
+	s, _, root, id := renameFixture(t, "Old.mkv", "Old.nfo")
+	plan, err := s.PreviewRenamePlan(t.Context(), id, "New")
+	if err != nil || plan.HasConflicts {
+		t.Fatalf("preview: %+v %v", plan, err)
+	}
+	if err := s.ApplyRenamePlan(t.Context(), plan.ID, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(root, "New.mkv")); err != nil {
+		t.Fatal(err)
+	}
+	retried, err := s.RetryRenameIndex(t.Context(), plan.ID)
+	if err != nil || retried.IndexState != "updated" {
+		t.Fatalf("retry index: %+v %v", retried, err)
+	}
+	if _, err := os.Stat(filepath.Join(root, "Old.mkv")); !os.IsNotExist(err) {
+		t.Fatalf("old file was recreated during index retry: %v", err)
+	}
+	var indexedPath string
+	if err := s.db.QueryRow("SELECT relative_path FROM media_items WHERE id=?", id).Scan(&indexedPath); err != nil || indexedPath != "New.mkv" {
+		t.Fatalf("indexed path=%q err=%v", indexedPath, err)
+	}
+}
+
 func TestTVRenameRejectsLostRangesAndAmbiguousOwnership(t *testing.T) {
 	const dir = "Dawn/Season 1/"
 	const first = dir + "Old.S01E01E02.mkv"

@@ -33,6 +33,7 @@ export function useRenamePlan(options: RenameOptions, pattern: () => string) {
   const submitting = shallowRef(false)
   const submitted = shallowRef(false)
   const checking = shallowRef(false)
+  const retryingIndex = shallowRef(false)
   const statusUnavailable = shallowRef(false)
   const active = computed(() => job.value?.state === 'queued' || job.value?.state === 'running')
   const busy = computed(() => submitting.value || active.value)
@@ -141,5 +142,20 @@ export function useRenamePlan(options: RenameOptions, pattern: () => string) {
     }
   }
 
-  return { plan, job, previewing, submitting, submitted, checking, busy, canExecute, error, statusUnavailable, preview, execute, clear, refreshStatus }
+  async function retryIndex() {
+    const current = plan.value
+    if (!current || current.state !== 'applied' || current.indexState !== 'pending' || retryingIndex.value) return false
+    retryingIndex.value = true
+    try {
+      plan.value = await api.retryRenameIndex(options.csrfToken, current.id)
+      return plan.value.indexState === 'updated'
+    } catch (caught) {
+      error.value = caught instanceof Error ? caught.message : options.labels.renameIndexRetryError
+      return false
+    } finally {
+      retryingIndex.value = false
+    }
+  }
+
+  return { plan, job, previewing, submitting, submitted, checking, retryingIndex, busy, canExecute, error, statusUnavailable, preview, execute, retryIndex, clear, refreshStatus }
 }

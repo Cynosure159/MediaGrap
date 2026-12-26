@@ -59,10 +59,10 @@ func (r *sqliteRepository) GetWritePlan(ctx context.Context, id string) (WritePl
 	var tv, movie, original sql.NullString
 	err := r.db.QueryRowContext(ctx, `SELECT id,media_item_id,target_path,content,state,created_at,tv_edit_json,movie_edit_json,
         COALESCE(media_path,''),COALESCE(media_stat,''),original,COALESCE(metadata_base,''),metadata_saved,
-        COALESCE(source_root,'')
+        COALESCE(source_root,''),COALESCE(index_state,'pending'),COALESCE(index_error,'')
         FROM write_plans WHERE id=?`, id).
 		Scan(&plan.ID, &plan.MediaItemID, &plan.TargetPath, &plan.Content, &plan.State, &plan.CreatedAt, &tv, &movie,
-			&plan.video.path, &plan.video.stat, &original, &plan.baseline, &plan.MetadataSaved, &plan.video.root)
+			&plan.video.path, &plan.video.stat, &original, &plan.baseline, &plan.MetadataSaved, &plan.video.root, &plan.IndexState, &plan.IndexError)
 	if err != nil {
 		return WritePlan{}, err
 	}
@@ -310,4 +310,9 @@ func (r *sqliteRepository) FinishWrite(ctx context.Context, p WritePlan, state s
 		return err
 	}
 	return tx.Commit()
+}
+
+func (r *sqliteRepository) SetWritePlanIndexState(ctx context.Context, id, state, detail string) error {
+	_, err := r.db.ExecContext(ctx, `UPDATE write_plans SET index_state=?,index_error=? WHERE id=?`, state, detail, id)
+	return err
 }

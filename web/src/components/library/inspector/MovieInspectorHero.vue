@@ -78,7 +78,7 @@ const originalTitleLocked = computed(() => props.draft.lockedFields.includes('or
 
 const assetHealth = computed(() => {
   const sidecars = props.item.sidecars || []
-  const hasNfo = sidecars.some(s => s.kind === 'nfo')
+  const hasNfo = sidecars.some(s => s.kind === 'nfo' && s.valid !== false)
   const hasPoster = Boolean(resolvedPoster.value)
   const hasBackdrop = Boolean(props.backdropUrl)
   const hasLogo = sidecars.some(logoArtworkKind)

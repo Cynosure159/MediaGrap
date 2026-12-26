@@ -25,6 +25,61 @@ func (s *Service) ApplyRenamePlan(ctx context.Context, planID string, progressFn
 	})
 }
 
+// RetryRenameIndex rebuilds sidecar rows for an already moved plan. It does
+// not rename or rewrite any file.
+func (s *Service) RetryRenameIndex(ctx context.Context, planID string) (RenamePlan, error) {
+	release, err := files.LockMutation(ctx)
+	if err != nil {
+		return RenamePlan{}, err
+	}
+	defer release()
+	p, err := s.GetRenamePlan(ctx, planID)
+	if err != nil {
+		return RenamePlan{}, err
+	}
+	if p.State != "applied" {
+		return p, errors.New("rename files must be moved before their index can be retried")
+	}
+	snapshots := make(map[string]directorySnapshot)
+	for _, item := range p.Items {
+		if item.Kind != "video" || item.MediaItemID == 0 || item.Status != "success" {
+			continue
+		}
+		if !filepath.IsLocal(item.PlannedPath) {
+			p.IndexState, p.IndexError = "pending", "rename target is outside the source"
+			_ = s.setRenameIndexState(ctx, p.ID, p.IndexState, p.IndexError)
+			return p, errors.New(p.IndexError)
+		}
+		directory := filepath.Dir(item.PlannedPath)
+		snapshot, ok := snapshots[directory]
+		if !ok {
+			entries, readErr := s.readDirectory(filepath.Join(p.baseline.Root, directory))
+			if readErr != nil {
+				p.IndexState, p.IndexError = "pending", readErr.Error()
+				_ = s.setRenameIndexState(ctx, p.ID, p.IndexState, p.IndexError)
+				return p, readErr
+			}
+			snapshot = newDirectorySnapshot(entries)
+			snapshots[directory] = snapshot
+		}
+		if err := s.recordSidecarAssets(ctx, item.MediaItemID, snapshot.sidecars(p.baseline.Root, item.PlannedPath)); err != nil {
+			p.IndexState, p.IndexError = "pending", err.Error()
+			_ = s.setRenameIndexState(ctx, p.ID, p.IndexState, p.IndexError)
+			return p, err
+		}
+	}
+	p.IndexState, p.IndexError = "updated", ""
+	if err := s.setRenameIndexState(ctx, p.ID, p.IndexState, ""); err != nil {
+		return p, err
+	}
+	return p, nil
+}
+
+func (s *Service) setRenameIndexState(ctx context.Context, planID, state, detail string) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE rename_plans SET index_state=?,index_error=?,updated_at=CURRENT_TIMESTAMP WHERE id=?`, state, detail, planID)
+	return err
+}
+
 func (s *Service) applyRename(ctx context.Context, planID string, jobID int64, progress jobs.ProgressFunc) (err error) {
 	release, err := files.LockMutation(ctx)
 	if err != nil {
@@ -108,9 +163,9 @@ func (s *Service) saveRenameState(ctx context.Context, p *RenamePlan, state, act
 		return err
 	}
 	defer tx.Rollback()
-	result, err := tx.ExecContext(ctx, `UPDATE rename_plans SET state=?,items_json=?,warnings_json=?,has_conflicts=?,
+	result, err := tx.ExecContext(ctx, `UPDATE rename_plans SET state=?,items_json=?,warnings_json=?,has_conflicts=?,index_state=?,index_error=?,
 		applied_at=CASE WHEN ?='applied' THEN CURRENT_TIMESTAMP ELSE applied_at END,updated_at=CURRENT_TIMESTAMP
-		WHERE id=? AND state=?`, state, string(items), string(warnings), p.HasConflicts, state, p.ID, p.State)
+		WHERE id=? AND state=?`, state, string(items), string(warnings), p.HasConflicts, p.IndexState, p.IndexError, state, p.ID, p.State)
 	if err != nil {
 		return err
 	}
@@ -178,6 +233,8 @@ func (s *Service) executeRename(ctx context.Context, root *os.Root, p *RenamePla
 		}
 	}
 	snapshots := make(map[string]directorySnapshot)
+	indexPending := false
+	indexError := ""
 	for i := range p.Items {
 		item := &p.Items[i]
 		path := movedPath(item.CurrentPath, movedDirs, false)
@@ -199,18 +256,25 @@ func (s *Service) executeRename(ctx context.Context, root *os.Root, p *RenamePla
 			if !ok {
 				entries, err := s.readDirectory(filepath.Join(b.Root, dir))
 				if err != nil {
-					item.Status, item.Reason = "needs_review", "needs_review"
-					failed = true
+					indexPending = true
+					indexError = err.Error()
+					s.logger.Warn("rename index directory refresh pending", "plan_id", p.ID, "media_item_id", item.MediaItemID, "error", err)
 					continue
 				}
 				snapshot = newDirectorySnapshot(entries)
 				snapshots[dir] = snapshot
 			}
 			if err := s.recordSidecarAssets(recordCtx, item.MediaItemID, snapshot.sidecars(b.Root, path)); err != nil {
-				item.Status, item.Reason = "needs_review", "needs_review"
-				failed = true
+				indexPending = true
+				indexError = err.Error()
+				s.logger.Warn("rename index refresh pending", "plan_id", p.ID, "media_item_id", item.MediaItemID, "error", err)
 			}
 		}
+	}
+	if indexPending {
+		p.IndexState, p.IndexError = "pending", indexError
+	} else {
+		p.IndexState, p.IndexError = "updated", ""
 	}
 	if !failed {
 		return "applied"

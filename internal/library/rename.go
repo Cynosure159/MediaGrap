@@ -28,6 +28,8 @@ type RenamePlan struct {
 	HasConflicts bool             `json:"hasConflicts"`
 	CreatedAt    string           `json:"createdAt"`
 	AppliedAt    string           `json:"appliedAt,omitempty"`
+	IndexState   string           `json:"indexState,omitempty"`
+	IndexError   string           `json:"indexError,omitempty"`
 	baseline     renameBaseline
 }
 
@@ -161,8 +163,9 @@ func (s *Service) GetRenamePlan(ctx context.Context, planID string) (RenamePlan,
 	var p RenamePlan
 	var items, warnings, baseline string
 	err := s.db.QueryRowContext(ctx, `SELECT id,media_item_id,tv_show_id,season_number,episode_id,pattern,state,
-		items_json,warnings_json,has_conflicts,created_at,COALESCE(applied_at,''),baseline_json FROM rename_plans WHERE id=?`, planID).
-		Scan(&p.ID, &p.MediaItemID, &p.TVShowID, &p.SeasonNumber, &p.EpisodeID, &p.Pattern, &p.State, &items, &warnings, &p.HasConflicts, &p.CreatedAt, &p.AppliedAt, &baseline)
+		items_json,warnings_json,has_conflicts,created_at,COALESCE(applied_at,''),baseline_json,
+		COALESCE(index_state,'pending'),COALESCE(index_error,'') FROM rename_plans WHERE id=?`, planID).
+		Scan(&p.ID, &p.MediaItemID, &p.TVShowID, &p.SeasonNumber, &p.EpisodeID, &p.Pattern, &p.State, &items, &warnings, &p.HasConflicts, &p.CreatedAt, &p.AppliedAt, &baseline, &p.IndexState, &p.IndexError)
 	if err != nil {
 		return RenamePlan{}, err
 	}

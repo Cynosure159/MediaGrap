@@ -97,6 +97,12 @@ func (s *Service) ApplyBrowserPlan(ctx context.Context, id string, allowed func(
 		p.Retryable = true
 		return p, fmt.Errorf("%w: %w", ErrNFOWrite, writeErr)
 	}
+	if indexErr := s.refreshSidecarIndex(ctx, p.MediaItemID, p.TargetPath, "nfo"); indexErr != nil {
+		s.setWritePlanIndexState(ctx, &p, "pending", indexErr.Error())
+		s.logger.Warn("NFO index refresh pending", "plan_id", p.ID, "media_item_id", p.MediaItemID, "error", indexErr)
+	} else {
+		s.setWritePlanIndexState(ctx, &p, "updated", "")
+	}
 	return p, nil
 }
 

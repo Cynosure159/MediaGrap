@@ -159,16 +159,20 @@ func NewServer(
 	// Plans (NFO & Artwork Safe Writes)
 	mux.HandleFunc("GET /api/v1/write-plans/{id}", application.getWritePlan)
 	mux.HandleFunc("POST /api/v1/write-plans/{id}/apply", application.applyWritePlan)
+	mux.HandleFunc("POST /api/v1/write-plans/{id}/retry-index", application.retryWritePlanIndex)
 	mux.HandleFunc("GET /api/v1/artwork-plans/{id}", application.getArtworkPlan)
 	mux.HandleFunc("POST /api/v1/artwork-plans/{id}/apply", application.applyArtworkPlan)
+	mux.HandleFunc("POST /api/v1/artwork-plans/{id}/retry-index", application.retryArtworkIndex)
 	mux.HandleFunc("GET /api/v1/tv/artwork-plans/{id}", application.getTVArtworkPlan)
 	mux.HandleFunc("POST /api/v1/tv/artwork-plans/{id}/apply", application.applyTVArtworkPlan)
+	mux.HandleFunc("POST /api/v1/tv/artwork-plans/{id}/retry-index", application.retryTVArtworkIndex)
 
 	// Rename Plans
 	mux.HandleFunc("POST /api/v1/media/{id}/rename-plans", application.previewMediaRenamePlan)
 	mux.HandleFunc("POST /api/v1/tv/shows/{id}/rename-plans", application.previewTVRenamePlan)
 	mux.HandleFunc("GET /api/v1/rename-plans/{id}", application.getRenamePlan)
 	mux.HandleFunc("POST /api/v1/rename-plans/{id}/apply", application.applyRenamePlan)
+	mux.HandleFunc("POST /api/v1/rename-plans/{id}/retry-index", application.retryRenameIndex)
 
 	// Jobs
 	mux.HandleFunc("GET /api/v1/jobs", application.listJobs)

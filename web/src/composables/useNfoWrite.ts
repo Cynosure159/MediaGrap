@@ -1,6 +1,6 @@
 import { shallowRef } from 'vue'
 import { RequestError } from '@/api/client'
-import { applyNfo, type MediaItem, type TVShow, type NfoResult, type NfoWriteOutcome } from '@/api/library'
+import { applyNfo, retryNfoIndex as retryNfoIndexRequest, type MediaItem, type TVShow, type NfoResult, type NfoWriteOutcome } from '@/api/library'
 
 export function nfoMessage(error: unknown, labels: Record<string, string>) {
   if (error instanceof RequestError && error.code && labels[error.code]) return labels[error.code]
@@ -12,11 +12,21 @@ export function nfoMessage(error: unknown, labels: Record<string, string>) {
 // a committed library change should trigger the inspector's saved-state refresh.
 export async function nfoResult(operation: Promise<NfoWriteOutcome>): Promise<NfoWriteOutcome> {
   try {
-    const { metadataSaved, nfoWritten, results, auditFailed } = await operation
-    return { metadataSaved, nfoWritten, results, auditFailed }
+    return withIndexState(await operation)
   } catch (error) {
-    if (error instanceof RequestError && error.write?.metadataSaved) return error.write
+    if (error instanceof RequestError && error.write?.metadataSaved) return withIndexState(error.write)
     throw error
+  }
+}
+
+function withIndexState(outcome: NfoWriteOutcome): NfoWriteOutcome {
+  const results = outcome.results ?? []
+  const pending = outcome.indexState === 'pending' || results.some(row => row.indexState === 'pending')
+  const updated = outcome.indexState === 'updated' || (results.length > 0 && results.every(row => row.indexState === 'updated'))
+  return {
+    ...outcome,
+    indexState: pending ? 'pending' : updated ? 'updated' : outcome.indexState,
+    indexError: outcome.indexError || results.find(row => row.indexError)?.indexError,
   }
 }
 
@@ -33,7 +43,7 @@ export interface NfoReport {
 export type ReportWrite = (report: NfoReport, current: boolean) => void
 
 export function nfoComplete(outcome: NfoWriteOutcome) {
-  return outcome.nfoWritten && !outcome.auditFailed && !outcome.results?.some(row => row.state !== 'applied')
+  return outcome.nfoWritten && !outcome.auditFailed && outcome.indexState !== 'pending' && !outcome.results?.some(row => row.state !== 'applied' || row.indexState === 'pending')
 }
 
 // A retry replaces only one persisted plan's result. Keep every sibling,
@@ -44,7 +54,7 @@ export async function retryNfoFile(csrf: string, previous: NfoWriteOutcome, item
   let auditFailed = previous.auditFailed
   try {
     const plan = await applyNfo(csrf, item.planId)
-    result = { ...item, state: plan.state, nfoWritten: plan.nfoWritten, retryable: false }
+    result = { ...item, state: plan.state, nfoWritten: plan.nfoWritten, retryable: false, indexState: plan.indexState, indexError: plan.indexError }
   } catch (error) {
     const write = error instanceof RequestError ? error.write : undefined
     auditFailed ||= write?.auditFailed
@@ -53,7 +63,24 @@ export async function retryNfoFile(csrf: string, previous: NfoWriteOutcome, item
   }
   const results = previous.results.map(row => row === item ? result : row)
   if (results.every(row => row.state === 'applied')) auditFailed = false
-  return { ...previous, auditFailed, results, nfoWritten: results.every(row => row.nfoWritten) }
+  return withIndexState({ ...previous, auditFailed, results, nfoWritten: results.every(row => row.nfoWritten) })
+}
+
+export async function retryNfoIndex(previous: NfoWriteOutcome, item: NfoResult, csrf: string) {
+  if (!previous?.results?.includes(item) || item.indexState !== 'pending' || !item.nfoWritten) return null
+  let result = item
+  try {
+    const plan = await retryNfoIndexRequest(csrf, item.planId)
+    result = { ...item, indexState: plan.indexState, indexError: plan.indexError }
+  } catch (error) {
+    const write = error instanceof RequestError ? error.write : undefined
+    result = write?.results?.find(row => row.planId === item.planId)
+      ?? { ...item, indexState: 'pending', indexError: error instanceof Error ? error.message : undefined }
+  }
+  return withIndexState({
+    ...previous,
+    results: previous.results.map(row => row === item ? result : row),
+  })
 }
 
 export function useNfoWrite(csrf: () => string, reportWrite?: ReportWrite) {
@@ -75,5 +102,14 @@ export function useNfoWrite(csrf: () => string, reportWrite?: ReportWrite) {
     return true
   }
 
-  return { outcome, report, retryFile }
+  async function retryIndex(item: NfoResult) {
+    const previous = outcome.value
+    if (!previous) return false
+    const result = await retryNfoIndex(previous, item, csrf())
+    if (!result || outcome.value !== previous) return false
+    outcome.value = result
+    return true
+  }
+
+  return { outcome, report, retryFile, retryIndex }
 }

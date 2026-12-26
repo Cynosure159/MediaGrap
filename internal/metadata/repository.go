@@ -26,9 +26,11 @@ type Repository interface {
 	SaveWritePlans(ctx context.Context, plans []WritePlan) error
 	BeginWrite(ctx context.Context, plan WritePlan, tv TVRecord) error
 	FinishWrite(ctx context.Context, plan WritePlan, state string) error
+	SetWritePlanIndexState(ctx context.Context, id, state, detail string) error
 	GetArtworkPlan(ctx context.Context, id string) (ArtworkPlan, error)
 	SaveArtworkPlan(ctx context.Context, plan ArtworkPlan) error
 	UpdateArtworkPlanState(ctx context.Context, id, state string) error
+	SetArtworkPlanIndexState(ctx context.Context, id, state, detail string) error
 	ReplaceArtworkCandidates(ctx context.Context, itemID int64, provider string, candidates []ArtworkCandidate) error
 	ListArtworkCandidates(ctx context.Context, itemID int64) ([]ArtworkCandidate, error)
 	GetArtworkCandidate(ctx context.Context, id string) (ArtworkCandidate, error)
@@ -41,6 +43,7 @@ type Repository interface {
 	UpdateTVArtworkPlanState(ctx context.Context, id, state string) error
 	ClaimTVArtworkPlan(ctx context.Context, id string) (bool, error)
 	SetTVArtworkAsset(ctx context.Context, asset TVArtworkAsset, showID int64) error
+	SetTVArtworkPlanIndexState(ctx context.Context, id, state, detail string) error
 	InsertAuditEntry(ctx context.Context, action string, mediaItemID int64, targetPath, detail string) error
 	InsertTVAuditEntry(ctx context.Context, action string, showID int64, targetPath, detail string) error
 }
@@ -330,8 +333,8 @@ func replaceTVEpisodes(ctx context.Context, tx *sql.Tx, match TVRecord, season i
 
 func (r *sqliteRepository) GetArtworkPlan(ctx context.Context, id string) (ArtworkPlan, error) {
 	var plan ArtworkPlan
-	err := r.db.QueryRowContext(ctx, `SELECT id,media_item_id,state,created_at FROM artwork_plans WHERE id=?`, id).
-		Scan(&plan.ID, &plan.MediaItemID, &plan.State, &plan.CreatedAt)
+	err := r.db.QueryRowContext(ctx, `SELECT id,media_item_id,state,created_at,COALESCE(index_state,'pending'),COALESCE(index_error,'') FROM artwork_plans WHERE id=?`, id).
+		Scan(&plan.ID, &plan.MediaItemID, &plan.State, &plan.CreatedAt, &plan.IndexState, &plan.IndexError)
 	if err != nil {
 		return ArtworkPlan{}, errors.New("artwork plan not found")
 	}
@@ -495,7 +498,7 @@ func (r *sqliteRepository) SaveTVArtworkPlan(ctx context.Context, plan TVArtwork
 
 func (r *sqliteRepository) GetTVArtworkPlan(ctx context.Context, id string) (TVArtworkPlan, error) {
 	var plan TVArtworkPlan
-	if err := r.db.QueryRowContext(ctx, `SELECT id,show_id,state,created_at FROM tv_artwork_plans WHERE id=?`, id).Scan(&plan.ID, &plan.ShowID, &plan.State, &plan.CreatedAt); err != nil {
+	if err := r.db.QueryRowContext(ctx, `SELECT id,show_id,state,created_at,COALESCE(index_state,'pending'),COALESCE(index_error,'') FROM tv_artwork_plans WHERE id=?`, id).Scan(&plan.ID, &plan.ShowID, &plan.State, &plan.CreatedAt, &plan.IndexState, &plan.IndexError); err != nil {
 		return TVArtworkPlan{}, errors.New("TV artwork plan not found")
 	}
 	rows, err := r.db.QueryContext(ctx, `SELECT scope,season_number,kind,candidate_id,provider,provider_asset_id,source_url,preview_url,language,likes,width,height,mime_type,target_path FROM tv_artwork_plan_assets WHERE artwork_plan_id=? ORDER BY id`, id)
@@ -539,6 +542,11 @@ func (r *sqliteRepository) SetTVArtworkAsset(ctx context.Context, asset TVArtwor
 	return err
 }
 
+func (r *sqliteRepository) SetTVArtworkPlanIndexState(ctx context.Context, id, state, detail string) error {
+	_, err := r.db.ExecContext(ctx, `UPDATE tv_artwork_plans SET index_state=?,index_error=? WHERE id=?`, state, detail, id)
+	return err
+}
+
 func nullableSeason(season *int) any {
 	if season == nil {
 		return -1
@@ -548,6 +556,11 @@ func nullableSeason(season *int) any {
 
 func (r *sqliteRepository) UpdateArtworkPlanState(ctx context.Context, id, state string) error {
 	_, err := r.db.ExecContext(ctx, `UPDATE artwork_plans SET state=?,applied_at=datetime('now') WHERE id=?`, state, id)
+	return err
+}
+
+func (r *sqliteRepository) SetArtworkPlanIndexState(ctx context.Context, id, state, detail string) error {
+	_, err := r.db.ExecContext(ctx, `UPDATE artwork_plans SET index_state=?,index_error=? WHERE id=?`, state, detail, id)
 	return err
 }
 

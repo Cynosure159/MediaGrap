@@ -55,7 +55,7 @@ function seasonName(number: number) {
 }
 
 function nfoState(ep: TVEpisode): string {
-  return ep.sidecars.some(sidecar => sidecar.kind === 'nfo') ? (props.labels.nfoFound || 'NFO Present') : (props.labels.nfoMissing || 'NFO Missing')
+  return ep.sidecars.some(sidecar => sidecar.kind === 'nfo' && sidecar.valid !== false) ? (props.labels.nfoFound || 'NFO Present') : (props.labels.nfoMissing || 'NFO Missing')
 }
 
 const streamSummary = computed(() => {

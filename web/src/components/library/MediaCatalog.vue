@@ -53,7 +53,7 @@ function submitSearch() {
 }
 
 function hasSidecar(item: MediaItem, kind: string): boolean {
-  return item.sidecars.some(s => s.kind === kind || s.relativePath.toLowerCase().includes(kind))
+  return item.sidecars.some(s => (s.kind === kind || s.relativePath.toLowerCase().includes(kind)) && s.valid !== false)
 }
 
 function getDirectoryPath(relativePath: string): string {

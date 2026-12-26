@@ -43,6 +43,8 @@ type WritePlan struct {
 	MetadataSaved bool    `json:"metadataSaved"`
 	NFOWritten    bool    `json:"nfoWritten"`
 	Retryable     bool    `json:"retryable"`
+	IndexState    string  `json:"indexState,omitempty"`
+	IndexError    string  `json:"indexError,omitempty"`
 	video         planVideo
 	baseline      string
 	movieEdit     *Record

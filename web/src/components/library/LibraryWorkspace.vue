@@ -7,7 +7,7 @@ import TVShowCatalog from './TVShowCatalog.vue'
 import TVShowInspector from './TVShowInspector.vue'
 import ScraperModal from './ScraperModal.vue'
 import NfoWriteStatus from './NfoWriteStatus.vue'
-import { nfoComplete, nfoMessage, nfoResult, retryNfoFile, type NfoReport } from '@/composables/useNfoWrite'
+import { nfoComplete, nfoMessage, nfoResult, retryNfoFile, retryNfoIndex, type NfoReport } from '@/composables/useNfoWrite'
 import { RequestError } from '@/api/client'
 import { pickConfidentCandidate, showNfoCount } from '@/composables/autoScrapeMatch'
 import * as api from '@/api/library'
@@ -226,6 +226,19 @@ async function retryWrite(report: NfoReport, file: api.NfoResult) {
   }
 }
 
+async function retryIndex(report: NfoReport, file: api.NfoResult) {
+  if (!reports.value.includes(report) || scrapeBlocked(report.item)) return
+  applyingCandidate.value = true
+  try {
+    const outcome = await retryNfoIndex(report.outcome, file, props.csrfToken)
+    if (!outcome || disposed) return
+    reports.value = reports.value.map(row => row === report ? { ...report, outcome } : row)
+    await refreshWrittenItem(report.item)
+  } finally {
+    applyingCandidate.value = false
+  }
+}
+
 async function autoScrape(item: CatalogItem) {
   if (scrapeBlocked(item)) return
   const generation = ++scrapeGeneration
@@ -267,7 +280,7 @@ onMounted(async () => {
     <div v-if="reports.length" class="write-reports">
       <NfoWriteStatus v-for="report in reports" :key="report.outcome.results?.[0]?.planId ?? report.title"
         :outcome="report.outcome" :title="report.title" :labels="labels" :disabled="!!scrapeBlocked(report.item)"
-        @retry="retryWrite(report, $event)" @dismiss="dismiss(report)" />
+        @retry="retryWrite(report, $event)" @retry-index="retryIndex(report, $event)" @dismiss="dismiss(report)" />
     </div>
     <!-- Sources are still loading or failed to load: never show onboarding. -->
     <div v-if="!sourcesLoaded && !hasSources && !hasSelection" class="source-onboarding" role="status">

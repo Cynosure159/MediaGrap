@@ -43,6 +43,8 @@ type ArtworkPlan struct {
 	MediaItemID int64          `json:"mediaItemId"`
 	State       string         `json:"state"`
 	CreatedAt   string         `json:"createdAt"`
+	IndexState  string         `json:"indexState,omitempty"`
+	IndexError  string         `json:"indexError,omitempty"`
 	Assets      []ArtworkAsset `json:"assets"`
 }
 type ArtworkCandidate struct {
@@ -330,6 +332,30 @@ func (s *Service) ApplyArtwork(ctx context.Context, id string, allowed func(stri
 	return s.applyArtworkFiles(ctx, plan, func(int, string) {})
 }
 
+// RetryArtworkIndex repairs catalog sidecar rows after a successful image
+// publication. It never downloads or replaces the image again.
+func (s *Service) RetryArtworkIndex(ctx context.Context, id string) (ArtworkPlan, error) {
+	plan, err := s.ArtworkPlan(ctx, id)
+	if err != nil {
+		return ArtworkPlan{}, err
+	}
+	if plan.State != "applied" {
+		return plan, errors.New("the artwork must be written before its index can be retried")
+	}
+	for _, asset := range plan.Assets {
+		if err := s.refreshSidecarIndex(ctx, plan.MediaItemID, asset.TargetPath, "image"); err != nil {
+			plan.IndexState, plan.IndexError = "pending", err.Error()
+			_ = s.repo.SetArtworkPlanIndexState(ctx, plan.ID, plan.IndexState, plan.IndexError)
+			return plan, err
+		}
+	}
+	plan.IndexState, plan.IndexError = "updated", ""
+	if err := s.repo.SetArtworkPlanIndexState(ctx, plan.ID, plan.IndexState, ""); err != nil {
+		return plan, err
+	}
+	return plan, nil
+}
+
 func (s *Service) handleArtworkDownloadJob(ctx context.Context, job jobs.Job, updateProgress func(int, string)) error {
 	var payload struct {
 		PlanID string `json:"planId"`
@@ -376,6 +402,8 @@ func (s *Service) applyArtworkFiles(ctx context.Context, plan ArtworkPlan, updat
 	s.artworkMu.RLock()
 	client := s.artworkClient
 	s.artworkMu.RUnlock()
+	indexPending := false
+	indexError := ""
 	for index, asset := range plan.Assets {
 		updateProgress(index, "Downloading "+asset.Kind)
 		temp, downloadErr := downloadArtwork(ctx, client, asset)
@@ -399,11 +427,24 @@ func (s *Service) applyArtworkFiles(ctx context.Context, plan ArtworkPlan, updat
 		if err := s.repo.SetArtworkAsset(ctx, asset, plan.MediaItemID); err != nil {
 			return ArtworkPlan{}, err
 		}
+		if err := s.refreshSidecarIndex(ctx, plan.MediaItemID, asset.TargetPath, "image"); err != nil {
+			indexPending = true
+			indexError = err.Error()
+			s.logger.Warn("Artwork index refresh pending", "media_item_id", plan.MediaItemID, "target_path", asset.TargetPath, "error", err)
+		}
 		_ = willReplace
 		updateProgress(index+1, "Saved "+asset.Kind)
 	}
 	if err := s.repo.UpdateArtworkPlanState(ctx, plan.ID, "applied"); err != nil {
 		return ArtworkPlan{}, err
+	}
+	if indexPending {
+		plan.IndexState, plan.IndexError = "pending", indexError
+	} else {
+		plan.IndexState, plan.IndexError = "updated", ""
+	}
+	if err := s.repo.SetArtworkPlanIndexState(ctx, plan.ID, plan.IndexState, plan.IndexError); err != nil {
+		s.logger.Warn("Artwork index state update failed", "plan_id", plan.ID, "media_item_id", plan.MediaItemID, "error", err)
 	}
 	for _, asset := range plan.Assets {
 		detail := "Artwork created atomically"

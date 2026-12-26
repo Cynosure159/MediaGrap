@@ -173,7 +173,7 @@ function isEpisodeActive(seasonNumber: number, episodeId: number): boolean {
               <span
                 class="dot"
                 :class="episode.sidecars.some(s => s.kind === 'nfo') ? 'dot-ok' : 'dot-off'"
-                :title="episode.sidecars.some(s => s.kind === 'nfo') ? (labels.nfoReady || 'NFO Complete') : (labels.nfoMissing || 'NFO Missing')"
+                :title="episode.sidecars.some(s => s.kind === 'nfo' && s.valid !== false) ? (labels.nfoReady || 'NFO Complete') : (labels.nfoMissing || 'NFO Missing')"
               ></span>
             </button>
 

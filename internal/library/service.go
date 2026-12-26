@@ -69,6 +69,9 @@ type MediaLocation struct {
 type Sidecar struct {
 	RelativePath string `json:"relativePath"`
 	Kind         string `json:"kind"`
+	// Valid is omitted for the usual valid case. A false value is explicit so
+	// old clients and fixtures continue to treat existing sidecars as ready.
+	Valid *bool `json:"valid,omitempty"`
 }
 type Job = jobs.Job
 type JobEvent = jobs.Event
@@ -392,7 +395,7 @@ func (s *Service) ListMedia(ctx context.Context, query string, page, pageSize in
 		return Page{}, err
 	}
 	for i := range items {
-		items[i].Sidecars = s.currentSidecarsForMedia(s.sourceRoot(ctx, items[i].SourceID), items[i].RelativePath)
+		items[i].Sidecars = s.sidecarsForMedia(ctx, items[i].ID, s.sourceRoot(ctx, items[i].SourceID), items[i].RelativePath)
 	}
 	return Page{Items: items, Total: total, Page: page, PageSize: pageSize}, nil
 }
@@ -462,7 +465,7 @@ func (s *Service) TVShow(ctx context.Context, id int64) (TVShowDetail, error) {
 	root := s.sourceRoot(ctx, show.SourceID)
 	detail.Writable = isWritable(root)
 	for i := range detail.Episodes {
-		detail.Episodes[i].Sidecars = s.currentSidecarsForMedia(root, detail.Episodes[i].RelativePath)
+		detail.Episodes[i].Sidecars = s.sidecarsForMedia(ctx, detail.Episodes[i].ID, root, detail.Episodes[i].RelativePath)
 	}
 	detail.Artwork = s.tvArtwork(ctx, detail)
 	return detail, nil
@@ -477,6 +480,30 @@ func (s *Service) currentSidecarsForMedia(root, relative string) []Sidecar {
 	}
 	entries, _ := s.readDirectory(filepath.Dir(filepath.Join(root, relative)))
 	return newDirectorySnapshot(entries).sidecars(root, relative)
+}
+
+func (s *Service) sidecarsForMedia(ctx context.Context, id int64, root, relative string) []Sidecar {
+	assets := s.currentSidecarsForMedia(root, relative)
+	rows, err := s.db.QueryContext(ctx, `SELECT relative_path, valid FROM sidecar_assets WHERE media_item_id=?`, id)
+	if err != nil {
+		return assets
+	}
+	defer rows.Close()
+	invalid := make(map[string]bool)
+	for rows.Next() {
+		var path string
+		var valid int
+		if rows.Scan(&path, &valid) == nil && valid == 0 {
+			invalid[path] = true
+		}
+	}
+	for i := range assets {
+		if invalid[assets[i].RelativePath] {
+			ready := false
+			assets[i].Valid = &ready
+		}
+	}
+	return assets
 }
 
 func directoryHasOneVideo(entries []os.DirEntry) bool {
@@ -545,7 +572,7 @@ func (s *Service) Media(ctx context.Context, id int64) (MediaItem, error) {
 	if err != nil {
 		return MediaItem{}, errors.New("media item not found")
 	}
-	item.Sidecars = s.currentSidecarsForMedia(s.sourceRoot(ctx, item.SourceID), item.RelativePath)
+	item.Sidecars = s.sidecarsForMedia(ctx, item.ID, s.sourceRoot(ctx, item.SourceID), item.RelativePath)
 	return item, nil
 }
 func (s *Service) LocateMedia(ctx context.Context, id int64) (MediaLocation, error) {
@@ -877,6 +904,11 @@ func (s *Service) scan(ctx context.Context, jobID, sourceID int64, mode string, 
 }
 
 func (s *Service) recordSidecarAssets(ctx context.Context, itemID int64, assets []Sidecar) error {
+	var root string
+	if err := s.db.QueryRowContext(ctx, `SELECT s.root_path FROM media_items m JOIN sources s ON s.id=m.source_id WHERE m.id=?`, itemID).Scan(&root); err != nil {
+		return err
+	}
+	markInvalidSidecars(root, assets)
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -886,7 +918,11 @@ func (s *Service) recordSidecarAssets(ctx context.Context, itemID int64, assets 
 		return err
 	}
 	for _, asset := range assets {
-		if _, err = tx.ExecContext(ctx, `INSERT OR IGNORE INTO sidecar_assets(media_item_id,relative_path,kind) VALUES(?,?,?)`, itemID, asset.RelativePath, asset.Kind); err != nil {
+		valid := 1
+		if asset.Valid != nil && !*asset.Valid {
+			valid = 0
+		}
+		if _, err = tx.ExecContext(ctx, `INSERT OR IGNORE INTO sidecar_assets(media_item_id,relative_path,kind,valid) VALUES(?,?,?,?)`, itemID, asset.RelativePath, asset.Kind, valid); err != nil {
 			return err
 		}
 	}

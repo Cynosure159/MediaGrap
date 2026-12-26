@@ -25,6 +25,7 @@ export interface Source {
 export interface SidecarAsset {
   relativePath: string;
   kind: string;
+  valid?: boolean;
 }
 
 export interface MediaItem {
@@ -369,6 +370,8 @@ export interface NfoResult {
   state: string;
   nfoWritten: boolean;
   retryable: boolean;
+  indexState?: "updated" | "pending" | string;
+  indexError?: string;
 }
 
 export interface NfoWriteOutcome {
@@ -376,6 +379,8 @@ export interface NfoWriteOutcome {
   nfoWritten: boolean;
   auditFailed?: boolean;
   results?: NfoResult[] | null;
+  indexState?: "updated" | "pending" | string;
+  indexError?: string;
 }
 
 export interface WritePlan {
@@ -392,6 +397,8 @@ export interface WritePlan {
   conflict: boolean;
   willReplace: boolean;
   createdAt?: string;
+  indexState?: "updated" | "pending" | string;
+  indexError?: string;
 }
 
 export interface ArtworkAsset {
@@ -439,6 +446,8 @@ export interface ArtworkPlan {
   state: string;
   createdAt: string;
   assets: ArtworkAsset[];
+  indexState?: "updated" | "pending" | string;
+  indexError?: string;
 }
 
 export type TVArtworkKind =
@@ -483,6 +492,8 @@ export interface TVArtworkPlan {
   state: string;
   createdAt: string;
   assets: TVArtworkAsset[];
+  indexState?: "updated" | "pending" | string;
+  indexError?: string;
 }
 
 export interface Settings {
@@ -545,4 +556,6 @@ export interface RenamePlan {
   hasConflicts: boolean;
   createdAt: string;
   appliedAt?: string;
+  indexState?: "updated" | "pending" | string;
+  indexError?: string;
 }

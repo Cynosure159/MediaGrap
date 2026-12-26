@@ -118,3 +118,16 @@ func (s *server) applyRenamePlan(w http.ResponseWriter, r *http.Request) {
 
 	writeJSON(w, http.StatusAccepted, job)
 }
+
+func (s *server) retryRenameIndex(w http.ResponseWriter, r *http.Request) {
+	if _, ok := s.requireSession(w, r, true); !ok {
+		return
+	}
+	plan, err := s.library.RetryRenameIndex(r.Context(), r.PathValue("id"))
+	if err != nil {
+		s.logger.Warn("rename index refresh retry failed", "plan_id", r.PathValue("id"), "error", err)
+		writeError(w, http.StatusConflict, "index_refresh_failed", "Rename files were already moved; the catalog index still needs updating")
+		return
+	}
+	writeJSON(w, http.StatusOK, plan)
+}
