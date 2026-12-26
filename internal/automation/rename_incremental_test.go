@@ -142,3 +142,37 @@ func TestRenamePlanRollbackPreservesFingerprintAndRecoveryInvalidates(t *testing
 		t.Fatalf("recovery mutated video: %q %v", restored, err)
 	}
 }
+
+func TestRenameApprovalDoesNotIncludeDirectorySiblings(t *testing.T) {
+	s, token, root := fixture(t)
+	if err := os.Mkdir(filepath.Join(root, "Before"), 0750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(filepath.Join(root, "movie.mkv"), filepath.Join(root, "Before/movie.mkv")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Exec("UPDATE media_items SET relative_path='Before/movie.mkv' WHERE id=1"); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"movie.zh-Hans.srt", "Other.mkv", "poster.jpg"} {
+		if err := os.WriteFile(filepath.Join(root, "Before", name), []byte(name), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	plan, err := s.Preview(t.Context(), token, "rename", PreviewInput{MediaID: 1, Pattern: "After/New", IdempotencyKey: "file-group-only"})
+	if err != nil || len(plan.Items) != 2 || plan.Items[0].Source != "Before/movie.mkv" || plan.Items[1].Source != "Before/movie.zh-Hans.srt" {
+		t.Fatalf("automation scope: %+v %v", plan, err)
+	}
+	var browserPlans int
+	if err = s.db.QueryRow("SELECT COUNT(*) FROM rename_plans").Scan(&browserPlans); err != nil || browserPlans != 0 {
+		t.Fatalf("automation created %d browser plans: %v", browserPlans, err)
+	}
+	if err = execute(t, s, approveAndQueue(t, s, token, plan)); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{"Before/Other.mkv", "Before/poster.jpg", "After/New.mkv", "After/New.zh-Hans.srt"} {
+		if _, err = os.Stat(filepath.Join(root, path)); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
