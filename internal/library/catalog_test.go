@@ -89,8 +89,15 @@ func TestCatalogBatchesHaveStableOrderAndGlobalFilters(t *testing.T) {
 		t.Fatal(err)
 	}
 	missing, err := s.ListMedia(t.Context(), "", 1, 50, CatalogOptions{Filter: "poster_missing"})
-	if err != nil || missing.Total != 133 || len(missing.Items) == 0 || missing.Items[0].ID != 4 {
+	if err != nil || missing.Total != 134 || len(missing.Items) == 0 {
 		t.Fatalf("missing posters: total=%d items=%v err=%v", missing.Total, missing.Items, err)
+	}
+	missingIDs := map[int64]bool{}
+	for _, item := range missing.Items {
+		missingIDs[item.ID] = true
+	}
+	if !missingIDs[4] || !missingIDs[id] {
+		t.Fatalf("poster_missing omitted expected local or remote-poster item: %v", missingIDs)
 	}
 	found := false
 	for _, item := range result.Items {

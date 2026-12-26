@@ -104,7 +104,7 @@ describe('ScanWorkPanel', () => {
   })
 
   it('shows missing detail without opening a media route', async () => {
-    const missing = { ...item, id: 19, mediaItemId: 42, changeType: 'missing' as const, reasons: ['missing' as const], missing: true, nextAction: 'verify_source', relativePath: 'Lost.mkv' }
+    const missing = { ...item, id: 19, mediaItemId: 42, changeType: 'missing' as const, reasons: ['missing' as const], missing: true, seasonNumber: 2, nextAction: 'verify_source', relativePath: 'Lost.mkv' }
     vi.mocked(api.scanWorkItem).mockResolvedValue(missing)
     const wrapper = mount(ScanWorkPanel, {
       props: { scanId: 7, selectedItemId: 19, csrfToken: 'csrf', labels: { scanWorkMissingEyebrow: 'MISSING MEDIA' } },
@@ -114,5 +114,6 @@ describe('ScanWorkPanel', () => {
     expect(api.scanWorkItem).toHaveBeenCalledWith(19, expect.any(AbortSignal))
     expect(wrapper.find('.scan-work-missing-detail').exists()).toBe(true)
     expect(wrapper.text()).toContain('Lost.mkv')
+    expect(wrapper.text()).toContain('Season 2')
   })
 })

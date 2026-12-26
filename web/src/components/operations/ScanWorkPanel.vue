@@ -131,7 +131,10 @@ onBeforeUnmount(() => { generation++; controller?.abort() })
       <p class="eyebrow">{{ labels.scanWorkMissingEyebrow || 'MISSING MEDIA' }}</p>
       <h4>{{ selectedItem.title || selectedItem.relativePath }}</h4>
       <p class="scan-work-path font-code">{{ selectedItem.relativePath || labels.scanWorkMissingPath || 'Path unavailable' }}</p>
-      <p>{{ labels.scanWorkMissingScope || 'Scope' }} · {{ selectedItem.mediaKind || 'media' }} / {{ selectedItem.scope || 'item' }}</p>
+      <p>
+        {{ labels.scanWorkMissingScope || 'Scope' }} · {{ selectedItem.mediaKind || 'media' }} / {{ selectedItem.scope || 'item' }}
+        <template v-if="selectedItem.seasonNumber !== undefined"> · {{ labels.scanWorkSeason || 'Season' }} {{ selectedItem.seasonNumber }}</template>
+      </p>
       <p class="scan-work-files font-code">{{ labels.scanWorkFiles || 'Files' }} · {{ selectedItem.affectedFiles.join(' · ') || labels.scanWorkMissingFiles || 'No indexed sidecars' }}</p>
       <p class="scan-work-next">{{ labels.scanWorkNext || 'Next' }} · {{ label(`scanAction_${selectedItem.nextAction}`, selectedItem.nextAction) }}</p>
     </article>
