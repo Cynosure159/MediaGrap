@@ -110,4 +110,27 @@ func TestTVTrackingEndpointRequiresCSRFForExplicitRefresh(t *testing.T) {
 	}
 }
 
+func TestTVTrackingRefreshWithoutProviderMatchReturnsConflict(t *testing.T) {
+	tc := setupTVTrackingHTTP(t)
+	if _, err := tc.db.Exec(`UPDATE tv_metadata SET provider_id='' WHERE show_id=1`); err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/tv/shows/1/tracking/refresh", nil)
+	rec := tc.doRequest(req, true, true)
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("unmatched refresh got %d: %s", rec.Code, rec.Body.String())
+	}
+	var body struct {
+		Error struct {
+			Code string `json:"code"`
+		} `json:"error"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	if body.Error.Code != "tv_tracking_not_configured" {
+		t.Fatalf("unmatched refresh code = %q, want tv_tracking_not_configured", body.Error.Code)
+	}
+}
+
 var _ metadata.Provider = trackingHTTPProvider{}

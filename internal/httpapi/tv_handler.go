@@ -159,10 +159,10 @@ func (s *server) refreshTVTracking(w http.ResponseWriter, r *http.Request) {
 	}
 	tracking, err := s.metadata.RefreshTVTracking(r.Context(), id)
 	if err != nil {
-		if errors.Is(err, metadata.ErrProvider) || strings.Contains(strings.ToLower(err.Error()), "provider") {
-			writeError(w, http.StatusBadGateway, "provider_unavailable", "Unable to refresh TV tracking data")
-		} else if strings.Contains(err.Error(), "no saved provider match") {
+		if errors.Is(err, metadata.ErrTVTrackingNotConfigured) {
 			writeError(w, http.StatusConflict, "tv_tracking_not_configured", "Select a provider match before refreshing TV tracking")
+		} else if errors.Is(err, metadata.ErrProvider) || errors.Is(err, metadata.ErrTVTrackingProviderMissing) {
+			writeError(w, http.StatusBadGateway, "provider_unavailable", "Unable to refresh TV tracking data")
 		} else {
 			writeError(w, http.StatusBadRequest, "tv_tracking_refresh_failed", err.Error())
 		}

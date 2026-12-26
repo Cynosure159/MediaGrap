@@ -26,6 +26,11 @@ const (
 	TVTrackingSeasonComplete      = "complete"
 )
 
+var (
+	ErrTVTrackingNotConfigured   = errors.New("TV show has no saved provider match")
+	ErrTVTrackingProviderMissing = errors.New("TV metadata provider is unavailable")
+)
+
 // TVTrackingSummary is a read-only view of remote episode availability joined
 // with indexed local coverage. It deliberately keeps provider payloads out of
 // the API and reports only the fields needed to decide what to review.
@@ -306,9 +311,6 @@ func trackingSeasonStatus(season int, episodes []TVTrackingEpisode, local map[in
 	if counts[TVTrackingStatusOffline] > 0 {
 		return TVTrackingStatusOffline
 	}
-	if counts[TVTrackingStatusInsufficient] > 0 {
-		return TVTrackingStatusInsufficient
-	}
 	if counts[TVTrackingStatusUnaired] == len(episodes) {
 		return TVTrackingStatusUnaired
 	}
@@ -342,22 +344,29 @@ func (s *Service) RefreshTVTracking(ctx context.Context, showID int64) (TVTracki
 		return TVTrackingSummary{}, err
 	}
 	if strings.TrimSpace(record.ProviderID) == "" {
-		return TVTrackingSummary{}, errors.New("TV show has no saved provider match")
+		return TVTrackingSummary{}, ErrTVTrackingNotConfigured
 	}
 	provider, ok := s.provider.(TVProvider)
 	if !ok {
-		return TVTrackingSummary{}, errors.New("TV metadata provider is unavailable")
+		return TVTrackingSummary{}, ErrTVTrackingProviderMissing
 	}
+	const providerName = "tmdb"
+	const detailsEndpoint = "tv_details"
+	detailsStarted := time.Now()
+	s.logger.Info("TV tracking provider request started", "show_id", showID, "provider", providerName, "endpoint", detailsEndpoint, "status", "started", "duration_ms", 0, "result_count", 0)
 	details, err := provider.TV(ctx, record.ProviderID)
 	if err != nil {
-		_ = s.repo.MarkTVTrackingUnavailable(ctx, showID, "tmdb", record.ProviderID, err.Error())
+		s.logger.Warn("TV tracking provider request failed", "show_id", showID, "provider", providerName, "endpoint", detailsEndpoint, "status", "failed", "duration_ms", time.Since(detailsStarted).Milliseconds(), "result_count", 0)
+		_ = s.repo.MarkTVTrackingUnavailable(ctx, showID, providerName, record.ProviderID, err.Error())
 		return TVTrackingSummary{}, fmt.Errorf("%w: %w", ErrProvider, err)
 	}
 	if strings.TrimSpace(details.Title) == "" {
 		err = errors.New("provider returned an empty TV title")
-		_ = s.repo.MarkTVTrackingUnavailable(ctx, showID, "tmdb", record.ProviderID, err.Error())
+		s.logger.Warn("TV tracking provider request failed", "show_id", showID, "provider", providerName, "endpoint", detailsEndpoint, "status", "invalid_result", "duration_ms", time.Since(detailsStarted).Milliseconds(), "result_count", 1)
+		_ = s.repo.MarkTVTrackingUnavailable(ctx, showID, providerName, record.ProviderID, err.Error())
 		return TVTrackingSummary{}, fmt.Errorf("%w: %w", ErrProvider, err)
 	}
+	s.logger.Info("TV tracking provider request completed", "show_id", showID, "provider", providerName, "endpoint", detailsEndpoint, "status", "success", "duration_ms", time.Since(detailsStarted).Milliseconds(), "result_count", 1, "season_count", len(details.SeasonNumbers))
 	seasonNumbers := append([]int(nil), details.SeasonNumbers...)
 	if len(seasonNumbers) == 0 {
 		seasonNumbers, err = s.indexedTVSeasonNumbers(ctx, showID)
@@ -375,11 +384,16 @@ func (s *Service) RefreshTVTracking(ctx context.Context, showID int64) (TVTracki
 			continue
 		}
 		seen[season] = struct{}{}
+		seasonStarted := time.Now()
+		seasonEndpoint := "tv_season"
+		s.logger.Info("TV tracking provider request started", "show_id", showID, "provider", providerName, "endpoint", seasonEndpoint, "season_number", season, "status", "started", "duration_ms", 0, "result_count", 0)
 		episodes, fetchErr := provider.TVSeason(ctx, record.ProviderID, season)
 		if fetchErr != nil {
-			_ = s.repo.MarkTVTrackingUnavailable(ctx, showID, "tmdb", record.ProviderID, fetchErr.Error())
+			s.logger.Warn("TV tracking provider request failed", "show_id", showID, "provider", providerName, "endpoint", seasonEndpoint, "season_number", season, "status", "failed", "duration_ms", time.Since(seasonStarted).Milliseconds(), "result_count", 0)
+			_ = s.repo.MarkTVTrackingUnavailable(ctx, showID, providerName, record.ProviderID, fetchErr.Error())
 			return TVTrackingSummary{}, fmt.Errorf("%w: %w", ErrProvider, fetchErr)
 		}
+		s.logger.Info("TV tracking provider request completed", "show_id", showID, "provider", providerName, "endpoint", seasonEndpoint, "season_number", season, "status", "success", "duration_ms", time.Since(seasonStarted).Milliseconds(), "result_count", len(episodes))
 		inputs = append(inputs, TVTrackingSeasonInput{SeasonNumber: season, Episodes: episodes})
 	}
 	if details.ID == "" {
@@ -392,7 +406,7 @@ func (s *Service) RefreshTVTracking(ctx context.Context, showID int64) (TVTracki
 	if err := s.repo.SaveTVTracking(ctx, refreshed, dataAt, inputs); err != nil {
 		return TVTrackingSummary{}, err
 	}
-	s.logger.Info("TV tracking refreshed", "show_id", showID, "provider", "tmdb", "season_count", len(inputs), "data_at", dataAt)
+	s.logger.Info("TV tracking refreshed", "show_id", showID, "provider", providerName, "season_count", len(inputs), "data_at", dataAt)
 	return s.TVTracking(ctx, showID)
 }
 
