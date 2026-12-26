@@ -309,7 +309,8 @@ func (s *Service) refreshCompletedJob(ctx context.Context, job Job) {
 					'publication_uncertain',
 					'publication_sync_uncertain',
 					'publication_verification_failed',
-					'root_changed_after_publication'
+					'root_changed_after_publication',
+					'unresolved_intent'
 				))
 			)
 		)`, job.ID, job.ID).Scan(&id); err == nil {

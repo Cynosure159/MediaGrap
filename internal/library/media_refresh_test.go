@@ -152,6 +152,13 @@ func TestRefreshSeasonAndAutomationPartialWrites(t *testing.T) {
 	if len(recorder.shows) != 2 || recorder.shows[1] != 2 {
 		t.Fatalf("successful season refresh %v", recorder.shows)
 	}
+	if _, err := service.db.Exec(`UPDATE tv_season_job_targets SET status='needs_review',nfo_written=0,error_code='unresolved_intent' WHERE job_id=2 AND target_id=1`); err != nil {
+		t.Fatal(err)
+	}
+	service.refreshCompletedJob(t.Context(), jobs.Job{ID: 2, Kind: "tv_season_scrape", State: jobs.StateInterrupted})
+	if len(recorder.shows) != 3 || recorder.shows[2] != 2 {
+		t.Fatalf("unresolved publication refresh %v", recorder.shows)
+	}
 
 	if _, err := service.db.Exec(`INSERT INTO users(id,username,password_hash) VALUES(1,'admin','hash')`); err != nil {
 		t.Fatal(err)
