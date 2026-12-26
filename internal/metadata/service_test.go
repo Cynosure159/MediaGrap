@@ -557,10 +557,11 @@ func TestRetryTVArtworkIndexRejectsDeletedTarget(t *testing.T) {
 	service := NewService(db, NewTMDb(nil, client, "key"))
 	season := 1
 	candidate := TVArtworkCandidate{ID: "tv-season-delete", ShowID: showID, Scope: "season", SeasonNumber: &season, Provider: "fanart.tv", ProviderAssetID: "8", Kind: "season_poster", SourceURL: "https://assets.fanart.tv/fanart/tv/81189/seasonposter/delete.jpg", PreviewURL: "https://assets.fanart.tv/preview/tv/81189/seasonposter/delete.jpg", MimeType: "image/jpeg"}
-	if err := service.repo.ReplaceTVArtworkCandidates(ctx, showID, "season", &season, []TVArtworkCandidate{candidate}); err != nil {
+	second := TVArtworkCandidate{ID: "tv-season-delete-banner", ShowID: showID, Scope: "season", SeasonNumber: &season, Provider: "fanart.tv", ProviderAssetID: "9", Kind: "season_banner", SourceURL: "https://assets.fanart.tv/fanart/tv/81189/seasonbanner/delete.jpg", PreviewURL: "https://assets.fanart.tv/preview/tv/81189/seasonbanner/delete.jpg", MimeType: "image/jpeg"}
+	if err := service.repo.ReplaceTVArtworkCandidates(ctx, showID, "season", &season, []TVArtworkCandidate{candidate, second}); err != nil {
 		t.Fatal(err)
 	}
-	plan, err := service.PreviewTVArtworkSelection(ctx, showID, "season", &season, []TVArtworkSelection{{Kind: "season_poster", CandidateID: candidate.ID}}, showDirectory, true)
+	plan, err := service.PreviewTVArtworkSelection(ctx, showID, "season", &season, []TVArtworkSelection{{Kind: "season_poster", CandidateID: candidate.ID}, {Kind: "season_banner", CandidateID: second.ID}}, showDirectory, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -568,13 +569,23 @@ func TestRetryTVArtworkIndexRejectsDeletedTarget(t *testing.T) {
 	if err != nil || applied.State != "applied" {
 		t.Fatalf("apply artwork: %+v %v", applied, err)
 	}
-	target := filepath.Join(showDirectory, "season01-poster.jpg")
+	if _, err := db.ExecContext(ctx, "DELETE FROM tv_artwork_assets WHERE show_id=? AND kind=?", showID, "season_poster"); err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(showDirectory, "season01-banner.jpg")
 	if err := os.Remove(target); err != nil {
 		t.Fatal(err)
 	}
 	retried, err := service.RetryTVArtworkIndex(ctx, plan.ID)
 	if err == nil || retried.IndexState == "updated" || retried.State != "failed" || !retried.Retryable {
 		t.Fatalf("deleted target was reported as indexed: %+v %v", retried, err)
+	}
+	var indexed int
+	if err := db.QueryRowContext(ctx, "SELECT COUNT(*) FROM tv_artwork_assets WHERE show_id=? AND kind=?", showID, "season_poster").Scan(&indexed); err != nil {
+		t.Fatal(err)
+	}
+	if indexed != 0 {
+		t.Fatalf("retry partially refreshed artwork index: %d", indexed)
 	}
 }
 

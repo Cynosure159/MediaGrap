@@ -184,6 +184,10 @@ func (s *Service) RetryTVArtworkIndex(ctx context.Context, id string) (TVArtwork
 	if plan.State != "applied" && !(plan.State == "failed" && plan.IndexState == "pending") {
 		return plan, errors.New("TV artwork must be written before its index can be retried")
 	}
+
+	// Validate every published target before touching any index row. A retry
+	// must never partially refresh a plan when another target was removed or
+	// replaced after the files were written.
 	for _, asset := range plan.Assets {
 		info, statErr := os.Lstat(asset.TargetPath)
 		if statErr != nil || !info.Mode().IsRegular() || asset.TargetSize < 0 || asset.TargetModifiedAt < 0 || info.Size() != asset.TargetSize || info.ModTime().UnixNano() != asset.TargetModifiedAt {
@@ -193,6 +197,8 @@ func (s *Service) RetryTVArtworkIndex(ctx context.Context, id string) (TVArtwork
 			_ = s.repo.SetTVArtworkPlanIndexState(ctx, plan.ID, plan.IndexState, plan.IndexError)
 			return plan, errors.New(detail)
 		}
+	}
+	for _, asset := range plan.Assets {
 		if err := s.repo.SetTVArtworkAsset(ctx, asset, plan.ShowID); err != nil {
 			plan.IndexState, plan.IndexError, plan.Retryable = "pending", err.Error(), true
 			_ = s.repo.SetTVArtworkPlanIndexState(ctx, plan.ID, plan.IndexState, plan.IndexError)

@@ -81,10 +81,18 @@ export async function retryNfoIndex(previous: NfoWriteOutcome, item: NfoResult, 
     result = write?.results?.find(row => row.planId === item.planId)
       ?? { ...item, indexState: 'pending', indexError: error instanceof Error ? error.message : undefined }
   }
-  return withIndexState({
+  const next = {
     ...previous,
     results: previous.results.map(row => row === item ? result : row),
-  })
+  }
+  // The retry endpoint is authoritative for this committed index update.
+  // Carry its settled state upward before deriving aggregate state so a
+  // single-result movie write cannot remain stuck at the previous pending value.
+  if (result.indexState === 'updated') {
+    next.indexState = 'updated'
+    next.indexError = undefined
+  }
+  return withIndexState(next)
 }
 
 export function useNfoWrite(csrf: () => string, reportWrite?: ReportWrite) {
