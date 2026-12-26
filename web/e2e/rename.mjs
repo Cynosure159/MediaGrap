@@ -110,7 +110,7 @@ test('Preview all episode files, preserve multi-episode coverage and IDs across 
   assert.deepEqual(errors, [])
 })
 
-test('Folder moves list their contents and a late preview stays with the selected movie', { timeout: 60_000 }, async t => {
+test('Movie folder previews list their contents and reject stale selections and files', { timeout: 60_000 }, async t => {
   const { page, media, api, errors } = await startLibrary(t, fixture)
   const { items } = await api('media')
   const north = items.find(film => film.relativePath === 'Before/North.mkv')
@@ -150,5 +150,19 @@ test('Folder moves list their contents and a late preview stays with the selecte
   assert.deepEqual(applies, [])
   assert.deepEqual(readdirSync(media).sort(), ['Before', 'Dawn'])
   assert.equal(readFileSync(join(media, 'Before', 'North.mkv'), 'utf8'), 'North.mkv')
+
+  await preview('Before/River')
+  const folder = join(media, 'Before')
+  const names = readdirSync(folder).sort()
+  const subtitle = join(folder, 'South.en.srt')
+  writeFileSync(subtitle, 'Edited after preview')
+  await confirm.click()
+  await page.locator('.plan-warning', { hasText: 'Source files changed' }).waitFor()
+  assert.equal(await rows.filter({ hasText: 'South.en.srt' }).locator('.file-result').textContent(), 'Failed')
+  assert.equal(await rows.filter({ hasText: 'South.mp4' }).locator('.file-result').textContent(), 'Skipped')
+  assert.equal(await confirm.count(), 0)
+  assert.equal(applies.length, 1)
+  assert.deepEqual(readdirSync(folder).sort(), names)
+  assert.equal(readFileSync(subtitle, 'utf8'), 'Edited after preview')
   assert.deepEqual(errors, [])
 })
