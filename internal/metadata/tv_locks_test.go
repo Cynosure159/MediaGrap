@@ -63,3 +63,21 @@ func TestTVSeasonJobHonorsLockedEpisodes(t *testing.T) {
 		t.Fatalf("locked episode NFO used provider data: %s", data)
 	}
 }
+
+func TestTVDirectEditHonorsLockedShowFields(t *testing.T) {
+	batch, _, db, _ := newTVBatchFixture(t, 1)
+	service := batch.metadata
+	if _, err := service.SaveTV(t.Context(), TVRecord{ShowID: 1, Provider: "tmdb", ProviderID: "42", Title: "Saved title", Overview: "Saved plot", LockedFields: []string{"title", "overview"}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := service.repo.SaveTVEdit(t.Context(), TVEdit{ShowID: 1, Kind: "show", Title: "Direct title", Overview: "Direct plot"}, TVRecord{ShowID: 1, Provider: "tmdb", ProviderID: "42", Title: "Direct title", Overview: "Direct plot"}); err != nil {
+		t.Fatal(err)
+	}
+	var title, overview string
+	if err := db.QueryRow(`SELECT title,overview FROM tv_metadata WHERE show_id=1`).Scan(&title, &overview); err != nil {
+		t.Fatal(err)
+	}
+	if title != "Saved title" || overview != "Saved plot" {
+		t.Fatalf("direct edit bypassed TV locks: %q %q", title, overview)
+	}
+}

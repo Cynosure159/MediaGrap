@@ -125,6 +125,10 @@ type tvBatchTargetSnapshot struct {
 	TargetPath    string            `json:"targetPath"`
 	Before        tvFingerprint     `json:"before"`
 	Directories   map[string]string `json:"directories"`
+	// MetadataBaseline freezes the saved TV scope used to render an NFO. It is
+	// checked again immediately before publication so an external season or
+	// episode edit cannot be overwritten by a stale batch plan.
+	MetadataBaseline string `json:"metadataBaseline,omitempty"`
 }
 
 type tvBatchShow struct {
@@ -375,8 +379,12 @@ func (s *TVBatchService) expandBatchRequest(ctx context.Context, request TVBatch
 		if err != nil {
 			return err
 		}
+		baseline, err := tvBatchMetadataBaseline(record, kind, season, episode)
+		if err != nil {
+			return err
+		}
 		sn, en := season, episode
-		returnItems := tvBatchResolvedTarget{api: TVBatchPlanTarget{ShowID: show.ID, MediaItemID: mediaID, TargetKind: "nfo", Scope: scope, SeasonNumber: optionalInt(season, kind == "show"), EpisodeNumber: optionalInt(episode, kind == "show" || kind == "season"), TargetPath: target}, snapshot: tvBatchTargetSnapshot{ShowID: show.ID, MediaItemID: mediaID, TargetKind: "nfo", Scope: scope, SeasonNumber: sn, EpisodeNumber: en, TargetPath: target}, content: string(content), contentHash: tvHash(content)}
+		returnItems := tvBatchResolvedTarget{api: TVBatchPlanTarget{ShowID: show.ID, MediaItemID: mediaID, TargetKind: "nfo", Scope: scope, SeasonNumber: optionalInt(season, kind == "show"), EpisodeNumber: optionalInt(episode, kind == "show" || kind == "season"), TargetPath: target}, snapshot: tvBatchTargetSnapshot{ShowID: show.ID, MediaItemID: mediaID, TargetKind: "nfo", Scope: scope, SeasonNumber: sn, EpisodeNumber: en, TargetPath: target, MetadataBaseline: baseline}, content: string(content), contentHash: tvHash(content)}
 		items = append(items, returnItems)
 		return nil
 	}
@@ -441,6 +449,12 @@ func optionalInt(value int, omit bool) *int {
 	v := value
 	return &v
 }
+
+func tvBatchMetadataBaseline(record TVRecord, kind string, season, episode int) (string, error) {
+	edit := TVEdit{ShowID: record.ShowID, Kind: kind, SeasonNumber: season, EpisodeNumber: episode}
+	return tvBaseline(record, edit)
+}
+
 func intValue(value *int, fallback int) int {
 	if value == nil {
 		return fallback
@@ -902,6 +916,7 @@ func (s *TVBatchService) run(ctx context.Context, job jobs.Job, progress func(in
 			return errors.New("TV batch target snapshot unavailable")
 		}
 		t.Directories = targetSnapshot.Directories
+		t.MetadataBaseline = targetSnapshot.MetadataBaseline
 		targets = append(targets, t)
 	}
 	rows.Close()
@@ -942,6 +957,14 @@ type tvBatchStoredTarget struct {
 	TargetKind, AssetKind, Scope, TargetPath, SourceURL, Provider, ProviderAssetID, MimeType, Content, ContentHash, Status string
 	SeasonNumber, EpisodeNumber, Attempt                                                                                   int
 	Directories                                                                                                            map[string]string
+	MetadataBaseline                                                                                                       string
+}
+
+func (t tvBatchStoredTarget) ScopeKind() string {
+	if t.Scope == "show" || t.Scope == "season" || t.Scope == "episode" {
+		return t.Scope
+	}
+	return "show"
 }
 
 func (s *TVBatchService) executeBatchTarget(ctx context.Context, job jobs.Job, snapshot tvBatchSnapshot, target tvBatchStoredTarget) error {
@@ -1012,6 +1035,16 @@ func (s *TVBatchService) validateBatchTarget(ctx context.Context, snapshot tvBat
 	}
 	if !batchDirectoriesMatch(root, target.Directories) {
 		return ErrTVBatchConflict
+	}
+	if target.TargetKind == "nfo" && target.MetadataBaseline != "" {
+		record, err := s.metadata.TVRecord(ctx, snapshot.ShowID)
+		if err != nil {
+			return err
+		}
+		baseline, err := tvBatchMetadataBaseline(record, target.ScopeKind(), target.SeasonNumber, target.EpisodeNumber)
+		if err != nil || baseline != target.MetadataBaseline {
+			return ErrTVBatchConflict
+		}
 	}
 	status, _, _, err := inspectBatchMissing(root, target.TargetPath)
 	if err != nil || status != "executable" {

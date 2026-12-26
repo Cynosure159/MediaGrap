@@ -107,7 +107,7 @@ The browser sends a session and `X-CSRF-Token` with each POST. Both `/api/v1/tv/
 In a movie's **Overview → Edit**, toggle lock icons on title, original title, year, plot, genres, directors, writers, or studios, then choose **Preview write** and confirm with **Save and write NFO**.
 - Locked fields remain editable manually, but are protected from being overwritten when you pick a new TMDb match.
 - Candidate selection honors **saved** locks only (unsaved toggles are ignored until saved).
-- TV field locks are not implemented yet.
+- TV field locks use the same saved-lock rule. Locked TV fields remain protected during provider replacement, scoped synchronization, direct candidate writes, and background jobs. Manual edits keep a locked value until it is unlocked explicitly.
 
 #### API contract
 
@@ -153,7 +153,7 @@ Batch fill uses a separate preview and persisted job flow:
 | `POST /api/v1/tv/batch-jobs/{jobId}/retry-failed` | Requeues only safely failed targets. Successful and `needs_review` targets are never replayed. |
 | `GET /api/v1/tv/batch-jobs/{jobId}/targets/{targetId}/review` | Returns the persisted target result for manual inspection. |
 
-The first batch fills only missing regular NFO and show poster/fanart files. Existing regular files are omitted from the executable range. Symlinks, non-regular targets, read-only directories, unmatched shows, changed targets, and unavailable artwork are shown as conflicts or failures. Cancellation keeps completed writes. A publication or result error whose filesystem effect cannot be classified becomes `needs_review` and exposes a review link. A restart marks in-flight targets `needs_review`; completed targets remain succeeded.
+The first batch fills only missing regular NFO and show poster/fanart files. Existing regular files are omitted from the executable range. Season and episode NFO targets also freeze their saved metadata baseline. If that metadata or the target path changes before publication, the target fails with `target_changed` and requires a new preview. Symlinks, non-regular targets, read-only directories, unmatched shows, and unavailable artwork are shown as conflicts or failures. Cancellation keeps completed writes. A publication or result error whose filesystem effect cannot be classified becomes `needs_review` and exposes a review link. A restart marks in-flight targets `needs_review`; completed targets remain succeeded.
 
 Cancellation uses `POST /api/v1/jobs/{id}/cancel`. Browser session + CSRF are required for all POST calls.
 

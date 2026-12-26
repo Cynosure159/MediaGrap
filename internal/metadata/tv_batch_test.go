@@ -110,6 +110,42 @@ func TestTVBatchPreviewMissingOnlyAndExecute(t *testing.T) {
 	}
 }
 
+func TestTVBatchDetectsSeasonMetadataChangedAfterPreview(t *testing.T) {
+	batch, runner, db, _ := newTVBatchFixture(t, 1)
+	addTVBatchEpisodeMetadata(t, db, 1)
+	plan, err := batch.Preview(t.Context(), []TVBatchTargetRequest{{ShowID: 1, Scope: "episode", EpisodeID: 1, NFO: true}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(plan.Targets) != 1 || plan.Targets[0].Status != "executable" {
+		t.Fatalf("unexpected preview: %+v", plan)
+	}
+	if _, err := db.Exec(`UPDATE tv_episode_metadata SET overview='changed outside batch' WHERE show_id=1 AND season_number=1 AND episode_number=1`); err != nil {
+		t.Fatal(err)
+	}
+	queued, err := batch.Confirm(t.Context(), plan.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`UPDATE jobs SET state='running' WHERE id=?`, queued.Job.ID); err != nil {
+		t.Fatal(err)
+	}
+	job, err := runner.Job(t.Context(), queued.Job.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := batch.run(t.Context(), job, func(int, string) {}); err == nil {
+		t.Fatal("expected changed metadata to block stale batch target")
+	}
+	result, err := batch.Result(t.Context(), queued.Job.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Counts["failed"] != 1 || result.Targets[0].ErrorCode != "target_changed" {
+		t.Fatalf("stale metadata was not reported as target conflict: %+v", result)
+	}
+}
+
 func addTVBatchEpisodeMetadata(t *testing.T, db *sql.DB, count int) {
 	t.Helper()
 	for i := 1; i <= count; i++ {

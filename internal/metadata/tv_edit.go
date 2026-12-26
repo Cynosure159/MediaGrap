@@ -82,7 +82,10 @@ func saveTVEdit(ctx context.Context, db metadataWriter, edit TVEdit, record TVRe
 			record.Provider = "manual"
 		}
 		_, err := db.ExecContext(ctx, insertTVShow+`
-			ON CONFLICT(show_id) DO UPDATE SET title=excluded.title, overview=excluded.overview, updated_at=datetime('now')`,
+			ON CONFLICT(show_id) DO UPDATE SET
+			title=CASE WHEN EXISTS (SELECT 1 FROM json_each(tv_metadata.locked_fields_json) WHERE value='title') THEN tv_metadata.title ELSE excluded.title END,
+			overview=CASE WHEN EXISTS (SELECT 1 FROM json_each(tv_metadata.locked_fields_json) WHERE value='overview') THEN tv_metadata.overview ELSE excluded.overview END,
+			updated_at=datetime('now')`,
 			tvShowArgs(record)...)
 		return err
 	case "season":
