@@ -6,6 +6,7 @@ import type { ScanWorkItem } from '@/api/types'
 
 vi.mock('@/api/library', () => ({
   scanWorkItems: vi.fn(),
+  scanWorkItem: vi.fn(),
   updateScanWorkItem: vi.fn(),
 }))
 
@@ -59,7 +60,7 @@ describe('ScanWorkPanel', () => {
     await flushPromises()
 
     expect(api.scanWorkItems).toHaveBeenCalledWith(
-      expect.objectContaining({ scanId: 7, sourceId: 3, changeType: 'added', reason: 'nfo_missing', limit: 100 }),
+      expect.objectContaining({ scanId: 7, sourceId: 3, changeType: 'added', reason: 'nfo_missing', limit: 50, after: 0 }),
       expect.any(AbortSignal),
     )
     expect(wrapper.text()).toContain('No local NFO')
@@ -71,6 +72,20 @@ describe('ScanWorkPanel', () => {
 
     await wrapper.get('select').setValue('updated')
     expect(wrapper.emitted('updateFilters')?.at(-1)).toEqual([{ sourceId: 3, changeType: 'updated', reason: 'nfo_missing' }])
+  })
+
+  it('loads and renders every item after the first cursor page', async () => {
+    const firstPage = Array.from({ length: 50 }, (_, index) => ({ ...item, id: index + 1, title: `Item ${index + 1}` }))
+    const secondPage = Array.from({ length: 51 }, (_, index) => ({ ...item, id: index + 51, title: `Item ${index + 51}` }))
+    vi.mocked(api.scanWorkItems)
+      .mockResolvedValueOnce({ ...page, items: firstPage, total: 101, nextCursor: 50 })
+      .mockResolvedValueOnce({ ...page, items: secondPage, total: 101, nextCursor: 0 })
+    const wrapper = mount(ScanWorkPanel, { props: { scanId: 7, csrfToken: 'csrf', labels: {} } })
+    await flushPromises()
+
+    expect(api.scanWorkItems).toHaveBeenNthCalledWith(1, expect.objectContaining({ limit: 50, after: 0 }), expect.any(AbortSignal))
+    expect(api.scanWorkItems).toHaveBeenNthCalledWith(2, expect.objectContaining({ limit: 50, after: 50 }), expect.any(AbortSignal))
+    expect(wrapper.findAll('.scan-work-row')).toHaveLength(101)
   })
 
   it('keeps failed and needs-review entries visible and records snooze attempts', async () => {
@@ -86,5 +101,18 @@ describe('ScanWorkPanel', () => {
     await wrapper.find('.scan-work-actions .btn').trigger('click')
     await flushPromises()
     expect(api.updateScanWorkItem).toHaveBeenCalledWith('csrf', 12, 'snoozed')
+  })
+
+  it('shows missing detail without opening a media route', async () => {
+    const missing = { ...item, id: 19, mediaItemId: 42, changeType: 'missing' as const, reasons: ['missing' as const], missing: true, nextAction: 'verify_source', relativePath: 'Lost.mkv' }
+    vi.mocked(api.scanWorkItem).mockResolvedValue(missing)
+    const wrapper = mount(ScanWorkPanel, {
+      props: { scanId: 7, selectedItemId: 19, csrfToken: 'csrf', labels: { scanWorkMissingEyebrow: 'MISSING MEDIA' } },
+    })
+    await flushPromises()
+
+    expect(api.scanWorkItem).toHaveBeenCalledWith(19, expect.any(AbortSignal))
+    expect(wrapper.find('.scan-work-missing-detail').exists()).toBe(true)
+    expect(wrapper.text()).toContain('Lost.mkv')
   })
 })

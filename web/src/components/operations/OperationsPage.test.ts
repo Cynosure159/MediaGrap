@@ -138,4 +138,44 @@ describe('OperationsPage lifecycle', () => {
     expect(router.currentRoute.value.fullPath).toBe('/movies?movie=42&todo=11&todoScan=7&todoSource=3&todoChange=added&todoReason=nfo_missing&tab=nfo')
     wrapper.unmount()
   })
+
+  it('keeps missing items in the task result route for detail display', async () => {
+    await router.push('/jobs?scan=7&sourceId=3&changeType=missing')
+    vi.mocked(api.jobs).mockResolvedValue({ items: [] })
+    vi.mocked(api.auditEntries).mockResolvedValue({ items: [] })
+    vi.mocked(api.operationsStatus).mockResolvedValue(status)
+    const wrapper = mount(OperationsPage, {
+      props: { csrfToken: 'csrf', labels: {} },
+      global: {
+        plugins: [router],
+        stubs: {
+          JobCenter: true,
+          AuditCenter: true,
+          SystemStatusPanel: true,
+          ScanWorkPanel: { name: 'ScanWorkPanel', emits: ['open'], template: '<div />' },
+        },
+      },
+    })
+    await flushPromises()
+    wrapper.getComponent({ name: 'ScanWorkPanel' }).vm.$emit('open', {
+      id: 17,
+      scanId: 7,
+      sourceId: 3,
+      mediaItemId: 42,
+      changeType: 'missing',
+      reasons: ['missing'],
+      affectedFiles: ['Lost.mkv'],
+      nextAction: 'verify_source',
+      status: 'pending',
+      attempt: 0,
+      title: 'Lost movie',
+      relativePath: 'Lost.mkv',
+      missing: true,
+      createdAt: '',
+      updatedAt: '',
+    })
+    await flushPromises()
+    expect(router.currentRoute.value.fullPath).toBe('/jobs?scan=7&sourceId=3&changeType=missing&work=17')
+    wrapper.unmount()
+  })
 })

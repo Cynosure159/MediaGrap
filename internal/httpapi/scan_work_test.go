@@ -65,6 +65,18 @@ func TestScanWorkItemEndpointsFilterAndAdvanceStatus(t *testing.T) {
 	if bad.Code != http.StatusBadRequest {
 		t.Fatalf("invalid reason status %d", bad.Code)
 	}
+	bad = tc.doRequest(httpTestRequest(http.MethodGet, "/api/v1/jobs/9/scan-work-items?sort=bad"), true, false)
+	if bad.Code != http.StatusBadRequest || !strings.Contains(bad.Body.String(), `"code":"invalid_scan_work_filter"`) {
+		t.Fatalf("invalid job sort response %d: %s", bad.Code, bad.Body.String())
+	}
+	bad = tc.doRequest(httpTestRequest(http.MethodGet, "/api/v1/scan-work-items/summary?status=bad"), true, false)
+	if bad.Code != http.StatusBadRequest || !strings.Contains(bad.Body.String(), `"code":"invalid_scan_work_filter"`) {
+		t.Fatalf("invalid summary filter response %d: %s", bad.Code, bad.Body.String())
+	}
+	detail := tc.doRequest(httpTestRequest(http.MethodGet, "/api/v1/scan-work-items/11"), true, false)
+	if detail.Code != http.StatusOK || !strings.Contains(detail.Body.String(), `"id":11`) {
+		t.Fatalf("scan work detail response %d: %s", detail.Code, detail.Body.String())
+	}
 }
 
 func httpTestRequest(method, path string) *http.Request {

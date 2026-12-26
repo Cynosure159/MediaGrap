@@ -20,6 +20,7 @@ const (
 )
 
 var ErrScanWorkItemNotFound = errors.New("scan work item not found")
+var ErrInvalidScanWorkFilter = errors.New("invalid scan work filter")
 
 const (
 	ScanWorkReasonUnmatched   = "unmatched"
@@ -46,6 +47,8 @@ type ScanWorkItem struct {
 	Title         string   `json:"title"`
 	RelativePath  string   `json:"relativePath"`
 	Missing       bool     `json:"missing"`
+	MediaKind     string   `json:"mediaKind"`
+	Scope         string   `json:"scope"`
 	CreatedAt     string   `json:"createdAt"`
 	UpdatedAt     string   `json:"updatedAt"`
 	CompletedAt   string   `json:"completedAt,omitempty"`
@@ -59,6 +62,7 @@ type ScanWorkFilters struct {
 	Status     string
 	After      int64
 	Limit      int
+	Sort       string
 }
 
 type ScanWorkPage struct {
@@ -103,14 +107,18 @@ func (s *Service) recordScanWorkItems(ctx context.Context, scanID, sourceID int6
 		if changeType == "" {
 			continue
 		}
-		if err := s.insertScanWorkItem(ctx, tx, scanID, sourceID, candidate.id, changeType, candidate.nfoPresent, candidate.nfoState, candidate.relative, candidate.assets); err != nil {
+		nfoPresent := candidate.nfoPresent
+		if candidate.tv != nil {
+			nfoPresent = candidate.episodeNFOPresent
+		}
+		if err := s.insertScanWorkItem(ctx, tx, scanID, sourceID, candidate.id, changeType, nfoPresent, candidate.nfoState, candidate.relative, candidate.assets, candidate.nfoFiles); err != nil {
 			return err
 		}
 	}
 	return tx.Commit()
 }
 
-func (s *Service) insertScanWorkItem(ctx context.Context, tx *sql.Tx, scanID, sourceID, mediaID int64, changeType string, nfoPresent bool, nfoState, relative string, assets []Sidecar) error {
+func (s *Service) insertScanWorkItem(ctx context.Context, tx *sql.Tx, scanID, sourceID, mediaID int64, changeType string, nfoPresent bool, nfoState, relative string, assets []Sidecar, nfoFiles []string) error {
 	reasons, nextAction, err := scanWorkReasons(ctx, tx, mediaID, nfoPresent, nfoState)
 	if err != nil {
 		return err
@@ -119,7 +127,7 @@ func (s *Service) insertScanWorkItem(ctx context.Context, tx *sql.Tx, scanID, so
 	if err != nil {
 		return err
 	}
-	files := affectedScanFiles(relative, assets)
+	files := affectedScanFiles(relative, assets, nfoFiles...)
 	reasonsJSON, err := json.Marshal(reasons)
 	if err != nil {
 		return err
@@ -202,7 +210,7 @@ func (s *Service) insertMissingScanWorkItems(ctx context.Context, tx *sql.Tx, sc
 		return int(removed), nil
 	}
 	for _, item := range missing {
-		if err := s.insertScanWorkItem(ctx, tx, scanID, sourceID, item.id, "missing", true, "unknown", item.relative, item.assets); err != nil {
+		if err := s.insertScanWorkItem(ctx, tx, scanID, sourceID, item.id, "missing", true, "unknown", item.relative, item.assets, nil); err != nil {
 			return 0, err
 		}
 		if _, err := tx.ExecContext(ctx, `UPDATE scan_work_items SET reasons_json='["missing"]',next_action='verify_source',status='pending',updated_at=datetime('now'),completed_at=NULL WHERE scan_job_id=? AND media_item_id=? AND change_type='missing'`, scanID, item.id); err != nil {
@@ -213,12 +221,24 @@ func (s *Service) insertMissingScanWorkItems(ctx context.Context, tx *sql.Tx, sc
 }
 
 func scanWorkReasons(ctx context.Context, tx *sql.Tx, mediaID int64, nfoPresent bool, nfoState string) ([]string, string, error) {
-	var provider, title string
-	if err := tx.QueryRowContext(ctx, `SELECT COALESCE(provider,''),COALESCE(title,'') FROM media_metadata WHERE media_item_id=?`, mediaID).Scan(&provider, &title); err != nil && !errors.Is(err, sql.ErrNoRows) {
+	var matched bool
+	if err := tx.QueryRowContext(ctx, `SELECT CASE WHEN
+		EXISTS(SELECT 1 FROM media_metadata WHERE media_item_id=? AND (TRIM(COALESCE(provider,''))<>'' OR TRIM(COALESCE(title,''))<>''))
+		OR EXISTS(
+			SELECT 1
+			FROM tv_episodes e
+			LEFT JOIN tv_metadata tm ON tm.show_id=e.show_id
+			LEFT JOIN tv_episode_metadata em ON em.show_id=e.show_id
+				AND em.season_number=e.season_number
+				AND em.episode_number BETWEEN e.episode_start AND e.episode_end
+			WHERE e.media_item_id=? AND (
+				TRIM(COALESCE(tm.provider,''))<>'' OR TRIM(COALESCE(tm.title,''))<>'' OR TRIM(COALESCE(em.title,''))<>''
+			)
+		) THEN 1 ELSE 0 END`, mediaID, mediaID).Scan(&matched); err != nil {
 		return nil, "", err
 	}
 	reasons := make([]string, 0, 3)
-	if strings.TrimSpace(provider) == "" && strings.TrimSpace(title) == "" {
+	if !matched {
 		reasons = append(reasons, ScanWorkReasonUnmatched)
 	}
 	if !nfoPresent {
@@ -267,8 +287,8 @@ func scanWorkTargetForMedia(ctx context.Context, tx *sql.Tx, mediaID int64) (sca
 	return target, nil
 }
 
-func affectedScanFiles(relative string, assets []Sidecar) []string {
-	files := make([]string, 0, len(assets)+1)
+func affectedScanFiles(relative string, assets []Sidecar, extra ...string) []string {
+	files := make([]string, 0, len(assets)+len(extra)+1)
 	seen := map[string]struct{}{}
 	appendFile := func(path string) {
 		if path == "" {
@@ -285,6 +305,9 @@ func affectedScanFiles(relative string, assets []Sidecar) []string {
 	for _, asset := range assets {
 		appendFile(asset.RelativePath)
 	}
+	for _, path := range extra {
+		appendFile(path)
+	}
 	return files
 }
 
@@ -298,13 +321,23 @@ func (s *Service) ListScanWorkItems(ctx context.Context, filters ScanWorkFilters
 	if err != nil {
 		return ScanWorkPage{}, err
 	}
+	countFilters := filters
+	countFilters.After = 0
+	countWhere, countArgs, err := scanWorkWhere(countFilters)
+	if err != nil {
+		return ScanWorkPage{}, err
+	}
 	limit := filters.Limit
 	if limit < 1 || limit > 100 {
 		limit = 50
 	}
 	var total int
-	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM scan_work_items w `+where, args...).Scan(&total); err != nil {
+	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM scan_work_items w `+countWhere, countArgs...).Scan(&total); err != nil {
 		return ScanWorkPage{}, fmt.Errorf("count scan work items: %w", err)
+	}
+	order := "w.id ASC"
+	if filters.Sort == "id_desc" {
+		order = "w.id DESC"
 	}
 	rows, err := s.db.QueryContext(ctx, `SELECT w.id,w.scan_job_id,w.source_id,w.media_item_id,w.show_id,w.episode_id,w.season_number,
 		w.change_type,w.reasons_json,w.affected_files_json,w.next_action,w.status,w.attempt,w.created_at,w.updated_at,
@@ -312,7 +345,7 @@ func (s *Service) ListScanWorkItems(ctx context.Context, filters ScanWorkFilters
 		FROM scan_work_items w
 		LEFT JOIN media_items m ON m.id=w.media_item_id
 		LEFT JOIN media_metadata meta ON meta.media_item_id=m.id
-		`+where+` ORDER BY w.id LIMIT ?`, append(args, limit)...)
+		`+where+` ORDER BY `+order+` LIMIT ?`, append(args, limit)...)
 	if err != nil {
 		return ScanWorkPage{}, fmt.Errorf("list scan work items: %w", err)
 	}
@@ -332,11 +365,32 @@ func (s *Service) ListScanWorkItems(ctx context.Context, filters ScanWorkFilters
 	if len(items) == limit {
 		page.NextCursor = items[len(items)-1].ID
 	}
-	page.Summary, err = s.scanWorkSummary(ctx, where, args)
+	page.Summary, err = s.scanWorkSummary(ctx, countWhere, countArgs)
 	if err != nil {
 		return ScanWorkPage{}, err
 	}
 	return page, nil
+}
+
+func (s *Service) GetScanWorkItem(ctx context.Context, id int64) (ScanWorkItem, error) {
+	if id < 1 {
+		return ScanWorkItem{}, ErrScanWorkItemNotFound
+	}
+	row := s.db.QueryRowContext(ctx, `SELECT w.id,w.scan_job_id,w.source_id,w.media_item_id,w.show_id,w.episode_id,w.season_number,
+		w.change_type,w.reasons_json,w.affected_files_json,w.next_action,w.status,w.attempt,w.created_at,w.updated_at,
+		COALESCE(w.completed_at,''),COALESCE(NULLIF(meta.title,''),m.title_hint,''),COALESCE(m.relative_path,''),COALESCE(m.missing,0)
+		FROM scan_work_items w
+		LEFT JOIN media_items m ON m.id=w.media_item_id
+		LEFT JOIN media_metadata meta ON meta.media_item_id=m.id
+		WHERE w.id=?`, id)
+	item, err := scanScanWorkItem(row)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ScanWorkItem{}, ErrScanWorkItemNotFound
+	}
+	if err != nil {
+		return ScanWorkItem{}, fmt.Errorf("scan work item: %w", err)
+	}
+	return item, nil
 }
 
 func (s *Service) ScanWorkSummary(ctx context.Context, filters ScanWorkFilters) (ScanWorkSummary, error) {
@@ -399,14 +453,14 @@ func scanWorkWhere(filters ScanWorkFilters) (string, []any, error) {
 	args := make([]any, 0, 6)
 	if filters.ScanID != nil {
 		if *filters.ScanID < 1 {
-			return "", nil, errors.New("scan id must be positive")
+			return "", nil, invalidScanWorkFilter("scan id must be positive")
 		}
 		clauses = append(clauses, "w.scan_job_id=?")
 		args = append(args, *filters.ScanID)
 	}
 	if filters.SourceID != nil {
 		if *filters.SourceID < 1 {
-			return "", nil, errors.New("source id must be positive")
+			return "", nil, invalidScanWorkFilter("source id must be positive")
 		}
 		clauses = append(clauses, "w.source_id=?")
 		args = append(args, *filters.SourceID)
@@ -417,7 +471,7 @@ func scanWorkWhere(filters ScanWorkFilters) (string, []any, error) {
 			clauses = append(clauses, "w.change_type=?")
 			args = append(args, filters.ChangeType)
 		default:
-			return "", nil, errors.New("invalid scan work item change type")
+			return "", nil, invalidScanWorkFilter("invalid scan work item change type")
 		}
 	}
 	if filters.Reason != "" {
@@ -426,7 +480,7 @@ func scanWorkWhere(filters ScanWorkFilters) (string, []any, error) {
 			clauses = append(clauses, "EXISTS(SELECT 1 FROM json_each(w.reasons_json) WHERE value=?)")
 			args = append(args, filters.Reason)
 		default:
-			return "", nil, errors.New("invalid scan work item reason")
+			return "", nil, invalidScanWorkFilter("invalid scan work item reason")
 		}
 	}
 	switch filters.Status {
@@ -437,16 +491,29 @@ func scanWorkWhere(filters ScanWorkFilters) (string, []any, error) {
 		clauses = append(clauses, "w.status=?")
 		args = append(args, filters.Status)
 	default:
-		return "", nil, errors.New("invalid scan work item status")
+		return "", nil, invalidScanWorkFilter("invalid scan work item status")
+	}
+	switch filters.Sort {
+	case "", "id", "id_asc", "id_desc":
+	default:
+		return "", nil, invalidScanWorkFilter("invalid scan work item sort")
 	}
 	if filters.After < 0 {
-		return "", nil, errors.New("scan work item cursor must be non-negative")
+		return "", nil, invalidScanWorkFilter("scan work item cursor must be non-negative")
 	}
 	if filters.After > 0 {
-		clauses = append(clauses, "w.id>? ")
+		if filters.Sort == "id_desc" {
+			clauses = append(clauses, "w.id<?")
+		} else {
+			clauses = append(clauses, "w.id>? ")
+		}
 		args = append(args, filters.After)
 	}
 	return "WHERE " + strings.Join(clauses, " AND "), args, nil
+}
+
+func invalidScanWorkFilter(message string) error {
+	return fmt.Errorf("%w: %s", ErrInvalidScanWorkFilter, message)
 }
 
 func scanScanWorkItem(row interface{ Scan(...any) error }) (ScanWorkItem, error) {
@@ -461,12 +528,18 @@ func scanScanWorkItem(row interface{ Scan(...any) error }) (ScanWorkItem, error)
 	}
 	if mediaID.Valid {
 		item.MediaItemID = &mediaID.Int64
+		item.MediaKind = "movie"
+		item.Scope = "movie"
 	}
 	if showID.Valid {
 		item.ShowID = &showID.Int64
+		item.MediaKind = "tv"
+		item.Scope = "show"
 	}
 	if episodeID.Valid {
 		item.EpisodeID = &episodeID.Int64
+		item.MediaKind = "tv"
+		item.Scope = "episode"
 	}
 	if season.Valid {
 		value := int(season.Int64)

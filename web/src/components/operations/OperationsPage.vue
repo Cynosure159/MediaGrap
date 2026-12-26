@@ -18,11 +18,13 @@ const workContext = computed(() => {
   const scan = Number(query.scan)
   if (!Number.isSafeInteger(scan) || scan < 1) return null
   const source = Number(query.sourceId)
+  const work = Number(query.work)
   return {
     scanId: scan,
     sourceId: Number.isSafeInteger(source) && source > 0 ? source : undefined,
     changeType: query.changeType ? String(query.changeType) : undefined,
     reason: query.reason ? String(query.reason) : undefined,
+    selectedItemId: Number.isSafeInteger(work) && work > 0 ? work : undefined,
   }
 })
 
@@ -55,6 +57,16 @@ function updateWorkFilters(filters: { sourceId?: number; changeType?: string; re
 }
 
 function openWorkItem(item: ScanWorkItem) {
+  if (item.missing) {
+    void router.push({ name: 'jobs', query: {
+      scan: String(item.scanId),
+      ...(item.sourceId ? { sourceId: String(item.sourceId) } : {}),
+      ...(item.changeType ? { changeType: item.changeType } : {}),
+      ...(workContext.value?.reason ? { reason: workContext.value.reason } : {}),
+      work: String(item.id),
+    } })
+    return
+  }
   const tab = item.nextAction === 'inspect_nfo' || item.nextAction === 'write_nfo' ? 'nfo' : item.nextAction === 'review_write' ? 'files' : 'overview'
   const taskQuery = {
     todo: String(item.id),
@@ -155,6 +167,7 @@ onUnmounted(() => {
               :source-id="workContext.sourceId"
               :change-type="workContext.changeType"
               :reason="workContext.reason"
+              :selected-item-id="workContext.selectedItemId"
               :csrf-token="props.csrfToken"
               :labels="labels"
               @update-filters="updateWorkFilters"

@@ -39,7 +39,8 @@ describe('TodoContextBar', () => {
 
     expect(api.updateScanWorkItem).toHaveBeenCalledWith('csrf', 11, 'completed')
     expect(api.scanWorkItems).toHaveBeenLastCalledWith(
-      expect.objectContaining({ scanId: 7, sourceId: 3, changeType: 'added', reason: 'nfo_missing', limit: 100 }),
+      expect.objectContaining({ scanId: 7, sourceId: 3, changeType: 'added', reason: 'nfo_missing', limit: 50, after: 0 }),
+      undefined,
     )
     expect(router.currentRoute.value.name).toBe('movies')
     expect(router.currentRoute.value.query).toMatchObject({ movie: '43', todo: '12', todoScan: '7', todoSource: '3', todoReason: 'nfo_missing', todoChange: 'added' })

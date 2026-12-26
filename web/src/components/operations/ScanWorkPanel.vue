@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { onBeforeUnmount, shallowRef, watch } from 'vue'
 import * as api from '@/api/library'
+import { loadAllScanWorkItems } from '@/composables/useScanWorkItems'
 import type { ScanWorkItem, ScanWorkStatus } from '@/api/types'
 
 const props = defineProps<{
@@ -8,6 +9,7 @@ const props = defineProps<{
   sourceId?: number
   changeType?: string
   reason?: string
+  selectedItemId?: number
   csrfToken: string
   labels: Record<string, string>
 }>()
@@ -21,6 +23,7 @@ const items = shallowRef<ScanWorkItem[]>([])
 const summary = shallowRef<api.ScanWorkSummary>({ actionable: 0, byReason: {}, byChangeType: {} })
 const loading = shallowRef(false)
 const error = shallowRef<string | null>(null)
+const selectedItem = shallowRef<ScanWorkItem | null>(null)
 const sourceInput = shallowRef(props.sourceId ? String(props.sourceId) : '')
 let generation = 0
 let controller: AbortController | undefined
@@ -57,16 +60,19 @@ async function load() {
   loading.value = true
   error.value = null
   try {
-    const result = await api.scanWorkItems({
+    const result = await loadAllScanWorkItems({
       scanId: props.scanId,
       sourceId: props.sourceId,
       changeType: props.changeType,
       reason: props.reason,
-      limit: 100,
     }, controller.signal)
     if (current !== generation) return
     items.value = result.items
     summary.value = result.summary
+    selectedItem.value = props.selectedItemId
+      ? await api.scanWorkItem(props.selectedItemId, controller.signal)
+      : null
+    if (current !== generation) return
   } catch (caught) {
     if (current === generation && !(caught instanceof DOMException && caught.name === 'AbortError')) {
       error.value = caught instanceof Error ? caught.message : label('scanWorkLoadFailed', 'Unable to load scan results')
@@ -85,7 +91,7 @@ async function setStatus(item: ScanWorkItem, status: ScanWorkStatus) {
   }
 }
 
-watch(() => [props.scanId, props.sourceId, props.changeType, props.reason], load, { immediate: true })
+watch(() => [props.scanId, props.sourceId, props.changeType, props.reason, props.selectedItemId], load, { immediate: true })
 watch(() => props.sourceId, value => { sourceInput.value = value ? String(value) : '' })
 onBeforeUnmount(() => { generation++; controller?.abort() })
 </script>
@@ -120,6 +126,15 @@ onBeforeUnmount(() => { generation++; controller?.abort() })
         </select>
       </label>
     </div>
+
+    <article v-if="selectedItem?.missing" class="scan-work-missing-detail" :aria-label="labels.scanWorkMissingDetail || 'Missing item details'">
+      <p class="eyebrow">{{ labels.scanWorkMissingEyebrow || 'MISSING MEDIA' }}</p>
+      <h4>{{ selectedItem.title || selectedItem.relativePath }}</h4>
+      <p class="scan-work-path font-code">{{ selectedItem.relativePath || labels.scanWorkMissingPath || 'Path unavailable' }}</p>
+      <p>{{ labels.scanWorkMissingScope || 'Scope' }} · {{ selectedItem.mediaKind || 'media' }} / {{ selectedItem.scope || 'item' }}</p>
+      <p class="scan-work-files font-code">{{ labels.scanWorkFiles || 'Files' }} · {{ selectedItem.affectedFiles.join(' · ') || labels.scanWorkMissingFiles || 'No indexed sidecars' }}</p>
+      <p class="scan-work-next">{{ labels.scanWorkNext || 'Next' }} · {{ label(`scanAction_${selectedItem.nextAction}`, selectedItem.nextAction) }}</p>
+    </article>
 
     <p v-if="error" class="scan-work-error" role="alert">{{ error }}</p>
     <p v-else-if="loading" class="scan-work-empty">{{ labels.loading || 'Loading…' }}</p>
@@ -171,6 +186,9 @@ onBeforeUnmount(() => { generation++; controller?.abort() })
 .scan-work-status--failed, .scan-work-status--needs_review { color: var(--error); }
 .scan-work-empty, .scan-work-error { margin: 0; padding: 28px 18px; color: var(--on-surface-variant); font-size: 12px; }
 .scan-work-error { color: var(--error); }
+.scan-work-missing-detail { margin: 14px 18px; padding: 12px 14px; color: var(--on-surface-variant); background: var(--surface-container-high); border: 1px solid var(--outline-variant); border-radius: 6px; font-size: 12px; }
+.scan-work-missing-detail h4 { margin: 4px 0; color: var(--on-surface); font-size: 14px; }
+.scan-work-missing-detail p { margin: 5px 0; }
 @media (max-width: 600px) {
   .scan-work-row { grid-template-columns: 1fr; padding: 12px 14px; }
   .scan-work-actions { justify-content: flex-end; }

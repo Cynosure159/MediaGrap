@@ -47,6 +47,7 @@ type LibraryService interface {
 	JobEventsAfter(ctx context.Context, cursor int64, limit int) ([]library.JobEvent, error)
 	LatestJobEventID(ctx context.Context) (int64, error)
 	ListScanWorkItems(ctx context.Context, filters library.ScanWorkFilters) (library.ScanWorkPage, error)
+	GetScanWorkItem(ctx context.Context, id int64) (library.ScanWorkItem, error)
 	ScanWorkSummary(ctx context.Context, filters library.ScanWorkFilters) (library.ScanWorkSummary, error)
 	UpdateScanWorkItem(ctx context.Context, id int64, status string) (library.ScanWorkItem, error)
 	ListMedia(ctx context.Context, query string, page, pageSize int, options ...library.CatalogOptions) (library.Page, error)

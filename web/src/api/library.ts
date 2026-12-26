@@ -34,6 +34,7 @@ import type {
   ConnectionTest,
   RenamePlan,
   ScanWorkPage,
+  ScanWorkItem,
   ScanWorkSummary,
   ScanWorkStatus,
 } from "./types";
@@ -608,6 +609,9 @@ export const scanWorkItems = (filters: {
   const query = params.toString();
   return request<ScanWorkPage>(`/api/v1/scan-work-items${query ? `?${query}` : ""}`, { signal });
 };
+
+export const scanWorkItem = (id: number, signal?: AbortSignal) =>
+  request<ScanWorkItem>(`/api/v1/scan-work-items/${id}`, { signal });
 
 export const scanWorkSummary = (filters: {
   scanId?: number;

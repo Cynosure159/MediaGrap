@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { onBeforeUnmount, shallowRef, watch } from 'vue'
 import * as api from '@/api/library'
+import { loadAllScanWorkItems } from '@/composables/useScanWorkItems'
 import { router } from '@/router'
 import type { ScanWorkItem, ScanWorkStatus } from '@/api/types'
 
@@ -29,7 +30,7 @@ function reasonLabel(reason: string): string {
 
 async function load() {
   try {
-    const result = await api.scanWorkItems({ scanId: props.scanId, sourceId: props.sourceId ?? undefined, changeType: props.changeType, reason: props.reason, status: 'all', limit: 100 })
+    const result = await loadAllScanWorkItems({ scanId: props.scanId, sourceId: props.sourceId ?? undefined, changeType: props.changeType, reason: props.reason, status: 'all' })
     if (!disposed) item.value = result.items.find(candidate => candidate.id === props.workItemId) || null
   } catch (caught) {
     if (!disposed) error.value = caught instanceof Error ? caught.message : label('scanWorkLoadFailed', 'Unable to load this task result')
@@ -60,7 +61,7 @@ async function advance(status: ScanWorkStatus) {
   try {
     await api.updateScanWorkItem(props.csrfToken, item.value.id, status)
     if (status === 'completed' || status === 'snoozed' || status === 'ignored') {
-      const next = await api.scanWorkItems({ scanId: props.scanId, sourceId: props.sourceId ?? undefined, changeType: props.changeType, reason: props.reason, limit: 100 })
+      const next = await loadAllScanWorkItems({ scanId: props.scanId, sourceId: props.sourceId ?? undefined, changeType: props.changeType, reason: props.reason })
       const candidate = next.items[0]
       const target = candidate ? targetQuery(candidate) : null
       if (target) {

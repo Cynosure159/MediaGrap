@@ -188,6 +188,7 @@ func NewServer(
 	// Jobs
 	mux.HandleFunc("GET /api/v1/scan-work-items", application.listScanWorkItems)
 	mux.HandleFunc("GET /api/v1/scan-work-items/summary", application.scanWorkSummary)
+	mux.HandleFunc("GET /api/v1/scan-work-items/{id}", application.getScanWorkItem)
 	mux.HandleFunc("POST /api/v1/scan-work-items/{id}/status", application.updateScanWorkItem)
 	mux.HandleFunc("PUT /api/v1/scan-work-items/{id}/status", application.updateScanWorkItem)
 	mux.HandleFunc("GET /api/v1/jobs/{id}/scan-work-items", application.listJobScanWorkItems)

@@ -11,6 +11,7 @@
     "test:nfo": "node --test e2e/movie-nfo.mjs e2e/tv-edit.mjs",
     "test:rename": "node --test e2e/rename.mjs",
     "test:source-discovery": "node --test e2e/source-discovery.mjs",
+    "test:scan-work": "node --test e2e/scan-work.mjs",
     "test:tv-edit": "node --test e2e/tv-edit.mjs",
     "test:versions": "node --test e2e/version-compare.mjs",
     "typecheck": "vue-tsc --build"

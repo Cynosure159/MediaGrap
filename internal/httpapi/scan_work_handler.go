@@ -20,7 +20,7 @@ func (s *server) listScanWorkItems(w http.ResponseWriter, r *http.Request) {
 	}
 	page, err := s.library.ListScanWorkItems(r.Context(), filters)
 	if err != nil {
-		if strings.Contains(err.Error(), "invalid scan work item") || strings.Contains(err.Error(), "cursor") {
+		if errors.Is(err, library.ErrInvalidScanWorkFilter) {
 			writeError(w, http.StatusBadRequest, "invalid_scan_work_filter", err.Error())
 			return
 		}
@@ -48,6 +48,10 @@ func (s *server) listJobScanWorkItems(w http.ResponseWriter, r *http.Request) {
 	filters.ScanID = &id
 	page, err := s.library.ListScanWorkItems(r.Context(), filters)
 	if err != nil {
+		if errors.Is(err, library.ErrInvalidScanWorkFilter) {
+			writeError(w, http.StatusBadRequest, "invalid_scan_work_filter", err.Error())
+			return
+		}
 		writeError(w, http.StatusInternalServerError, "internal_error", "Unable to list scan work items")
 		return
 	}
@@ -65,10 +69,36 @@ func (s *server) scanWorkSummary(w http.ResponseWriter, r *http.Request) {
 	}
 	summary, err := s.library.ScanWorkSummary(r.Context(), filters)
 	if err != nil {
+		if errors.Is(err, library.ErrInvalidScanWorkFilter) {
+			writeError(w, http.StatusBadRequest, "invalid_scan_work_filter", err.Error())
+			return
+		}
 		writeError(w, http.StatusInternalServerError, "internal_error", "Unable to summarize scan work items")
 		return
 	}
 	writeJSON(w, http.StatusOK, summary)
+}
+
+func (s *server) getScanWorkItem(w http.ResponseWriter, r *http.Request) {
+	if _, ok := s.requireSession(w, r, false); !ok {
+		return
+	}
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil || id < 1 {
+		writeError(w, http.StatusBadRequest, "invalid_scan_work_item", "Invalid scan work item id")
+		return
+	}
+	item, err := s.library.GetScanWorkItem(r.Context(), id)
+	if errors.Is(err, library.ErrScanWorkItemNotFound) {
+		writeError(w, http.StatusNotFound, "scan_work_item_not_found", "Scan work item not found")
+		return
+	}
+	if err != nil {
+		s.logger.Error("scan work item lookup failed", "scan_work_item_id", id, "error", err)
+		writeError(w, http.StatusInternalServerError, "internal_error", "Unable to load scan work item")
+		return
+	}
+	writeJSON(w, http.StatusOK, item)
 }
 
 func (s *server) updateScanWorkItem(w http.ResponseWriter, r *http.Request) {
@@ -138,13 +168,17 @@ func scanWorkFilters(r *http.Request) (library.ScanWorkFilters, error) {
 			return library.ScanWorkFilters{}, errors.New("invalid limit")
 		}
 	}
+	sort := strings.TrimSpace(query.Get("sort"))
+	if sort != "" && sort != "id" && sort != "id_asc" && sort != "id_desc" {
+		return library.ScanWorkFilters{}, errors.New("invalid sort")
+	}
 	changeType := query.Get("changeType")
 	if changeType == "" {
 		changeType = query.Get("change")
 	}
 	return library.ScanWorkFilters{
 		ScanID: scanID, SourceID: sourceID, ChangeType: changeType,
-		Reason: query.Get("reason"), Status: query.Get("status"), After: after, Limit: limit,
+		Reason: query.Get("reason"), Status: query.Get("status"), After: after, Limit: limit, Sort: sort,
 	}, nil
 }
 

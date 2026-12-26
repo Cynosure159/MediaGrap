@@ -403,6 +403,8 @@ export interface ScanWorkItem {
   title: string;
   relativePath: string;
   missing: boolean;
+  mediaKind?: "movie" | "tv" | "";
+  scope?: "movie" | "show" | "episode" | "";
   createdAt: string;
   updatedAt: string;
   completedAt?: string;

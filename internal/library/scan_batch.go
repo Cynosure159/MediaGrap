@@ -25,7 +25,9 @@ type scanCandidate struct {
 	assets                                                       []Sidecar
 	added, restored                                              bool
 	changed, changedOnDisk, classify, hydrate, nfoPresent        bool
+	episodeNFOPresent                                            bool
 	nfoState                                                     string
+	nfoFiles                                                     []string
 	tv                                                           *scanTVEpisode
 }
 
@@ -65,12 +67,30 @@ func prepareScanCandidate(root, path string, entry fs.DirEntry, snapshot directo
 	// Hydration also accepts movie.nfo in a multi-video directory. Include both
 	// candidates even if sidecar attribution does not assign the fallback to us.
 	nh := sha256.New()
-	for _, nfoPath := range []string{strings.TrimSuffix(path, filepath.Ext(path)) + ".nfo", filepath.Join(filepath.Dir(path), "movie.nfo")} {
+	namedNFOPath := strings.TrimSuffix(path, filepath.Ext(path)) + ".nfo"
+	for _, nfoPath := range []string{namedNFOPath, filepath.Join(filepath.Dir(path), "movie.nfo")} {
 		fingerprint, err := scanFileFingerprint(nfoPath)
 		if err != nil {
 			return scanCandidate{}, err
 		}
-		c.nfoPresent = c.nfoPresent || fingerprint != "absent"
+		if fingerprint != "absent" {
+			c.nfoPresent = true
+			if relativeNFO, relativeErr := filepath.Rel(root, nfoPath); relativeErr == nil && filepath.IsLocal(relativeNFO) {
+				seen := false
+				for _, existing := range c.nfoFiles {
+					if existing == relativeNFO {
+						seen = true
+						break
+					}
+				}
+				if !seen {
+					c.nfoFiles = append(c.nfoFiles, relativeNFO)
+				}
+			}
+		}
+		if nfoPath == namedNFOPath && fingerprint != "absent" {
+			c.episodeNFOPresent = true
+		}
 		fmt.Fprintf(nh, "%q:%s\n", filepath.Base(nfoPath), fingerprint)
 	}
 	if c.nfoPresent {
