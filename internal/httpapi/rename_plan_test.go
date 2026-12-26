@@ -57,10 +57,52 @@ func TestRenameScopeAndConfirmation(t *testing.T) {
 	}
 	apply := preview("Show.S00E01.New")
 	post(apply, "", false, http.StatusForbidden)
-	post(apply, "", true, http.StatusAccepted)
+	var job library.Job
+	if err = json.Unmarshal([]byte(post(apply, "", true, http.StatusAccepted)), &job); err != nil {
+		t.Fatal(err)
+	}
 	post(apply, "", true, http.StatusConflict)
+	post(fmt.Sprintf("jobs/%d/cancel", job.ID), "", true, http.StatusOK)
+	post(apply, "", true, http.StatusConflict)
+	post(fmt.Sprintf("jobs/%d/retry", job.ID), "", true, http.StatusConflict)
+	get := httptest.NewRequest(http.MethodGet, "/api/v1/"+strings.TrimSuffix(apply, "/apply"), nil)
+	rec := tc.doRequest(get, true, false)
+	var result library.RenamePlan
+	if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &result) != nil || result.State != "cancelled" || len(result.Items) != 2 {
+		t.Fatalf("cancelled plan: %d %s", rec.Code, rec.Body)
+	}
+	for _, item := range result.Items {
+		if item.Status != "skipped" {
+			t.Fatalf("cancelled row: %+v", item)
+		}
+		if _, err = os.Stat(filepath.Join(tc.mediaRoot, item.CurrentPath)); err != nil {
+			t.Fatal(err)
+		}
+	}
 	var jobs int
 	if err = tc.db.QueryRow("SELECT COUNT(*) FROM jobs WHERE kind='rename_execute'").Scan(&jobs); err != nil || jobs != 1 {
 		t.Fatalf("%d jobs: %v", jobs, err)
+	}
+}
+
+func TestRenameReadOnlyPaths(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root bypasses filesystem write permissions")
+	}
+	for _, dir := range []string{".", "Show/Season 01"} {
+		t.Run(dir, func(t *testing.T) {
+			tc := setupTVJobsHTTP(t)
+			path := filepath.Join(tc.mediaRoot, dir)
+			if err := os.Chmod(path, 0555); err != nil {
+				t.Fatal(err)
+			}
+			defer os.Chmod(path, 0700)
+			rec := tvJobHTTP(t, tc, http.MethodPost, "/api/v1/tv/shows/1/rename-plans", `{"pattern":"New.S01E01E02"}`, true, true, http.StatusCreated)
+			var p library.RenamePlan
+			if err := json.Unmarshal(rec.Body.Bytes(), &p); err != nil || !p.HasConflicts || len(p.Warnings) != 1 || p.Warnings[0] != "read_only" {
+				t.Fatalf("expected only read_only: %s %v", rec.Body, err)
+			}
+			tvJobHTTP(t, tc, http.MethodPost, "/api/v1/rename-plans/"+p.ID+"/apply", "", true, true, http.StatusConflict)
+		})
 	}
 }

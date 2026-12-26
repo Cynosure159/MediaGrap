@@ -24,6 +24,9 @@ func TestRetryRejectsTVSeasonScrape(t *testing.T) {
 
 func TestRetryRejectsRenameExecute(t *testing.T) {
 	s := newTestJobsService(t)
+	if _, err := s.db.Exec("INSERT INTO rename_plans(id,pattern) VALUES('fixture','Title')"); err != nil {
+		t.Fatal(err)
+	}
 	job, err := s.QueuePayload(t.Context(), "rename_execute", nil, []byte(`{"planId":"fixture"}`))
 	if err != nil {
 		t.Fatal(err)

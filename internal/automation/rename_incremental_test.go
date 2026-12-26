@@ -176,3 +176,38 @@ func TestRenameApprovalDoesNotIncludeDirectorySiblings(t *testing.T) {
 		}
 	}
 }
+
+func TestRenameApprovalRejectsChangedSidecarOwner(t *testing.T) {
+	s, token, root := fixture(t)
+	if err := os.WriteFile(filepath.Join(root, "movie.extended.zh-Hans.srt"), []byte("subtitle"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	plan, err := s.Preview(t.Context(), token, "rename", PreviewInput{MediaID: 1, Pattern: "New", IdempotencyKey: "rename-group-change"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	q := approveAndQueue(t, s, token, plan)
+	if err = os.WriteFile(filepath.Join(root, "movie.extended.mp4"), []byte("new video"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err = execute(t, s, q); err == nil {
+		t.Fatal("executed a stale file group")
+	}
+	current, err := s.Plan(t.Context(), token, plan.ID)
+	if err != nil || current.State != "conflicted" {
+		t.Fatalf("plan=%+v err=%v", current, err)
+	}
+	for _, item := range current.Items {
+		if item.State != "failed" || item.ErrorCode != "GROUP_CHANGED" {
+			t.Fatalf("operation was not rejected: %+v", current.Items)
+		}
+	}
+	for _, name := range []string{"movie.mkv", "movie.extended.zh-Hans.srt", "movie.extended.mp4"} {
+		if _, err = os.Stat(filepath.Join(root, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err = os.Stat(filepath.Join(root, "New.mkv")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("stale plan moved video: %v", err)
+	}
+}

@@ -114,7 +114,7 @@ func (s *Service) SetOutboxLimit(limit int) {
 
 var ErrJobNotFound = errors.New("job not found")
 
-var ErrRenameAlreadyActive = errors.New("rename plan is already queued or running")
+var ErrRenameUnavailable = errors.New("rename plan is no longer available or already queued")
 
 var ErrScanAlreadyActive = errors.New("a scan for this source is already queued or running")
 
@@ -132,10 +132,16 @@ func (s *Service) QueuePayload(ctx context.Context, kind string, sourceID *int64
 	if len(payload) == 0 {
 		payload = []byte(`{}`)
 	}
-	result, err := s.db.ExecContext(ctx, `INSERT INTO jobs(kind, source_id, state, payload, max_retries) SELECT ?, ?, ?, ?, 2
-		WHERE (? != 'scan' OR NOT EXISTS(SELECT 1 FROM jobs WHERE kind='scan' AND source_id=? AND state IN ('queued','running')))
-		AND (? != 'rename_execute' OR NOT EXISTS(SELECT 1 FROM jobs WHERE kind='rename_execute' AND payload=? AND state IN ('queued','running')))`,
-		kind, sourceID, StateQueued, string(payload), kind, sourceID, kind, string(payload))
+	query := `INSERT INTO jobs(kind, source_id, state, payload, max_retries) SELECT ?1, ?2, ?3, ?4, 2`
+	switch kind {
+	case "scan":
+		query += ` WHERE NOT EXISTS(SELECT 1 FROM jobs WHERE kind='scan' AND source_id=?2 AND state IN ('queued','running'))`
+	case "rename_execute":
+		query += ` WHERE EXISTS(SELECT 1 FROM rename_plans WHERE id=json_extract(?4,'$.planId') AND state='previewed' AND has_conflicts=0)
+			AND NOT EXISTS(SELECT 1 FROM jobs WHERE kind='rename_execute' AND state IN ('queued','running')
+			AND json_extract(payload,'$.planId')=json_extract(?4,'$.planId'))`
+	}
+	result, err := s.db.ExecContext(ctx, query, kind, sourceID, StateQueued, string(payload))
 	if err != nil {
 		return Job{}, fmt.Errorf("queue job: %w", err)
 	}
@@ -145,7 +151,7 @@ func (s *Service) QueuePayload(ctx context.Context, kind string, sourceID *int64
 	}
 	if changed == 0 {
 		if kind == "rename_execute" {
-			return Job{}, ErrRenameAlreadyActive
+			return Job{}, ErrRenameUnavailable
 		}
 		return Job{}, ErrScanAlreadyActive
 	}
@@ -207,9 +213,16 @@ func (s *Service) Get(ctx context.Context, id int64) (Job, error) {
 }
 
 func (s *Service) Cancel(ctx context.Context, id int64) (Job, error) {
-	job, err := scanJob(s.db.QueryRowContext(ctx, `UPDATE jobs SET state='cancelled', message='Cancellation requested', error_message='', completed_at=datetime('now'), updated_at=datetime('now') WHERE id=? AND state IN ('queued','running') RETURNING `+jobColumns, id))
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return Job{}, err
+	}
+	defer tx.Rollback()
+	job, err := scanJob(tx.QueryRowContext(ctx, `UPDATE jobs SET state='cancelled', message='Cancellation requested', error_message='', completed_at=datetime('now'), updated_at=datetime('now') WHERE id=? AND state IN ('queued','running') RETURNING `+jobColumns, id))
 	if errors.Is(err, sql.ErrNoRows) {
-		if _, err := s.Get(ctx, id); err != nil {
+		if err = tx.QueryRowContext(ctx, "SELECT id FROM jobs WHERE id=?", id).Scan(&id); errors.Is(err, sql.ErrNoRows) {
+			return Job{}, ErrJobNotFound
+		} else if err != nil {
 			return Job{}, err
 		}
 		return Job{}, errors.New("only queued or running jobs can be cancelled")
@@ -217,15 +230,47 @@ func (s *Service) Cancel(ctx context.Context, id int64) (Job, error) {
 	if err != nil {
 		return Job{}, fmt.Errorf("cancel job: %w", err)
 	}
+	if job.Kind == "rename_execute" {
+		if err = cancelUnpublishedRename(ctx, tx, job); err != nil {
+			return Job{}, err
+		}
+	}
+	if _, err = tx.ExecContext(ctx, `INSERT INTO job_events(job_id,state,progress_current,progress_total,message) VALUES(?,?,?,?,?)`, job.ID, job.State, job.ProgressCurrent, job.ProgressTotal, job.Message); err != nil {
+		return Job{}, err
+	}
+	if err = tx.Commit(); err != nil {
+		return Job{}, err
+	}
 	s.mu.RLock()
 	cancel := s.cancels[id]
 	s.mu.RUnlock()
 	if cancel != nil {
 		cancel()
 	}
-	s.recordEvent(ctx, job, job.Message)
 	s.logger.Info("job cancellation requested", "job_id", id, "kind", job.Kind)
 	return job, nil
+}
+
+// The previewed -> needs_review intent is the publication boundary. A
+// cancellation before it owns the untouched plan, even during preflight.
+// After that boundary the handler records the actual per-file results.
+func cancelUnpublishedRename(ctx context.Context, tx *sql.Tx, job Job) error {
+	var planID string
+	err := tx.QueryRowContext(ctx, `UPDATE rename_plans SET state='cancelled',updated_at=CURRENT_TIMESTAMP,
+		items_json=(SELECT json_group_array(json_set(value,'$.status',
+			CASE WHEN value->>'status'='pending' THEN 'skipped' ELSE value->>'status' END))
+			FROM json_each(rename_plans.items_json))
+		WHERE id=json_extract(?,'$.planId') AND state='previewed' RETURNING id`, job.Payload).Scan(&planID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	_, err = tx.ExecContext(ctx, `INSERT INTO audit_entries(action,media_item_id,show_id,detail,outcome,recoverability)
+		SELECT 'rename_apply',media_item_id,tv_show_id,?,'cancelled','none' FROM rename_plans WHERE id=?`,
+		fmt.Sprintf("Plan %s, job %d cancelled before publication", planID, job.ID), planID)
+	return err
 }
 
 func (s *Service) Retry(ctx context.Context, id int64) (Job, error) {

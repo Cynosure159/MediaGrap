@@ -107,8 +107,8 @@ func (s *server) applyRenamePlan(w http.ResponseWriter, r *http.Request) {
 	}
 	payload, _ := json.Marshal(map[string]string{"planId": id})
 	job, err := s.library.QueuePayload(r.Context(), "rename_execute", nil, payload)
-	if errors.Is(err, jobs.ErrRenameAlreadyActive) {
-		writeError(w, http.StatusConflict, "rename_conflict", "This rename is already queued")
+	if errors.Is(err, jobs.ErrRenameUnavailable) {
+		writeError(w, http.StatusConflict, "rename_conflict", "This rename is no longer available or already queued")
 		return
 	}
 	if err != nil {

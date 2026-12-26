@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 
@@ -40,6 +42,8 @@ type RenamePlanItem struct {
 	Status      string `json:"status"`
 }
 
+var ErrRenameGroupChanged = errors.New("rename file group changed; preview again")
+
 type renameBaseline struct {
 	SourceID             int64
 	Root, RootIdentity   string
@@ -70,6 +74,43 @@ func (s *Service) PreviewTVRenamePlan(ctx context.Context, showID int64, seasonN
 // and recovery. It must never acquire a browser directory move or its contents.
 func (s *Service) AutomationRenameFiles(ctx context.Context, mediaID int64, pattern string) (RenamePlan, error) {
 	return s.buildRename(ctx, RenamePlan{MediaItemID: &mediaID, Pattern: pattern}, false)
+}
+
+// ValidateRenameGroup rechecks the shared audit attribution for an automation
+// plan while its mutation lock is held. A newly added video can claim a dotted
+// subtitle from the selected video even when every frozen file stat is intact.
+func (s *Service) ValidateRenameGroup(ctx context.Context, mediaID int64, expected []string) error {
+	location, err := s.LocateMedia(ctx, mediaID)
+	if err != nil {
+		return ErrRenameGroupChanged
+	}
+	entries, err := os.ReadDir(filepath.Dir(location.AbsolutePath))
+	if err != nil {
+		return ErrRenameGroupChanged
+	}
+	group := auditSidecars(entries)[fileStem(location.Item.RelativePath)]
+	actual := make(map[string]struct{}, len(group)+1)
+	actual[location.Item.RelativePath] = struct{}{}
+	for _, sidecar := range group {
+		relative, relErr := filepath.Rel(s.sourceRoot(ctx, location.Item.SourceID), filepath.Join(filepath.Dir(location.AbsolutePath), sidecar.name))
+		if relErr != nil {
+			return ErrRenameGroupChanged
+		}
+		actual[relative] = struct{}{}
+	}
+	wanted := make(map[string]struct{}, len(expected))
+	for _, path := range expected {
+		wanted[filepath.Clean(path)] = struct{}{}
+	}
+	if len(actual) != len(wanted) {
+		return ErrRenameGroupChanged
+	}
+	for path := range actual {
+		if _, ok := wanted[path]; !ok {
+			return ErrRenameGroupChanged
+		}
+	}
+	return nil
 }
 
 func (s *Service) previewRename(ctx context.Context, selection RenamePlan) (RenamePlan, error) {

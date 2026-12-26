@@ -105,7 +105,7 @@ func (s *Service) buildRename(ctx context.Context, selection RenamePlan, allowDi
 	p.baseline.RootIdentity = renameIdentity(info)
 	p.baseline.Files = make(map[string]renameStat)
 	if !isWritable(p.baseline.Root) {
-		p.conflict(nil, "unsafe_path")
+		p.conflict(nil, "read_only")
 	}
 
 	dirs := make(map[string]map[string][]auditSidecar)
@@ -181,6 +181,12 @@ func (s *Service) buildRename(ctx context.Context, selection RenamePlan, allowDi
 		if err := s.addRenameDirectories(ctx, root, &p); err != nil {
 			return p, err
 		}
+	}
+	if err := s.checkRenameOwnership(ctx, root, &p); err != nil {
+		return p, err
+	}
+	if err := s.checkExtraReclassification(ctx, root, &p); err != nil {
+		return p, err
 	}
 	if err := s.checkRenamePaths(ctx, root, &p); err != nil {
 		return p, err
@@ -302,6 +308,7 @@ func (s *Service) checkShowScope(ctx context.Context, p *RenamePlan, c renameCat
 	// In a flat source, the classifier shares a directory key between
 	// unrelated filename prefixes. Do not silently rename them as one show.
 	names := make(map[string]string)
+	originalNames := make(map[string]string)
 	seasons := make(map[string]int)
 	targets := make(map[int64]string)
 	for _, item := range p.Items {
@@ -320,11 +327,16 @@ func (s *Service) checkShowScope(ctx context.Context, p *RenamePlan, c renameCat
 		if v.missing {
 			continue
 		}
-		dir := filepath.Dir(v.path)
-		if b.ShowPath == "." {
-			dir = "."
+		dir := filepath.Dir(path)
+		name := episodeSeriesName(filepath.Base(path))
+		originalDir := filepath.Dir(v.path)
+		originalName := episodeSeriesName(filepath.Base(v.path))
+		if originalName != "" {
+			if previous := originalNames[originalDir]; previous != "" && !strings.EqualFold(previous, originalName) {
+				p.conflict(nil, "ambiguous_owner")
+			}
+			originalNames[originalDir] = originalName
 		}
-		name := episodeSeriesName(v.path)
 		if name != "" {
 			if prev := names[dir]; prev != "" && !strings.EqualFold(prev, name) {
 				p.conflict(nil, "ambiguous_owner")

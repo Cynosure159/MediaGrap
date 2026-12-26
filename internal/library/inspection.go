@@ -347,22 +347,51 @@ func fileStem(path string) string {
 // Film.extended.zh.srt belongs to Film.extended.mkv even beside Film.mkv.
 // A directory-wide movie asset has no suffix and keeps its filename.
 func auditSidecars(entries []os.DirEntry) map[string][]auditSidecar {
-	stems := make(map[string]int)
-	var main string
+	videoNames := make([]string, 0, len(entries))
+	names := make([]string, 0, len(entries))
 	for _, entry := range entries {
-		if entry.IsDir() || entry.Type()&os.ModeSymlink != 0 || !videoExtensions[strings.ToLower(filepath.Ext(entry.Name()))] {
+		if entry.IsDir() {
 			continue
 		}
-		stem := fileStem(entry.Name())
+		names = append(names, entry.Name())
+		if entry.Type()&os.ModeSymlink == 0 && videoExtensions[strings.ToLower(filepath.Ext(entry.Name()))] {
+			videoNames = append(videoNames, entry.Name())
+		}
+	}
+	return auditSidecarGroups(videoNames, names)
+}
+
+// auditSidecarNames is the filename-only form of the shared sidecar ownership
+// rule. Rename previews use it to evaluate ownership after all planned names
+// have been substituted, before any filesystem mutation occurs.
+func auditSidecarNames(names []string) map[string][]auditSidecar {
+	videoNames := make([]string, 0, len(names))
+	for _, name := range names {
+		if videoExtensions[strings.ToLower(filepath.Ext(name))] {
+			videoNames = append(videoNames, name)
+		}
+	}
+	return auditSidecarGroups(videoNames, names)
+}
+
+func auditSidecarGroups(videoNames, names []string) map[string][]auditSidecar {
+	stems := make(map[string]int)
+	var main string
+	for _, name := range videoNames {
+		stem := fileStem(name)
 		stems[stem]++
-		if !isSampleVideo(entry.Name()) {
+		if !isSampleVideo(name) {
 			main = stem
 		}
 	}
-	single := directoryHasOneVideo(entries)
+	single := 0
+	for _, name := range videoNames {
+		if !isSampleVideo(name) {
+			single++
+		}
+	}
 	groups := make(map[string][]auditSidecar)
-	for _, entry := range entries {
-		name := entry.Name()
+	for _, name := range names {
 		kind, supported := auditExtensions[strings.ToLower(filepath.Ext(name))]
 		if !supported {
 			continue
@@ -380,7 +409,7 @@ func auditSidecars(entries []os.DirEntry) map[string][]auditSidecar {
 		if owner != "" {
 			sidecar.suffix = name[len(owner):]
 			sidecar.ambiguous = stems[owner] > 1
-		} else if single && isStandardDirectorySidecar(name) {
+		} else if single == 1 && isStandardDirectorySidecar(name) {
 			owner = main
 		} else {
 			continue

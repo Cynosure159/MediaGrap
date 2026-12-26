@@ -236,11 +236,21 @@ func TestRenameIntentAndPartialCompletionCannotReplay(t *testing.T) {
 	if err != nil || p.HasConflicts {
 		t.Fatalf("%+v %v", p, err)
 	}
+	job, err := s.QueuePayload(t.Context(), "rename_execute", nil, []byte(`{"planId":"`+p.ID+`"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.db.Exec("UPDATE jobs SET state='running',started_at=CURRENT_TIMESTAMP WHERE id=?", job.ID); err != nil {
+		t.Fatal(err)
+	}
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	err = s.ApplyRenamePlan(ctx, p.ID, func(current int, _ string) {
+	err = s.applyRename(ctx, p.ID, job.ID, func(current int, _ int, _ string) {
 		if current != 1 {
 			return
+		}
+		if _, err := s.CancelJob(t.Context(), job.ID); err != nil {
+			t.Fatal(err)
 		}
 		intent, err := s.GetRenamePlan(t.Context(), p.ID)
 		if err != nil || intent.State != "needs_review" {
@@ -366,5 +376,144 @@ func TestRenameCopyStagesAndPreservesMode(t *testing.T) {
 	}
 	if got, err := root.Stat("New.mkv"); err != nil || got.Mode() != info.Mode() || got.Size() != info.Size() {
 		t.Fatalf("copy stat: %+v %v", got, err)
+	}
+}
+
+func TestRenameCancellationAndAuditCommitTogether(t *testing.T) {
+	s, _, _, id := renameFixture(t, "Old.mkv", "Old.ass")
+	p, err := s.PreviewRenamePlan(t.Context(), id, "New")
+	if err != nil {
+		t.Fatal(err)
+	}
+	payload := []byte(`{"planId":"` + p.ID + `"}`)
+	job, err := s.QueuePayload(t.Context(), "rename_execute", nil, payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Exec(`CREATE TRIGGER reject_rename_cancel BEFORE INSERT ON audit_entries WHEN NEW.outcome='cancelled' BEGIN SELECT RAISE(ABORT,'fixture'); END`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.CancelJob(t.Context(), job.ID); err == nil {
+		t.Fatal("ignored cancellation audit failure")
+	}
+	unchanged, err := s.Job(t.Context(), job.ID)
+	if err != nil || unchanged.State != "queued" {
+		t.Fatalf("job %+v %v", unchanged, err)
+	}
+	before, err := s.GetRenamePlan(t.Context(), p.ID)
+	if err != nil || before.State != "previewed" || before.Items[0].Status != "pending" {
+		t.Fatalf("plan %+v %v", before, err)
+	}
+	if _, err = s.db.Exec("DROP TRIGGER reject_rename_cancel"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.CancelJob(t.Context(), job.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.QueuePayload(t.Context(), "rename_execute", nil, payload); err == nil {
+		t.Fatal("requeued cancelled plan")
+	}
+	var audits int
+	if err := s.db.QueryRow("SELECT COUNT(*) FROM audit_entries WHERE outcome='cancelled' AND media_item_id=? AND detail LIKE ?", id, "%"+p.ID+"%").Scan(&audits); err != nil || audits != 1 {
+		t.Fatalf("cancel audit count %d %v", audits, err)
+	}
+}
+
+func TestRenameReadOnlyTargetAfterPreview(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root bypasses filesystem write permissions")
+	}
+	s, _, root, id := renameFixture(t, "Old.mkv", "Sorted/readme.txt")
+	p, err := s.PreviewRenamePlan(t.Context(), id, "Sorted/2026/New")
+	if err != nil || p.HasConflicts {
+		t.Fatalf("preview: %+v %v", p, err)
+	}
+	dir := filepath.Join(root, "Sorted")
+	if err = os.Chmod(dir, 0555); err != nil {
+		t.Fatal(err)
+	}
+	defer os.Chmod(dir, 0750)
+	if err = s.ApplyRenamePlan(t.Context(), p.ID, nil); err == nil {
+		t.Fatal("published into read-only directory")
+	}
+	after, err := s.GetRenamePlan(t.Context(), p.ID)
+	if err != nil || after.State != "conflicted" || !slices.Equal(after.Warnings, []string{"read_only"}) || after.Items[0].Reason != "read_only" {
+		t.Fatalf("result %+v %v", after, err)
+	}
+	if _, err = os.Stat(filepath.Join(dir, "2026")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("created output directory: %v", err)
+	}
+}
+
+func TestRenameReviewDestinationOwnership(t *testing.T) {
+	s, _, _, id := renameFixture(t, "Old.mkv", "Old.extended.zh-Hans.srt", "Film.extended.mp4")
+	p, err := s.PreviewRenamePlan(t.Context(), id, "Film")
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertRenameBlocked(t, s, p, "scope_changed")
+}
+
+func TestRenameReviewNestedSourceRoot(t *testing.T) {
+	s, _, root, id := renameFixture(t, "Before/Film.mkv", "Before/Nested/Other.mkv")
+	other, err := s.CreateSource(t.Context(), "Nested", filepath.Join(root, "Before/Nested"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = s.scan(t.Context(), 0, other.ID, "full", nil); err != nil {
+		t.Fatal(err)
+	}
+	p, err := s.PreviewRenamePlan(t.Context(), id, "After/New")
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertRenameBlocked(t, s, p, "source_root_conflict")
+}
+
+func TestRenameReviewFlatTVSlice(t *testing.T) {
+	s, _, _, id := renameFixture(t, "West.S01E01.mkv", "West.S01E02.mkv")
+	showID := renameShow(t, s)
+	p, err := s.PreviewTVRenamePlan(t.Context(), showID, nil, &id, "East.S01E01")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !p.HasConflicts || (!slices.Contains(p.Warnings, "scope_changed") && !slices.Contains(p.Warnings, "ambiguous_owner")) {
+		t.Fatalf("flat slice was allowed: %+v", p)
+	}
+	if err = s.ApplyRenamePlan(t.Context(), p.ID, nil); err == nil {
+		t.Fatal("applied flat mixed-show slice")
+	}
+}
+
+func TestRenameReviewExtrasClassificationBoundary(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		files []string
+	}{
+		{"arriving main", []string{"Old.mkv", "Sorted/2026/Extras/Independent.mkv"}},
+		{"leaving main", []string{"Before/Old.mkv", "Before/Extras/Trailer.mkv"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, _, _, id := renameFixture(t, tc.files...)
+			p, err := s.PreviewRenamePlan(t.Context(), id, "Sorted/2026/Film")
+			if err != nil {
+				t.Fatal(err)
+			}
+			assertRenameBlocked(t, s, p, "scope_changed")
+		})
+	}
+}
+
+func TestRenameReviewUnindexedExtras(t *testing.T) {
+	s, _, root, id := renameFixture(t, "Before/Film.mkv")
+	snapshotFixture(t, root, "Before/Other/Feature.mkv")
+	snapshotFixture(t, root, "Before/Other/Extras/Trailer.mkv")
+	p, err := s.PreviewRenamePlan(t.Context(), id, "After/New")
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertRenameBlocked(t, s, p, "scope_changed")
+	if _, err = os.Stat(filepath.Join(root, "Before/Other/Extras/Trailer.mkv")); err != nil {
+		t.Fatal(err)
 	}
 }

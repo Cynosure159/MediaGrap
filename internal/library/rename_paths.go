@@ -55,6 +55,125 @@ func separateTrees(a, b string) bool {
 		!strings.HasPrefix(b, a+string(filepath.Separator))
 }
 
+func pathWithin(parent, child string) bool {
+	parent = filepath.Clean(parent)
+	child = filepath.Clean(child)
+	relative, err := filepath.Rel(parent, child)
+	return err == nil && relative != ".." && !strings.HasPrefix(relative, ".."+string(filepath.Separator))
+}
+
+// checkRenameOwnership applies the planned names to each affected directory
+// and runs the same longest-video-stem attribution used by file audit. This
+// prevents a subtitle or NFO from silently changing owners when another video
+// already occupies the new stem.
+func (s *Service) checkRenameOwnership(ctx context.Context, root *os.Root, p *RenamePlan) error {
+	items := make(map[string]RenamePlanItem, len(p.Items))
+	var dirs []RenamePlanItem
+	for _, item := range p.Items {
+		items[item.CurrentPath] = item
+		if item.Operation == "rename_dir" {
+			dirs = append(dirs, item)
+		}
+	}
+
+	currentDirs := make(map[string]struct{})
+	for _, item := range p.Items {
+		if item.Kind != "video" {
+			continue
+		}
+		currentDirs[filepath.Dir(item.CurrentPath)] = struct{}{}
+	}
+	if len(currentDirs) == 0 {
+		return nil
+	}
+
+	type plannedDirectory struct {
+		names []string
+	}
+	planned := make(map[string]*plannedDirectory)
+	actual := make(map[string]map[string][]auditSidecar)
+	for dir := range currentDirs {
+		entries, err := fs.ReadDir(root.FS(), dir)
+		if err != nil {
+			return err
+		}
+		names := make([]string, 0, len(entries))
+		for _, entry := range entries {
+			if entry.IsDir() || entry.Type()&os.ModeSymlink != 0 {
+				continue
+			}
+			names = append(names, entry.Name())
+		}
+		actual[dir] = auditSidecarNames(names)
+		for _, name := range names {
+			current := filepath.Join(dir, name)
+			target := current
+			if item, ok := items[current]; ok {
+				target = item.PlannedPath
+			} else {
+				target = movedPath(current, dirs, false)
+			}
+			targetDir := filepath.Dir(target)
+			if planned[targetDir] == nil {
+				planned[targetDir] = &plannedDirectory{}
+			}
+			planned[targetDir].names = append(planned[targetDir].names, filepath.Base(target))
+		}
+	}
+
+	for index := range p.Items {
+		item := &p.Items[index]
+		if item.Kind != "video" || item.Operation == "conflict" {
+			continue
+		}
+		currentDir := filepath.Dir(item.CurrentPath)
+		beforeGroup := actual[currentDir][fileStem(item.CurrentPath)]
+		if len(beforeGroup) == 0 {
+			continue
+		}
+		targetDir := filepath.Dir(item.PlannedPath)
+		after := planned[targetDir]
+		if after == nil {
+			p.conflict(item, "scope_changed")
+			continue
+		}
+		afterGroup := auditSidecarNames(after.names)[fileStem(item.PlannedPath)]
+		expected := make(map[string]struct{}, len(beforeGroup)+1)
+		expected[filepath.Base(item.PlannedPath)] = struct{}{}
+		for _, sidecar := range beforeGroup {
+			current := filepath.Join(currentDir, sidecar.name)
+			target := current
+			if plannedItem, ok := items[current]; ok {
+				target = plannedItem.PlannedPath
+			} else {
+				target = movedPath(current, dirs, false)
+			}
+			if filepath.Dir(target) == targetDir {
+				expected[filepath.Base(target)] = struct{}{}
+			}
+		}
+		actualPaths := make(map[string]struct{}, len(afterGroup)+1)
+		actualPaths[filepath.Base(item.PlannedPath)] = struct{}{}
+		for _, sidecar := range afterGroup {
+			actualPaths[sidecar.name] = struct{}{}
+			if sidecar.ambiguous {
+				p.conflict(item, "ambiguous_owner")
+			}
+		}
+		if len(expected) != len(actualPaths) {
+			p.conflict(item, "scope_changed")
+			continue
+		}
+		for name := range expected {
+			if _, ok := actualPaths[name]; !ok {
+				p.conflict(item, "scope_changed")
+				break
+			}
+		}
+	}
+	return ctx.Err()
+}
+
 func (p *RenamePlan) checkSharedAssets(root *os.Root, dir string) error {
 	entries, err := fs.ReadDir(root.FS(), dir)
 	if err != nil {
@@ -70,6 +189,90 @@ func (p *RenamePlan) checkSharedAssets(root *os.Root, dir string) error {
 		}
 	}
 	return nil
+}
+
+func (s *Service) checkNestedSourceRoots(ctx context.Context, p *RenamePlan, dir RenamePlanItem) error {
+	moving := filepath.Clean(filepath.Join(p.baseline.Root, dir.CurrentPath))
+	rows, err := s.db.QueryContext(ctx, `SELECT id,root_path FROM sources WHERE enabled=1 AND id<>?`, p.baseline.SourceID)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id int64
+		var root string
+		if err := rows.Scan(&id, &root); err != nil {
+			return err
+		}
+		if pathWithin(moving, filepath.Clean(root)) {
+			p.conflict(nil, "source_root_conflict")
+			return nil
+		}
+	}
+	return rows.Err()
+}
+
+func directExtraDirectories(entries []fs.DirEntry) bool {
+	for _, entry := range entries {
+		if entry.IsDir() && entry.Type()&os.ModeSymlink == 0 && (strings.EqualFold(entry.Name(), "extra") || strings.EqualFold(entry.Name(), "extras")) {
+			return true
+		}
+	}
+	return false
+}
+
+func directMainVideoCount(entries []fs.DirEntry) int {
+	count := 0
+	for _, entry := range entries {
+		if entry.IsDir() || entry.Type()&os.ModeSymlink != 0 || !videoExtensions[strings.ToLower(filepath.Ext(entry.Name()))] || isSampleVideo(entry.Name()) {
+			continue
+		}
+		count++
+	}
+	return count
+}
+
+// checkExtraReclassification blocks a move that changes whether a direct
+// Extra(s) directory belongs to the media catalog. The scanner uses the
+// direct-main-video count as that boundary, so the preview must account for
+// every planned video move before publishing.
+func (s *Service) checkExtraReclassification(ctx context.Context, root *os.Root, p *RenamePlan) error {
+	delta := make(map[string]int)
+	for _, item := range p.Items {
+		if item.Kind != "video" || item.CurrentPath == item.PlannedPath {
+			continue
+		}
+		if isSampleVideo(filepath.Base(item.CurrentPath)) {
+			continue
+		}
+		from, to := filepath.Dir(item.CurrentPath), filepath.Dir(item.PlannedPath)
+		if from == to {
+			continue
+		}
+		delta[from]--
+		delta[to]++
+	}
+	for dir, change := range delta {
+		if change == 0 {
+			continue
+		}
+		entries, err := fs.ReadDir(root.FS(), dir)
+		if errors.Is(err, os.ErrNotExist) {
+			entries = nil
+		} else if err != nil {
+			p.conflict(nil, "unsafe_path")
+			continue
+		}
+		if !directExtraDirectories(entries) {
+			continue
+		}
+		before := directMainVideoCount(entries)
+		after := before + change
+		if (before == 0) != (after == 0) {
+			p.conflict(nil, "scope_changed")
+		}
+	}
+	return ctx.Err()
 }
 
 func (s *Service) addRenameDirectories(ctx context.Context, root *os.Root, p *RenamePlan) error {
@@ -141,6 +344,11 @@ func (s *Service) addRenameDirectories(ctx context.Context, root *os.Root, p *Re
 	if len(dirs) == 0 {
 		return nil
 	}
+	for _, dir := range dirs {
+		if err := s.checkNestedSourceRoots(ctx, p, dir); err != nil {
+			return err
+		}
+	}
 
 	for i := range dirs {
 		dir := &dirs[i]
@@ -169,11 +377,15 @@ func (s *Service) addRenameDirectories(ctx context.Context, root *os.Root, p *Re
 			if entry.IsDir() {
 				kind = "directory"
 				if strings.EqualFold(name, "extra") || strings.EqualFold(name, "extras") {
+					parentEntries, parentErr := fs.ReadDir(root.FS(), filepath.Dir(path))
+					if parentErr != nil {
+						return parentErr
+					}
 					supplemental, err := s.indexedSupplementalDirectory(ctx, b.SourceID, b.Root, filepath.Join(b.Root, path))
 					if err != nil {
 						return err
 					}
-					if supplemental {
+					if supplemental || entriesHaveMainVideo(parentEntries) {
 						p.conflict(dir, "scope_changed")
 						return fs.SkipDir
 					}
@@ -255,7 +467,10 @@ func renameParent(root *os.Root, path string, create bool) error {
 			}
 			info, err = root.Lstat(child)
 		}
-		if err != nil || !info.IsDir() {
+		if err != nil {
+			return err
+		}
+		if !info.IsDir() {
 			return files.ErrOutsideMediaRoot
 		}
 		parent = child
@@ -287,8 +502,16 @@ func (s *Service) checkRenamePaths(ctx context.Context, root *os.Root, p *Rename
 		}
 		it := &p.Items[i]
 		current, target := it.CurrentPath, it.PlannedPath
-		if renameParent(root, current, false) != nil || renameParent(root, target, false) != nil {
-			p.conflict(it, "unsafe_path")
+		parentErr := renameParent(root, current, false)
+		if parentErr == nil {
+			parentErr = renameParent(root, target, false)
+		}
+		if parentErr != nil {
+			if errors.Is(parentErr, os.ErrPermission) {
+				p.conflict(it, "read_only")
+			} else {
+				p.conflict(it, "unsafe_path")
+			}
 			continue
 		}
 		info, err := root.Lstat(current)

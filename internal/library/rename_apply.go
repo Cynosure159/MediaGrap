@@ -158,6 +158,8 @@ func (s *Service) executeRename(ctx context.Context, root *os.Root, p *RenamePla
 				item.Status, item.Reason = "failed", "source_changed"
 				if errors.Is(err, files.ErrTargetConflict) {
 					item.Reason = "target_conflict"
+				} else if errors.Is(err, os.ErrPermission) || errors.Is(err, syscall.EROFS) {
+					item.Reason = "read_only"
 				}
 				if moved || current != item.CurrentPath {
 					item.Status, item.Reason = "needs_review", "needs_review"
