@@ -907,8 +907,14 @@ func (s *Service) scan(ctx context.Context, jobID, sourceID int64, mode string, 
 		return err
 	}
 	if rootTVHint != nil {
-		if _, err := ensureScanShow(ctx, tx, sourceID, rootTVHint, true); err != nil {
+		var assignedRootEpisodes int
+		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM tv_assignments WHERE source_id=? AND show_path='.' AND state='confirmed'`, sourceID).Scan(&assignedRootEpisodes); err != nil {
 			return err
+		}
+		if assignedRootEpisodes == 0 {
+			if _, err := ensureScanShow(ctx, tx, sourceID, rootTVHint, true); err != nil {
+				return err
+			}
 		}
 	}
 	// Incremental scans retain fingerprinted classifications, so repair any
