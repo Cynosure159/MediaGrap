@@ -254,6 +254,8 @@ onMounted(initialize)
               :csrf-token="csrfToken"
               :sources="sourceItems"
               :locale="locale"
+              :settings="settings"
+              @settings-saved="settings = $event"
             />
 
             <!-- 6. Automation Approvals -->

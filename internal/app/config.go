@@ -38,6 +38,10 @@ type Config struct {
 	FFprobePath             string
 	Webhooks                webhooks.Config
 	MCPOrigins              []string
+	PublicURL               string
+	JellyfinEnabled         bool
+	JellyfinURL             string
+	JellyfinAPIKey          string
 }
 
 func LoadConfig(args []string) (Config, error) {
@@ -76,6 +80,10 @@ func LoadConfig(args []string) (Config, error) {
 	config.FallbackLanguage = envOrDefault("MEDIAGRAP_FALLBACK_LANGUAGE", "en-US")
 	config.OutboundProxy = strings.TrimSpace(os.Getenv("MEDIAGRAP_OUTBOUND_PROXY"))
 	config.NoProxy = envOrDefault("MEDIAGRAP_NO_PROXY", os.Getenv("NO_PROXY"))
+	config.PublicURL = strings.TrimRight(strings.TrimSpace(os.Getenv("MEDIAGRAP_PUBLIC_URL")), "/")
+	config.JellyfinEnabled = os.Getenv("MEDIAGRAP_JELLYFIN_ENABLED") == "true"
+	config.JellyfinURL = strings.TrimSpace(os.Getenv("MEDIAGRAP_JELLYFIN_URL"))
+	config.JellyfinAPIKey = strings.TrimSpace(os.Getenv("MEDIAGRAP_JELLYFIN_API_KEY"))
 	config.IntegrationBacklogLimit = 100000
 	if value := os.Getenv("MEDIAGRAP_INTEGRATION_BACKLOG_LIMIT"); value != "" {
 		limit, err := strconv.Atoi(value)

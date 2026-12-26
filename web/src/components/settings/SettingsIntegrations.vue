@@ -1,14 +1,20 @@
 <script setup lang="ts">
 import { computed, onMounted, shallowRef } from 'vue'
-import type { Source } from '@/api/types'
+import type { Settings, Source } from '@/api/types'
 import * as api from '@/api/integrations'
 import IntegrationCreateForm from './IntegrationCreateForm.vue'
 import IntegrationList from './IntegrationList.vue'
+import JellyfinSettings from './JellyfinSettings.vue'
 
 const props = defineProps<{
   csrfToken: string
   sources: Source[]
   locale: string
+  settings?: Settings | null
+}>()
+
+const emit = defineEmits<{
+  settingsSaved: [settings: Settings]
 }>()
 
 const zh = computed(() => props.locale === 'zh-CN')
@@ -174,6 +180,7 @@ onMounted(() => perform(refresh))
       </div>
 
       <div class="integrations-grid">
+        <JellyfinSettings :settings="settings ?? null" :csrf-token="csrfToken" :locale="locale" @saved="emit('settingsSaved', $event)" />
         <!-- Webhook Section -->
         <div class="sub-panel">
           <div class="sub-panel__header">

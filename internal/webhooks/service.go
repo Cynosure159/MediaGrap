@@ -71,7 +71,7 @@ func (s *Service) validate(ctx context.Context, in Input) error {
 		return ErrInvalid
 	}
 	for _, t := range in.EventTypes {
-		if t != "job.succeeded" && t != "job.failed" && t != "write_plan.applied" && t != "artwork_plan.applied" && t != "rename_plan.applied" {
+		if t != "job.succeeded" && t != "job.failed" && t != "library.summary" && t != "write_plan.applied" && t != "artwork_plan.applied" && t != "rename_plan.applied" {
 			return ErrInvalid
 		}
 	}

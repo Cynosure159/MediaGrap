@@ -8,6 +8,7 @@ import (
 	"path"
 	"time"
 
+	"github.com/mediagrap/mediagrap/internal/jellyfin"
 	"github.com/mediagrap/mediagrap/internal/metadata"
 	"github.com/mediagrap/mediagrap/internal/settings"
 )
@@ -42,6 +43,12 @@ func (s *server) updateSettings(w http.ResponseWriter, r *http.Request) {
 	if err := s.metadata.ConfigureProviders(current.TMDbAPIKey, current.FanartTVAPIKey, current.FanartTVPersonalAPIKey, current.TMDbLanguage, current.FallbackLanguage, current.OutboundProxy, current.NoProxy); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid_settings", err.Error())
 		return
+	}
+	if s.jellyfin != nil {
+		if err := s.jellyfin.Configure(jellyfin.Config{Enabled: current.JellyfinEnabled, URL: current.JellyfinURL, APIKey: current.JellyfinAPIKey}); err != nil {
+			writeError(w, http.StatusBadRequest, "invalid_settings", err.Error())
+			return
+		}
 	}
 	s.logger.Info("Application settings updated",
 		"tmdb_api_key_configured", current.TMDbAPIKey != "",

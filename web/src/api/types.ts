@@ -746,6 +746,9 @@ export interface Settings {
   theme: "dark" | "light" | "system";
   locale: "en" | "zh-CN";
   mediaRoots: string[];
+  jellyfinEnabled: boolean;
+  jellyfinUrl: string;
+  jellyfinApiKeyConfigured: boolean;
 }
 
 export interface SettingsUpdate {
@@ -765,6 +768,10 @@ export interface SettingsUpdate {
   clearNoProxy: boolean;
   theme: "dark" | "light" | "system";
   locale: "en" | "zh-CN";
+  jellyfinEnabled?: boolean;
+  jellyfinUrl?: string;
+  jellyfinApiKey?: string;
+  clearJellyfinApiKey?: boolean;
 }
 
 export type RenameTarget = { kind: "movie"; mediaItemId: number } | TVSelection;

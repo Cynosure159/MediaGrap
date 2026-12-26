@@ -17,16 +17,48 @@ import (
 )
 
 type Service struct {
-	db            *sql.DB
-	repo          Repository
-	openNFODir    func(string) (*os.Root, error)
-	provider      Provider
-	artworkMu     sync.RWMutex
-	artworkClient *http.Client
-	artworkLocks  sync.Map
-	fanart        *fanart.Client
-	jobQueue      artworkJobQueue
-	logger        *slog.Logger
+	db             *sql.DB
+	repo           Repository
+	openNFODir     func(string) (*os.Root, error)
+	provider       Provider
+	artworkMu      sync.RWMutex
+	artworkClient  *http.Client
+	artworkLocks   sync.Map
+	fanart         *fanart.Client
+	jobQueue       artworkJobQueue
+	logger         *slog.Logger
+	mediaRefresher interface {
+		RefreshMediaItems(context.Context, []int64) error
+		RefreshTVShow(context.Context, int64) error
+	}
+}
+
+// SetMediaRefresher connects successful local writes to the user's optional
+// media server. The refresher is deliberately best-effort and is called only
+// after the local write result is persisted.
+func (s *Service) SetMediaRefresher(refresher interface {
+	RefreshMediaItems(context.Context, []int64) error
+	RefreshTVShow(context.Context, int64) error
+}) {
+	s.mediaRefresher = refresher
+}
+
+func (s *Service) refreshMediaItem(ctx context.Context, id int64) {
+	if s.mediaRefresher == nil || id < 1 {
+		return
+	}
+	if err := s.mediaRefresher.RefreshMediaItems(ctx, []int64{id}); err != nil {
+		s.logger.Warn("media server refresh failed after metadata write", "media_item_id", id, "error", err)
+	}
+}
+
+func (s *Service) refreshTVShow(ctx context.Context, id int64) {
+	if s.mediaRefresher == nil || id < 1 {
+		return
+	}
+	if err := s.mediaRefresher.RefreshTVShow(ctx, id); err != nil {
+		s.logger.Warn("media server refresh failed after TV write", "show_id", id, "error", err)
+	}
 }
 
 type ConnectionTest struct {

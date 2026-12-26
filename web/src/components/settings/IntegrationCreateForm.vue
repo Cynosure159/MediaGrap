@@ -21,7 +21,7 @@ const form = reactive({
   sourceIds: [...(props.endpoint?.sourceIds ?? [])],
   days: 30,
   access: 'read',
-  eventTypes: [...(props.endpoint?.eventTypes ?? ['job.succeeded', 'job.failed'])],
+  eventTypes: [...(props.endpoint?.eventTypes ?? ['library.summary'])],
 })
 
 const valid = computed(() => {
@@ -133,7 +133,7 @@ function submit() {
       <legend class="options-legend">{{ zh ? '订阅事件' : 'Events' }}</legend>
       <div class="options-list">
         <label
-          v-for="event in ['job.succeeded', 'job.failed', 'write_plan.applied', 'artwork_plan.applied', 'rename_plan.applied']"
+          v-for="event in ['library.summary', 'job.succeeded', 'job.failed', 'write_plan.applied', 'artwork_plan.applied', 'rename_plan.applied']"
           :key="event"
           class="source-option"
         >

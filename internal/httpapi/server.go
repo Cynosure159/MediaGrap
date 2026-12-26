@@ -6,6 +6,7 @@ import (
 	"embed"
 	"errors"
 	"github.com/mediagrap/mediagrap/internal/automation"
+	"github.com/mediagrap/mediagrap/internal/jellyfin"
 	"github.com/mediagrap/mediagrap/internal/metadata"
 	"github.com/mediagrap/mediagrap/internal/platform/database"
 	"github.com/mediagrap/mediagrap/internal/tokens"
@@ -37,6 +38,7 @@ type RuntimePaths struct {
 	ConfigDir           string
 	CacheDir            string
 	Webhooks            *webhooks.Service
+	Jellyfin            *jellyfin.Service
 	MCP                 http.Handler
 }
 
@@ -50,6 +52,7 @@ type server struct {
 	settingsService SettingsService
 	runtime         RuntimePaths
 	webhooks        *webhooks.Service
+	jellyfin        *jellyfin.Service
 	tokens          *tokens.Service
 }
 
@@ -82,6 +85,7 @@ func NewServer(
 	if application.webhooks == nil {
 		application.webhooks = webhooks.New(db, webhooks.Config{}, logger)
 	}
+	application.jellyfin = application.runtime.Jellyfin
 	application.tokens = tokens.New(db)
 	mux := http.NewServeMux()
 	application.integrationRoutes(mux)
