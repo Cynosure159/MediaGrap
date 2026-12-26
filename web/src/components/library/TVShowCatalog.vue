@@ -6,6 +6,7 @@ import TVShowTreeItem from './TVShowTreeItem.vue'
 import { useDismissiblePopover } from '@/composables/useDismissiblePopover'
 import { directWriteLabel } from '@/composables/autoScrapeMatch'
 import { useCatalogSort, showSorts } from '@/composables/catalogSort'
+import { requestTVShowDetail } from '@/composables/tvShowDetailRequest'
 import SearchBar from '@/components/common/SearchBar.vue'
 import CatalogContextMenu, { type ContextMenuItem } from './CatalogContextMenu.vue'
 import CatalogActiveJobBanner from './CatalogActiveJobBanner.vue'
@@ -126,7 +127,7 @@ async function ensureShowExpanded(showId: number) {
   loadingShowIds.add(showId)
   const generation = detailGeneration
   try {
-    const detail = await api.tvShowDetail(showId)
+    const detail = await requestTVShowDetail(showId, undefined, 'catalog')
     if (generation === detailGeneration) detailsByShowId.set(showId, detail)
   } catch {
     // The inspector owns the visible error state for a stale/deleted URL selection.

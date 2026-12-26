@@ -24,6 +24,7 @@ import MovieNfoTab from './inspector/MovieNfoTab.vue'
 import ScraperModal from './ScraperModal.vue'
 import { useInspectorScanRefresh } from '@/composables/useInspectorScanRefresh'
 import { useMediaInspection } from '@/composables/useMediaInspection'
+import { requestTVShowDetail } from '@/composables/tvShowDetailRequest'
 
 const props = defineProps<{
   selection: api.TVSelection | null
@@ -358,7 +359,7 @@ async function loadDetail(id: number, preserveDraft = false) {
   isLoading.value = true
   error.value = null
   try {
-    const result = await api.tvShowDetail(id)
+    const result = await requestTVShowDetail(id, undefined, 'inspector')
     if (disposed || generation !== selectionGeneration || requestSequence !== detailRequestSequence || props.selection?.showId !== id) return
     const selection = props.selection
     availability.value = hasTarget(result, selection) ? 'ready' : 'missing'
@@ -393,7 +394,7 @@ const { retry: retryScanRefresh } = useInspectorScanRefresh(
     const sequence = detailRequestSequence
     availability.value = 'checking'
     try {
-      const result = await api.tvShowDetail(id, signal)
+      const result = await requestTVShowDetail(id, signal, 'inspector')
       if (!isCurrent() || signal.aborted || sequence !== detailRequestSequence || showId.value !== id) return
       if (generation !== selectionGeneration) return
       const missing = !hasTarget(result, selection)

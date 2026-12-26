@@ -6,6 +6,7 @@ import LibraryWorkspace from "./LibraryWorkspace.vue";
 import TVShowCatalog from "./TVShowCatalog.vue";
 import { heroButton, labels } from "./test/inspectorControls";
 import * as api from "@/api/library";
+import { showDetail } from "./test/inspectorFixtures";
 
 vi.mock("@/composables/useLibrary", () => ({ useLibrary: vi.fn() }));
 
@@ -124,6 +125,36 @@ describe("catalog scanning", () => {
       save.mockRestore();
       raw.mockRestore();
       detail.mockRestore();
+    }
+  });
+  it("shares one TV detail request between the expanded catalog row and inspector", async () => {
+    const detailRequest = vi.spyOn(api, "tvShowDetail").mockResolvedValue(structuredClone(showDetail));
+    vi.mocked(useLibrary).mockReturnValue({
+      scanning: shallowRef(false),
+      scanRevision: shallowRef(0),
+      sourceItems: shallowRef([]),
+      mediaItems: shallowRef([]),
+      tvShowItems: shallowRef([showDetail.show]),
+      jobItems: shallowRef([]),
+      error: shallowRef(null),
+      hasSources: shallowRef(true),
+      sourcesLoaded: shallowRef(true),
+      sourcesError: shallowRef(null),
+      refresh: vi.fn(),
+      refreshTVShows: vi.fn(),
+    } as unknown as ReturnType<typeof useLibrary>);
+    const wrapper = mount(LibraryWorkspace, {
+      props: {
+        mediaKind: "shows", csrfToken: "csrf", username: "admin", labels,
+        selectedTvSelection: { kind: "show", showId: showDetail.show.id },
+      },
+    });
+    try {
+      await flushPromises();
+      expect(detailRequest).toHaveBeenCalledExactlyOnceWith(showDetail.show.id);
+    } finally {
+      wrapper.unmount();
+      detailRequest.mockRestore();
     }
   });
   it("closes the selected show when deleting its final episode", async () => {
