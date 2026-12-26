@@ -7,6 +7,7 @@ const recovery = computed(() => {
   if (!['failed', 'cancelled', 'interrupted'].includes(props.job.state)) return null
   if (props.job.kind === 'tv_season_scrape') return null
   if (props.job.kind === 'automation_task') return 'retryScopedTask'
+  if (props.job.kind === 'rename_execute') return 'reviewRenamePlan'
   if (props.job.kind === 'automation_apply') return 'reviewNewPlan'
   return 'retry'
 })

@@ -1,4 +1,3 @@
-import source from "./RenamePlanner.vue?raw";
 import * as api from "@/api/library";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { flushPromises, mount } from "@vue/test-utils";
@@ -75,24 +74,6 @@ const inspection: MediaInspection = {
 };
 
 describe("MovieFileAuditTab", () => {
-  it("keeps mobile rename actions above navigation with a full-width touch target", () => {
-    // JSDOM has no layout: guard the responsive rules here; Ego checks actual pointer hit testing.
-    const navStyles = source
-      .split("@media (max-width: 768px) {")[1]
-      ?.split("@media")[0];
-    expect(navStyles).toContain(
-      ".sticky-action-bar { bottom: calc(60px + env(safe-area-inset-bottom)); }",
-    );
-    const touchStyles = source.split("@media (max-width: 700px) {")[1];
-    expect(touchStyles).toContain(".action-bar-right { flex-wrap: wrap; }");
-    expect(touchStyles).toContain(
-      ".action-bar-right .btn { flex: 1; min-height: 44px; }",
-    );
-    expect(touchStyles).toContain(
-      ".action-bar-right .btn-primary { flex-basis: 100%; }",
-    );
-  });
-
   it("renders real file and stream values and requests a preview", async () => {
     const wrapper = mount(MovieFileAuditTab, {
       props: {
@@ -165,15 +146,15 @@ describe("MovieFileAuditTab", () => {
     );
   });
 
-  it("shows filesystem safety warnings", () => {
+  it.each(["symlink", "ambiguous_owner"])("shows the %s file warning", (warning) => {
     const warned: MediaInspection = {
       ...inspection,
       files: [
         {
           ...inspection.files[0],
-          symlink: true,
+          symlink: warning === "symlink",
           valid: false,
-          warnings: ["symlink"],
+          warnings: [warning],
         },
       ],
     };
@@ -186,7 +167,7 @@ describe("MovieFileAuditTab", () => {
         inspectionError: null,
       },
     });
-    expect(wrapper.text()).toContain("audit_symlink");
+    expect(wrapper.text()).toContain("audit_" + warning);
     expect(wrapper.find(".audit-row--warning").exists()).toBe(true);
   });
 

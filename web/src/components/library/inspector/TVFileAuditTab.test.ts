@@ -74,7 +74,7 @@ describe('TVFileAuditTab', () => {
 
     expect(wrapper.text()).toContain('S01E01')
     expect(wrapper.text()).toContain('S01E02')
-    expect(wrapper.find('.scope-pill').text()).toContain('Season 1 (2 episodes)')
+    expect(wrapper.find('.scope-pill').text()).toContain('Season 1 · Video files 2')
   })
 
   it('automatically derives season scope when simulating dry run', async () => {

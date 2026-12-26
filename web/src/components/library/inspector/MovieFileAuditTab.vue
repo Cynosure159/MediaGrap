@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { formatFileSize } from './formatFileSize'
+import FileAuditTable from './FileAuditTable.vue'
 import RenamePlanner from './RenamePlanner.vue'
 import type { MediaInspection, MediaItem } from '@/api/types'
 
@@ -14,15 +14,6 @@ const props = withDefaults(defineProps<{
   readOnly?: boolean
   scanRevision?: number
 }>(), { csrfToken: '' })
-
-function warningLabel(warning: string): string {
-  return props.labels[`audit_${warning}`] || warning.replaceAll('_', ' ')
-}
-
-function formatModifiedAt(value: string): string {
-  if (!value) return '—'
-  return new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(value))
-}
 
 function supplementalStatusLabel(status?: string): string {
   if (!status) return props.labels.supplementalNotAssociated || 'No unambiguous supplemental association'
@@ -46,25 +37,7 @@ function supplementalStatusLabel(status?: string): string {
       </div>
       <div v-if="inspectionLoading" class="empty-row">{{ labels.inspectingMedia || '正在探测媒体…' }}</div>
       <div v-else-if="!inspection?.files.length" class="empty-row">{{ labels.fileAuditUnavailable || '无法读取文件审计信息。' }}</div>
-      <div v-else class="audit-table-wrap">
-        <table class="audit-table">
-          <thead><tr><th>{{ labels.type }}</th><th>{{ labels.path }}</th><th>{{ labels.size }}</th><th>{{ labels.mimeType }}</th><th>{{ labels.modifiedAt }}</th><th>{{ labels.permissions }}</th><th>{{ labels.status }}</th></tr></thead>
-          <tbody>
-            <tr v-for="file in inspection.files" :key="file.relativePath" :class="{ 'audit-row--warning': file.warnings.length }">
-              <td><span class="spec-badge font-code">{{ file.kind.toUpperCase() }}</span></td>
-              <td class="audit-path font-code" :title="file.relativePath">{{ file.relativePath }}</td>
-              <td class="font-code">{{ formatFileSize(file.size) }}</td>
-              <td class="font-code">{{ file.mimeType || '—' }}</td>
-              <td class="font-code">{{ formatModifiedAt(file.modifiedAt) }}</td>
-              <td class="font-code">{{ file.permissions || '—' }}</td>
-              <td>
-                <span v-if="!file.warnings.length" class="status-ok font-code">{{ labels.valid || '有效' }}</span>
-                <template v-else><span v-for="warning in file.warnings" :key="warning" class="warning-chip font-code">{{ warningLabel(warning) }}</span></template>
-              </td>
-            </tr>
-          </tbody>
-        </table>
-      </div>
+      <FileAuditTable v-else :files="inspection.files" :labels="labels" />
     </div>
 
     <div class="supplemental-card">
@@ -76,19 +49,7 @@ function supplementalStatusLabel(status?: string): string {
         {{ supplementalStatusLabel(inspection.supplementalStatus) }}
       </div>
       <div v-if="!inspection?.supplementalFiles?.length && (!inspection?.supplementalStatus || inspection.supplementalStatus === 'ready')" class="empty-row">{{ labels.supplementalNone || 'No samples or extras found.' }}</div>
-      <div v-if="inspection?.supplementalFiles?.length" class="audit-table-wrap">
-        <table class="audit-table supplemental-table">
-          <thead><tr><th>{{ labels.type }}</th><th>{{ labels.path }}</th><th>{{ labels.size }}</th><th>{{ labels.modifiedAt }}</th></tr></thead>
-          <tbody>
-            <tr v-for="file in inspection.supplementalFiles" :key="file.relativePath">
-              <td><span class="spec-badge font-code">{{ file.kind === 'sample' ? (labels.sample || 'Sample') : (labels.extra || 'Extra') }}</span></td>
-              <td class="audit-path font-code" :title="file.relativePath">{{ file.relativePath }}</td>
-              <td class="font-code">{{ formatFileSize(file.size) }}</td>
-              <td class="font-code">{{ formatModifiedAt(file.modifiedAt) }}</td>
-            </tr>
-          </tbody>
-        </table>
-      </div>
+      <FileAuditTable v-if="inspection?.supplementalFiles?.length" :files="inspection.supplementalFiles" :labels="labels" supplemental />
     </div>
 
     <div class="streams-card">
@@ -132,14 +93,6 @@ function supplementalStatusLabel(status?: string): string {
 .header-title { color: var(--on-surface); font-size: 12px; font-weight: 600; }
 .item-count, .preset-tag { color: var(--outline); font-size: 10px; }
 .empty-row { padding: 12px; }
-.audit-table-wrap { overflow-x: auto; }
-.audit-table { width: 100%; border-collapse: collapse; font-size: 11px; text-align: left; }
-.audit-table th { padding: 6px 8px; background: var(--surface-container-low); color: var(--outline); font-weight: 600; font-size: 10px; }
-.audit-table td { padding: 6px 8px; border-top: 1px solid color-mix(in srgb, var(--outline-variant) 60%, transparent); color: var(--on-surface-variant); }
-.audit-row--warning { border-left: 2px solid var(--tertiary); }
-.audit-path { min-width: 200px; max-width: 400px; overflow: hidden; color: var(--on-surface) !important; text-overflow: ellipsis; white-space: nowrap; }
-.status-ok { color: var(--secondary); font-size: 10px; }
-.warning-chip { display: inline-block; margin: 1px 3px 1px 0; border: 1px solid color-mix(in srgb, var(--tertiary) 35%, transparent); border-radius: 3px; padding: 1px 4px; color: var(--tertiary); font-size: 9px; }
 .stream-groups { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 1px; background: var(--outline-variant); }
 .stream-group { min-width: 0; padding: 8px 10px; background: var(--surface-container); }
 .stream-group h3 { margin: 0 0 4px; color: var(--on-surface); font-size: 10px; text-transform: uppercase; font-weight: 700; }

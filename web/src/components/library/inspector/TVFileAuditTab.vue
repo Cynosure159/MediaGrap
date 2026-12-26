@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import type { MediaInspection, TVEpisode, TVSelection } from '@/api/types'
+import FileAuditTable from './FileAuditTable.vue'
 import RenamePlanner from './RenamePlanner.vue'
 
 const props = withDefaults(defineProps<{
@@ -39,7 +40,7 @@ const scopeLabel = computed(() => {
   const scope = selected.kind === 'show'
     ? props.labels.scopeAllEpisodes
     : props.labels.seasonFormat.replace('{n}', String(selected.seasonNumber))
-  return scope + ' (' + props.episodes.length + ' ' + props.labels.episodes + ')'
+  return scope + ' · ' + props.labels.renameVideos + ' ' + props.episodes.length
 })
 </script>
 
@@ -50,20 +51,22 @@ const scopeLabel = computed(() => {
   >
     <div class="structure-card">
       <div class="card-header-bar">
-        <span class="header-title">{{ labels.currentFiles || '当前文件与 Sidecar 审计' }}</span>
-        <span class="item-count font-code">{{ episodes.length }} {{ labels.episodes || '集' }}</span>
+        <span class="header-title">{{ episode ? labels.currentFiles : labels.renameVideos }}</span>
+        <span class="item-count font-code">{{ episode ? inspection?.files.length ?? 0 : episodes.length }} {{ labels.files }}</span>
       </div>
 
-      <div class="file-audit-list">
+      <div v-if="episode && inspectionLoading" class="empty-row">{{ labels.inspectingMedia }}</div>
+      <div v-else-if="episode && !inspection?.files.length" class="empty-row">{{ inspectionError || labels.fileAuditUnavailable }}</div>
+      <FileAuditTable v-else-if="episode && inspection" :files="inspection.files" :labels="labels" />
+      <div v-else class="file-audit-list">
         <div v-for="ep in episodes" :key="ep.id" class="audit-item">
           <span class="spec-badge video-badge font-code">{{ formatEpisodeCode(ep) }}</span>
           <span class="audit-path font-code" :title="ep.relativePath">{{ ep.relativePath }}</span>
-          <span class="audit-status text-ok font-code">{{ ep.sidecars?.length || 0 }} {{ labels.files || 'sidecars' }}</span>
         </div>
       </div>
     </div>
 
-    <div class="probe-card">
+    <div v-if="episode" class="probe-card">
       <div class="card-header-bar">
         <span class="header-title">{{ labels.mediaStreams || '内嵌媒体流' }}</span>
         <span v-if="inspection?.cached" class="item-count font-code">{{ labels.cachedProbe || '已缓存' }}</span>
@@ -155,17 +158,8 @@ const scopeLabel = computed(() => {
   flex: 1;
   font-size: 11px;
   color: var(--on-surface, #dce1fb);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.audit-status {
-  font-size: 10px;
-}
-
-.text-ok {
-  color: var(--secondary, #4edea3);
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .probe-summary {
