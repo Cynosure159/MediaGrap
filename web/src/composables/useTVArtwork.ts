@@ -1,5 +1,6 @@
 import { computed, onScopeDispose, reactive, shallowRef } from 'vue'
 import * as api from '@/api/library'
+import { RequestError } from '@/api/client'
 
 export interface TVArtworkContext {
   scope: 'show' | 'season'
@@ -20,6 +21,15 @@ export function useTVArtwork(
   const selected = reactive<Record<string, string>>({})
   let pollTimer: ReturnType<typeof setTimeout> | undefined
   let pollGeneration = 0
+  let pollAbort: AbortController | undefined
+
+  function cancelPolling() {
+    pollGeneration++
+    if (pollTimer !== undefined) clearTimeout(pollTimer)
+    pollTimer = undefined
+    pollAbort?.abort()
+    pollAbort = undefined
+  }
 
   const groups = computed(() => {
     const order: api.TVArtworkCandidate['kind'][] = context().scope === 'season'
@@ -36,29 +46,37 @@ export function useTVArtwork(
   }
 
   async function load() {
+    const generation = pollGeneration
     isLoading.value = true
     error.value = null
     try {
       const current = context()
-      candidates.value = (await api.tvArtworkCandidates(showId(), current.scope, current.seasonNumber)).items
+      const result = await api.tvArtworkCandidates(showId(), current.scope, current.seasonNumber)
+      if (generation !== pollGeneration) return
+      candidates.value = result.items
     } catch (caught) {
+      if (generation !== pollGeneration) return
       error.value = caught instanceof Error ? caught.message : 'Unable to load TV artwork candidates'
     } finally {
-      isLoading.value = false
+      if (generation === pollGeneration) isLoading.value = false
     }
   }
 
   async function scrape() {
+    const generation = pollGeneration
     isLoading.value = true
     error.value = null
     try {
       const current = context()
-      candidates.value = (await api.scrapeTVArtworkCandidates(csrfToken(), showId(), current.scope, current.seasonNumber)).items
+      const result = await api.scrapeTVArtworkCandidates(csrfToken(), showId(), current.scope, current.seasonNumber)
+      if (generation !== pollGeneration) return
+      candidates.value = result.items
       selectDefaultsForMissingArtwork()
     } catch (caught) {
+      if (generation !== pollGeneration) return
       error.value = caught instanceof Error ? caught.message : 'Unable to scrape TV artwork candidates'
     } finally {
-      isLoading.value = false
+      if (generation === pollGeneration) isLoading.value = false
     }
   }
 
@@ -73,58 +91,83 @@ export function useTVArtwork(
       error.value = 'Select at least one artwork candidate'
       return
     }
+    const generation = pollGeneration
     error.value = null
     try {
       const current = context()
-      plan.value = await api.previewTVArtworkSelection(csrfToken(), showId(), current.scope, current.seasonNumber, selections)
+      const nextPlan = await api.previewTVArtworkSelection(csrfToken(), showId(), current.scope, current.seasonNumber, selections)
+      if (generation === pollGeneration) plan.value = nextPlan
     } catch (caught) {
+      if (generation !== pollGeneration) return
       error.value = caught instanceof Error ? caught.message : 'Unable to preview TV artwork'
     }
   }
 
   async function apply() {
     if (!plan.value) return
+    cancelPolling()
+    const generation = pollGeneration
+    const controller = new AbortController()
+    pollAbort = controller
     isApplying.value = true
     error.value = null
     try {
-      plan.value = await api.applyTVArtwork(csrfToken(), plan.value.id)
-      const id = plan.value.id
-      const generation = ++pollGeneration
+      const queued = await api.applyTVArtwork(csrfToken(), plan.value.id, controller.signal)
+      if (generation !== pollGeneration || controller.signal.aborted) return
+      plan.value = queued
+      const id = queued.id
       const poll = async () => {
-        if (generation !== pollGeneration) return
+        pollTimer = undefined
+        if (generation !== pollGeneration || controller.signal.aborted) return
         try {
-          const latest = await api.getTVArtworkPlan(id)
-          if (generation !== pollGeneration) return
+          const latest = await api.getTVArtworkPlan(id, controller.signal)
+          if (generation !== pollGeneration || controller.signal.aborted) return
           plan.value = latest
-          if (latest.state === 'queued' || latest.state === 'running') pollTimer = setTimeout(poll, 800)
+          if (latest.state === 'queued' || latest.state === 'running') {
+            pollTimer = setTimeout(poll, 800)
+          } else {
+            pollAbort = undefined
+          }
         } catch {
+          if (generation !== pollGeneration || controller.signal.aborted) return
           // Keep the queued result visible until the next explicit status refresh.
         }
       }
       pollTimer = setTimeout(poll, 800)
     } catch (caught) {
+      if (generation !== pollGeneration || controller.signal.aborted) return
       error.value = caught instanceof Error ? caught.message : 'Unable to queue TV artwork download'
     } finally {
-      isApplying.value = false
+      if (generation === pollGeneration) isApplying.value = false
     }
   }
 
-  function closePlan() { plan.value = null }
+  function closePlan() {
+    cancelPolling()
+    isApplying.value = false
+    plan.value = null
+  }
   async function retryIndex() {
-    if (!plan.value || plan.value.state !== 'applied' || plan.value.indexState !== 'pending') return false
+    if (!plan.value || (plan.value.state !== 'applied' && plan.value.state !== 'failed') || plan.value.indexState !== 'pending' || plan.value.retryable === false) return false
     isApplying.value = true
     error.value = null
     try {
       plan.value = await api.retryTVArtworkIndex(csrfToken(), plan.value.id)
       return plan.value.indexState === 'updated'
     } catch (caught) {
+      const data = caught instanceof RequestError ? caught.data as { plan?: api.TVArtworkPlan; retryable?: boolean } | undefined : undefined
+      if (data?.plan) {
+        plan.value = { ...data.plan, retryable: data.retryable ?? data.plan.retryable }
+      } else {
+        plan.value = null
+      }
       error.value = caught instanceof Error ? caught.message : 'Unable to refresh TV artwork index'
       return false
     } finally {
       isApplying.value = false
     }
   }
-  onScopeDispose(() => { pollGeneration++; clearTimeout(pollTimer) })
+  onScopeDispose(cancelPolling)
 
   return { groups, selected, plan, error, isLoading, isApplying, load, scrape, select, preview, apply, retryIndex, closePlan }
 }

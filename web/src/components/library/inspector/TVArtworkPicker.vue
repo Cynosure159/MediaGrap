@@ -40,8 +40,16 @@ const artwork = useTVArtwork(
   hasExistingArtwork,
 )
 
+const canQueue = computed(() => artwork.plan.value?.state === 'previewed')
+const indexPending = computed(() => artwork.plan.value?.indexState === 'pending')
+const canRetryIndex = computed(() => {
+  const current = artwork.plan.value
+  return Boolean(current && (current.state === 'applied' || current.state === 'failed') && indexPending.value && current.retryable !== false)
+})
+
 watch([() => props.showId, context], () => {
-  if (context.value) artwork.load()
+  artwork.closePlan()
+  if (context.value) void artwork.load()
 }, { immediate: true })
 
 async function openCandidateDialog() {
@@ -74,20 +82,23 @@ async function retryIndex() {
       <button :class="['btn', artwork.plan.value ? 'btn-outline' : 'btn-primary']" type="button" :disabled="artwork.isLoading.value || !writable" @click="openCandidateDialog">
         {{ labels.scrapeFanart || 'Scrape Fanart.tv artwork' }}
       </button>
-      <p v-if="artwork.error.value && !isCandidateDialogOpen && !artwork.plan.value" class="picker-error" role="alert">{{ artwork.error.value }}</p>
+      <p v-if="artwork.error.value && !isCandidateDialogOpen" class="picker-error" role="alert">{{ artwork.error.value }}</p>
       <section v-if="artwork.plan.value" class="plan-summary">
         <p>{{ labels.artworkPreview || 'Artwork preview' }} · {{ artwork.plan.value.assets.length }}</p>
-        <p v-if="artwork.plan.value.state === 'applied'" class="index-status">
+        <p v-if="artwork.plan.value.state === 'applied'" class="index-status" role="status">
           {{ labels.artworkFileWritten || 'Image files written.' }} ·
-          {{ artwork.plan.value.indexState === 'pending' ? (labels.artworkIndexPending || 'Catalog index pending.') : (labels.artworkIndexUpdated || 'Catalog index updated.') }}
-          <button v-if="artwork.plan.value.indexState === 'pending'" class="btn btn-outline" type="button" :disabled="artwork.isApplying.value" @click="retryIndex">
-            {{ labels.artworkRetryIndex || 'Retry index only' }}
-          </button>
+          {{ indexPending ? (labels.artworkIndexPending || 'Catalog index pending.') : (labels.artworkIndexUpdated || 'Catalog index updated.') }}
+        </p>
+        <p v-else-if="artwork.plan.value.state === 'failed'" class="picker-error" role="alert">
+          {{ labels.artworkFailed || 'Artwork write failed. Review the target files.' }}
         </p>
         <ul class="plan-list"><li v-for="asset in artwork.plan.value.assets" :key="asset.kind">{{ asset.targetPath }}</li></ul>
         <div class="plan-actions">
           <button class="btn btn-ghost" type="button" @click="artwork.closePlan">{{ labels.cancel }}</button>
-          <button class="btn btn-primary" type="button" :disabled="artwork.isApplying.value || !writable" @click="apply">{{ labels.artworkApply || 'Queue download' }}</button>
+          <button v-if="canQueue" class="btn btn-primary" type="button" :disabled="artwork.isApplying.value || !writable" @click="apply">{{ labels.artworkApply || 'Queue download' }}</button>
+          <button v-else-if="canRetryIndex" class="btn btn-outline" type="button" :disabled="artwork.isApplying.value" @click="retryIndex">
+            {{ labels.artworkRetryIndex || 'Retry index only' }}
+          </button>
         </div>
       </section>
       <ArtworkSelectionDialog

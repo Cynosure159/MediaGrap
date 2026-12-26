@@ -573,7 +573,7 @@ func TestRetryTVArtworkIndexRejectsDeletedTarget(t *testing.T) {
 		t.Fatal(err)
 	}
 	retried, err := service.RetryTVArtworkIndex(ctx, plan.ID)
-	if err == nil || retried.IndexState == "updated" || retried.State != "failed" {
+	if err == nil || retried.IndexState == "updated" || retried.State != "failed" || !retried.Retryable {
 		t.Fatalf("deleted target was reported as indexed: %+v %v", retried, err)
 	}
 }

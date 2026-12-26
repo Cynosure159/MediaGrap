@@ -6,6 +6,7 @@ export class RequestError extends Error {
     readonly status: number,
     readonly code?: string,
     readonly write?: NfoWriteOutcome,
+    readonly data?: unknown,
   ) {
     super(message);
   }
@@ -30,6 +31,7 @@ export async function request<T>(
       response.status,
       data?.error?.code,
       data?.write,
+      data,
     );
   }
 

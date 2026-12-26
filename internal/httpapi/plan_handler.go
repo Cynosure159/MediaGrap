@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"net/http"
+	"time"
 
 	"github.com/mediagrap/mediagrap/internal/metadata"
 )
@@ -126,7 +127,13 @@ func (s *server) retryTVArtworkIndex(w http.ResponseWriter, r *http.Request) {
 	plan, err := s.metadata.RetryTVArtworkIndex(r.Context(), r.PathValue("id"))
 	if err != nil {
 		s.logger.Warn("TV artwork index refresh retry failed", "plan_id", r.PathValue("id"), "show_id", plan.ShowID, "error", err)
-		writeError(w, http.StatusConflict, "index_refresh_failed", "TV artwork was already written; the catalog index still needs updating")
+		plan.Retryable = plan.Retryable || (plan.IndexState == "pending" && (plan.State == "applied" || plan.State == "failed"))
+		writeJSON(w, http.StatusConflict, map[string]any{
+			"error":     map[string]string{"code": "index_refresh_failed", "message": "TV artwork was already written; the catalog index still needs updating"},
+			"plan":      plan,
+			"retryable": plan.Retryable,
+			"timestamp": time.Now().UTC().Format(time.RFC3339),
+		})
 		return
 	}
 	writeJSON(w, http.StatusOK, plan)

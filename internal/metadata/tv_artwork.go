@@ -57,6 +57,7 @@ type TVArtworkPlan struct {
 	CreatedAt  string           `json:"createdAt"`
 	IndexState string           `json:"indexState,omitempty"`
 	IndexError string           `json:"indexError,omitempty"`
+	Retryable  bool             `json:"retryable,omitempty"`
 	Assets     []TVArtworkAsset `json:"assets"`
 }
 
@@ -180,26 +181,27 @@ func (s *Service) RetryTVArtworkIndex(ctx context.Context, id string) (TVArtwork
 	if err != nil {
 		return TVArtworkPlan{}, err
 	}
-	if plan.State != "applied" {
+	if plan.State != "applied" && !(plan.State == "failed" && plan.IndexState == "pending") {
 		return plan, errors.New("TV artwork must be written before its index can be retried")
 	}
 	for _, asset := range plan.Assets {
 		info, statErr := os.Lstat(asset.TargetPath)
 		if statErr != nil || !info.Mode().IsRegular() || asset.TargetSize < 0 || asset.TargetModifiedAt < 0 || info.Size() != asset.TargetSize || info.ModTime().UnixNano() != asset.TargetModifiedAt {
 			detail := fmt.Sprintf("TV artwork target %q is missing or changed; review the file before refreshing the index", asset.TargetPath)
-			plan.IndexState, plan.IndexError, plan.State = "pending", detail, "failed"
+			plan.IndexState, plan.IndexError, plan.State, plan.Retryable = "pending", detail, "failed", true
 			_ = s.repo.UpdateTVArtworkPlanState(ctx, plan.ID, plan.State)
 			_ = s.repo.SetTVArtworkPlanIndexState(ctx, plan.ID, plan.IndexState, plan.IndexError)
 			return plan, errors.New(detail)
 		}
 		if err := s.repo.SetTVArtworkAsset(ctx, asset, plan.ShowID); err != nil {
-			plan.IndexState, plan.IndexError = "pending", err.Error()
+			plan.IndexState, plan.IndexError, plan.Retryable = "pending", err.Error(), true
 			_ = s.repo.SetTVArtworkPlanIndexState(ctx, plan.ID, plan.IndexState, plan.IndexError)
 			return plan, err
 		}
 	}
-	plan.IndexState, plan.IndexError = "updated", ""
+	plan.IndexState, plan.IndexError, plan.Retryable = "updated", "", false
 	if err := s.repo.SetTVArtworkPlanIndexState(ctx, plan.ID, plan.IndexState, ""); err != nil {
+		plan.IndexState, plan.IndexError, plan.Retryable = "pending", err.Error(), true
 		return plan, err
 	}
 	return plan, nil

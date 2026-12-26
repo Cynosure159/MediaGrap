@@ -69,7 +69,10 @@ const { groups, selected, plan, error, isLoading, isApplying, load, scrape, sele
 )
 const isCandidateDialogOpen = ref(false)
 onMounted(() => load())
-watch(() => props.itemId, () => load())
+watch(() => props.itemId, () => {
+  closePlan()
+  void load()
+})
 
 async function openCandidateDialog() {
   if (!props.writable) return

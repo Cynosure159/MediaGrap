@@ -49,6 +49,20 @@ describe("api client request", () => {
     await expect(request("/api/v1/test")).rejects.toThrow("Custom API Error");
   });
 
+  it("retains a failed artwork plan for the retry UI", async () => {
+    const plan = { id: "tv-plan", state: "failed", indexState: "pending" };
+    vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+      new Response(JSON.stringify({ error: { message: "Index pending" }, plan, retryable: true }), {
+        status: 409,
+        headers: { "Content-Type": "application/json" },
+      }),
+    );
+
+    await expect(request("/api/v1/tv/artwork-plans/tv-plan/retry-index")).rejects.toMatchObject({
+      data: { plan, retryable: true },
+    });
+  });
+
   it("throws generic error when response is not JSON on failure", async () => {
     vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
       new Response("Internal Server Error", { status: 500 }),

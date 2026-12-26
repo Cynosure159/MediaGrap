@@ -540,6 +540,7 @@ export interface TVArtworkPlan {
   assets: TVArtworkAsset[];
   indexState?: "updated" | "pending" | string;
   indexError?: string;
+	retryable?: boolean;
 }
 
 export interface Settings {

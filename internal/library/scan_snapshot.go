@@ -1,6 +1,7 @@
 package library
 
 import (
+	"bytes"
 	"context"
 	"encoding/xml"
 	"io"
@@ -88,12 +89,17 @@ func sidecarValid(path, kind string) bool {
 	if kind != "nfo" {
 		return true
 	}
+	const sidecarNFOLimit = 1 << 20
 	file, err := os.Open(path)
 	if err != nil {
 		return false
 	}
 	defer file.Close()
-	decoder := xml.NewDecoder(io.LimitReader(file, 1<<20+1))
+	data, err := io.ReadAll(io.LimitReader(file, sidecarNFOLimit+1))
+	if err != nil || len(data) > sidecarNFOLimit {
+		return false
+	}
+	decoder := xml.NewDecoder(bytes.NewReader(data))
 	var root struct {
 		XMLName xml.Name
 		Title   string `xml:"title"`

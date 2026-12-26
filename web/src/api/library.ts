@@ -247,10 +247,11 @@ export const previewArtworkSelection = (
     body: JSON.stringify({ selections }),
   });
 
-export const applyArtwork = (csrf: string, id: string) =>
+export const applyArtwork = (csrf: string, id: string, signal?: AbortSignal) =>
   request<ArtworkPlan>(`/api/v1/artwork-plans/${id}/apply`, {
     method: "POST",
     headers: { "X-CSRF-Token": csrf },
+    signal,
   });
 
 export const getArtworkPlan = (id: string, signal?: AbortSignal) =>
@@ -411,10 +412,11 @@ export const previewTVArtworkSelection = (
     body: JSON.stringify({ scope, seasonNumber, selections }),
   });
 
-export const applyTVArtwork = (csrf: string, planId: string) =>
+export const applyTVArtwork = (csrf: string, planId: string, signal?: AbortSignal) =>
   request<TVArtworkPlan>(`/api/v1/tv/artwork-plans/${planId}/apply`, {
     method: "POST",
     headers: { "X-CSRF-Token": csrf },
+    signal,
   });
 
 export const getTVArtworkPlan = (planId: string, signal?: AbortSignal) =>

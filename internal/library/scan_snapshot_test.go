@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/mediagrap/mediagrap/internal/platform/database"
@@ -236,13 +237,14 @@ func TestSidecarValidRejectsMalformedOrUntitledNFO(t *testing.T) {
 		"untitled.nfo":            "<movie></movie>",
 		"trailing-junk.nfo":       "<movie><title>Movie</title></movie><broken>",
 		"trailing-whitespace.nfo": "<movie><title>Movie</title></movie>\n \t",
+		"oversize-whitespace.nfo": "<movie><title>Movie</title></movie>" + strings.Repeat("\n", 1<<20),
 		"valid.nfo":               "<movie><title>Movie</title></movie>",
 	} {
 		if err := os.WriteFile(filepath.Join(root, name), []byte(content), 0600); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if sidecarValid(filepath.Join(root, "broken.nfo"), "nfo") || sidecarValid(filepath.Join(root, "untitled.nfo"), "nfo") || sidecarValid(filepath.Join(root, "trailing-junk.nfo"), "nfo") {
+	if sidecarValid(filepath.Join(root, "broken.nfo"), "nfo") || sidecarValid(filepath.Join(root, "untitled.nfo"), "nfo") || sidecarValid(filepath.Join(root, "trailing-junk.nfo"), "nfo") || sidecarValid(filepath.Join(root, "oversize-whitespace.nfo"), "nfo") {
 		t.Fatal("malformed or untitled NFO reported as valid")
 	}
 	if !sidecarValid(filepath.Join(root, "valid.nfo"), "nfo") || !sidecarValid(filepath.Join(root, "trailing-whitespace.nfo"), "nfo") {
