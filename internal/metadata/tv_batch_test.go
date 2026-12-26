@@ -280,6 +280,41 @@ func TestTVBatchRetryRejectsTargetChangedTargets(t *testing.T) {
 	}
 }
 
+func TestTVBatchRetryLeavesTargetChangedRowsFailed(t *testing.T) {
+	batch, _, db, root := newTVBatchFixture(t, 2)
+	addTVBatchEpisodeMetadata(t, db, 2)
+	plan, err := batch.Preview(t.Context(), tvBatchEpisodeRequests(2))
+	if err != nil {
+		t.Fatal(err)
+	}
+	queued, err := batch.Confirm(t.Context(), plan.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`UPDATE jobs SET state='failed' WHERE id=?`, queued.Job.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("missing.nfo", tvBatchEpisodeNFO(root, 2)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`UPDATE tv_batch_job_targets SET status='failed',error_code=CASE WHEN target_id=2 THEN 'target_changed' ELSE 'write_failed' END WHERE job_id=?`, queued.Job.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := batch.RetryFailed(t.Context(), queued.Job.ID); err != nil {
+		t.Fatal(err)
+	}
+	var retryStatus, changedStatus, changedCode string
+	if err := db.QueryRow(`SELECT status FROM tv_batch_job_targets WHERE job_id=? AND target_id=1`, queued.Job.ID).Scan(&retryStatus); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.QueryRow(`SELECT status,error_code FROM tv_batch_job_targets WHERE job_id=? AND target_id=2`, queued.Job.ID).Scan(&changedStatus, &changedCode); err != nil {
+		t.Fatal(err)
+	}
+	if retryStatus != "pending" || changedStatus != "failed" || changedCode != "target_changed" {
+		t.Fatalf("retry statuses=%s/%s code=%s", retryStatus, changedStatus, changedCode)
+	}
+}
+
 func TestTVBatchCancelAndRecoveryExposeReviewState(t *testing.T) {
 	batch, runner, db, _ := newTVBatchFixture(t, 1)
 	addTVBatchEpisodeMetadata(t, db, 1)

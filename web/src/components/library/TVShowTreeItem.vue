@@ -15,6 +15,7 @@ const emit = defineEmits<{
   toggle: [showId: number]
   select: [selection: TVSelection]
   contextmenu: [event: MouseEvent, target: { kind: 'show'; show: TVShow } | { kind: 'episode'; show: TVShow; episode: TVEpisode }]
+  more: [event: MouseEvent, target: { kind: 'show'; show: TVShow } | { kind: 'episode'; show: TVShow; episode: TVEpisode }]
 }>()
 
 const seasons = computed(() => {
@@ -131,6 +132,9 @@ function isEpisodeActive(seasonNumber: number, episodeId: number): boolean {
           </div>
         </div>
       </div>
+      <button type="button" class="row-more-button" :aria-label="labels.contextMore || 'More actions'" @click.stop="emit('more', $event, { kind: 'show', show })">
+        <span aria-hidden="true">•••</span>
+      </button>
     </div>
 
     <!-- Tree Children (Smooth, borderless hierarchy with guideline) -->

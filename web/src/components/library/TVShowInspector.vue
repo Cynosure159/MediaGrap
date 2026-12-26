@@ -15,6 +15,7 @@ import TVSeasonJobPanel from './inspector/TVSeasonJobPanel.vue'
 import TVCandidateComparison from './inspector/TVCandidateComparison.vue'
 import TVBatchPanel from './inspector/TVBatchPanel.vue'
 import { useTVSeasonJob } from '@/composables/useTVSeasonJob'
+import { requestTVShowDetail } from '@/composables/tvShowDetailRequest'
 import { logoArtworkKind } from './inspector/logoArtwork'
 import HeroAssetStatus from './inspector/HeroAssetStatus.vue'
 import TVInspectorHero from './inspector/TVInspectorHero.vue'
@@ -64,7 +65,10 @@ const isLocked = shallowRef(false)
 const availability = shallowRef<'ready' | 'checking' | 'missing' | 'uncertain'>('ready')
 const mutationsBlocked = computed(() => availability.value !== 'ready' || seasonJob.busy.value ||
   (props.selection?.kind === 'season' && (!seasonJob.verified.value || seasonJob.hasActive.value)))
-defineExpose({ scrapeBlocked: computed(() => mutationsBlocked.value || isSaving.value || isLoading.value || !!writePlan.value || !detail.value?.writable) })
+defineExpose({
+  scrapeBlocked: computed(() => mutationsBlocked.value || isSaving.value || isLoading.value || !!writePlan.value || !detail.value?.writable),
+  isDraftSavePending: () => isSaving.value,
+})
 let selectionGeneration = 0
 let initializingScope = false
 let mutationSequence = 0
@@ -370,7 +374,7 @@ async function loadDetail(id: number, preserveDraft = false) {
   isLoading.value = true
   error.value = null
   try {
-    const result = await api.tvShowDetail(id)
+    const result = await requestTVShowDetail(id, undefined, 'inspector')
     if (disposed || generation !== selectionGeneration || requestSequence !== detailRequestSequence || props.selection?.showId !== id) return
     const selection = props.selection
     availability.value = hasTarget(result, selection) ? 'ready' : 'missing'
@@ -405,7 +409,7 @@ const { retry: retryScanRefresh } = useInspectorScanRefresh(
     const sequence = detailRequestSequence
     availability.value = 'checking'
     try {
-      const result = await api.tvShowDetail(id, signal)
+      const result = await requestTVShowDetail(id, signal, 'inspector')
       if (!isCurrent() || signal.aborted || sequence !== detailRequestSequence || showId.value !== id) return
       if (generation !== selectionGeneration) return
       const missing = !hasTarget(result, selection)

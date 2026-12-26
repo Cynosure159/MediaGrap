@@ -888,7 +888,7 @@ func (s *TVBatchService) RetryFailed(ctx context.Context, id int64) (TVBatchJobR
 	if n, _ := result.RowsAffected(); n != 1 {
 		return TVBatchJobResult{}, ErrTVBatchConflict
 	}
-	if _, err = tx.ExecContext(ctx, `UPDATE tv_batch_job_targets SET status='pending',attempt=?,error_code='' WHERE job_id=? AND status='failed'`, retry+1, id); err != nil {
+	if _, err = tx.ExecContext(ctx, `UPDATE tv_batch_job_targets SET status='pending',attempt=?,error_code='' WHERE job_id=? AND status='failed' AND error_code<>'target_changed'`, retry+1, id); err != nil {
 		return TVBatchJobResult{}, err
 	}
 	if err = tx.Commit(); err != nil {

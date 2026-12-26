@@ -14,7 +14,7 @@ import { pickConfidentCandidate, showNfoCount } from '@/composables/autoScrapeMa
 import * as api from '@/api/library'
 import type { Candidate, MediaItem, TVSelection, TVShow, CatalogOptions } from '@/api/library'
 import type { InspectorTab } from '@/router'
-import { useDraftGuard } from '@/composables/useDraftGuard'
+import { useDraftGuard, type DraftGuardInspector } from '@/composables/useDraftGuard'
 
 const props = defineProps<{
   csrfToken: string
@@ -106,7 +106,7 @@ watch(() => props.catalogOptions, (value) => {
   }
 }, { deep: true })
 const { scanning, scanRevision, sourceItems, mediaItems, mediaTotal, mediaLoading, mediaError, mediaHasMore, loadMoreMedia, refreshMedia, refreshTVShows, tvShowItems, jobItems, error, sourcesLoaded, sourcesError, hasSources, refresh, scan: queueScan, confirmEmptyScan } = useLibrary(() => props.csrfToken)
-const draftGuard = useDraftGuard(() => movieInspector.value ?? tvInspector.value)
+const draftGuard = useDraftGuard(() => (movieInspector.value ?? tvInspector.value) as DraftGuardInspector | null)
 const scraperItem = computed(() => {
   const item = contextScraper.value?.item
   if (!item || !('seasonCount' in item)) return item
@@ -135,7 +135,7 @@ async function search(value = '', options?: CatalogOptions, updateRoute = true) 
   query.value = value
   if (options) catalogOptions.value = normalizeCatalogOptions(options)
   if (updateRoute) emit('catalogChange', query.value, catalogOptions.value)
-  if (props.mediaKind !== 'shows') await refreshMedia(value, catalogOptions.value)
+  if (props.mediaKind !== 'shows') await (refreshMedia ? refreshMedia(value, catalogOptions.value) : refresh(value, catalogOptions.value))
   else await refresh(query.value, catalogOptions.value)
 }
 
@@ -337,7 +337,7 @@ async function autoScrape(item: CatalogItem) {
 }
 
 onMounted(async () => {
-  await refresh()
+  await refresh(query.value, catalogOptions.value)
 })
 </script>
 
@@ -397,6 +397,8 @@ onMounted(async () => {
       <template v-if="props.mediaKind !== 'shows'">
         <MediaCatalog id="library-catalog"
           :items="mediaItems"
+          :initial-query="query"
+          :initial-options="catalogOptions"
           :total="mediaTotal"
           :loading="mediaLoading"
           :load-error="mediaError"
@@ -437,6 +439,8 @@ onMounted(async () => {
       <template v-else>
         <TVShowCatalog id="library-catalog"
           :items="tvShowItems"
+          :initial-query="query"
+          :initial-options="catalogOptions"
           :selected="selectedTvSelection"
           :active-job="activeJob"
           :scanning="scanBusy"
