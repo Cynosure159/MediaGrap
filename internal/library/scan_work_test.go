@@ -359,4 +359,36 @@ func TestScanWorkItemsPaginateBeyondHundred(t *testing.T) {
 	}
 }
 
+func TestScanWorkDeletedMediaRemainsMissingDetail(t *testing.T) {
+	db, err := database.Open(filepath.Join(t.TempDir(), "scan-work-deleted.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	if err := database.Migrate(t.Context(), db); err != nil {
+		t.Fatal(err)
+	}
+	service := NewService(db, nil)
+	if _, err := db.ExecContext(t.Context(), `
+		INSERT INTO sources(id,name,root_path) VALUES(1,'Fixture','/media');
+		INSERT INTO jobs(id,kind,source_id,state) VALUES(2,'scan',1,'succeeded');
+		INSERT INTO media_items(id,source_id,relative_path,title_hint,file_size,modified_at) VALUES(8,1,'Deleted.mkv','Deleted',1,'now');
+		INSERT INTO scan_work_items(id,scan_job_id,source_id,media_item_id,change_type,reasons_json,affected_files_json,next_action,status) VALUES(11,2,1,8,'updated','["unmatched"]','["Deleted.mkv"]','match','pending')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(t.Context(), `DELETE FROM media_items WHERE id=8`); err != nil {
+		t.Fatal(err)
+	}
+	item, err := service.GetScanWorkItem(t.Context(), 11)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if item.MediaItemID != nil || !item.Missing || item.MediaKind != "movie" || item.Scope != "movie" || item.RelativePath != "Deleted.mkv" {
+		t.Fatalf("deleted media should remain a missing movie detail: %+v", item)
+	}
+	if _, err := service.UpdateScanWorkItem(t.Context(), 11, ScanWorkStatusSnoozed); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func ptrInt64(value int64) *int64 { return &value }
