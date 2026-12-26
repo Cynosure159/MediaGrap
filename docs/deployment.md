@@ -8,7 +8,7 @@ MediaGrap ships as a single non-root `scratch` container (`linux/amd64` and `lin
 
 | Container path | Access & purpose |
 | --- | --- |
-| `/config` | Read/write. Stores SQLite (`mediagrap.db`), settings, sessions, jobs, and audit logs. Keep private and back up. |
+| `/config` | Read/write. Stores SQLite (`mediagrap.db`), settings, sessions, jobs, audit logs, and the first-admin `setup-token`. Keep private and back up. |
 | `/cache` | Read/write. Disposable cache and temp files. |
 | `/media/...` | Mounted media library. Start read-only; switch to read/write when ready to write NFOs, artwork, or renames. |
 
@@ -25,7 +25,7 @@ sudo install -d -m 0750 -o 65532 -g 65532 runtime/config runtime/cache
 
 ## First setup and TLS
 
-**Important:** The first person to visit a fresh instance can create the administrator account. Keep a brand-new instance on a private/local network (or SSH tunnel) until setup is finished.
+On a fresh instance MediaGrap creates `/config/setup-token` with mode `0600` before serving HTTP. The setup page requires this one-time credential and consumes the file after the first administrator is created. Read it from the host bind mount (for example, `sudo cat runtime/config/setup-token`) on a trusted local connection, then remove any copied value from shell history or notes. Keep the brand-new instance on a private/local network until setup is finished.
 
 For non-local access, run MediaGrap behind an HTTPS reverse proxy:
 - Set `MEDIAGRAP_SECURE_SESSION_COOKIE=true` (or `--secure-session-cookie=true`) when clients reach the proxy over HTTPS. Do **not** enable it for plain HTTP, or browser login won't stick. (`X-Forwarded-Proto` is not auto-trusted.)
@@ -51,15 +51,76 @@ Webhook and MCP env vars are documented in [Integrations](integrations.md#config
 
 ## Backup and upgrade
 
-Database migrations run automatically at startup, and there is no built-in backup or downgrade command. Before upgrading:
+Database migrations run automatically at startup. The `backup`, `restore`, and `sidecar` commands below run offline, so stop the application before copying SQLite state. A config archive includes every regular file under `/config`, including `mediagrap.db`, `-wal`, `-shm`, sessions, settings, jobs, audit history, and the image version/commit that created the archive. A separately mounted Webhook key is stored as a distinct archive entry and must be restored to its mounted target. `/cache` is disposable and is not included.
 
-1. Stop MediaGrap so active jobs and writes finish cleanly.
-2. Back up the **entire `/config` directory** (including `mediagrap.db`, `-wal`, and `-shm` files—never copy a live `.db` file alone), plus any separately mounted Webhook master key.
-3. Back up media-side NFO/artwork separately if you plan to run bulk writes or renames. (`/cache` does not need backup.)
-4. Note your current image digest, pull the new pinned image, and start the container with the same mounts.
-5. Verify `/readyz` and confirm your media mounts are present before running a scan (scanning an accidentally empty mountpoint marks indexed items as missing).
+Stop the service and create a config archive with the same pinned image that is running:
 
-To restore: stop the container, replace `/config` (and the Webhook key) from backup, and start the matching previous image.
+```sh
+docker compose stop mediagrap
+mkdir -p backups
+docker run --rm --user 65532:65532 \
+  -v "$PWD/runtime/config:/config:ro" \
+  -v "$PWD/backups:/backups" \
+  -v "$PWD/runtime/webhook.key:/webhook.key:ro" \
+  cynosure159/mediagrap:1.3.2 \
+  backup --config-dir /config --webhook-key /webhook.key \
+  --output /backups/mediagrap-config-1.3.2.tar.gz
+```
+
+Keep the media mount separate. This command archives only NFO and artwork sidecars and never includes video files:
+
+```sh
+docker run --rm --user 65532:65532 \
+  -v /srv/media:/media:ro -v "$PWD/backups:/backups" \
+  cynosure159/mediagrap:1.3.2 \
+  sidecar backup --media-root /media --output /backups/media-sidecars.tar.gz
+```
+
+Before changing a config directory, run a restore preview against a temporary directory. The preview reports the archive source, image metadata, source count, locked-media count, job counts by state, and every file action. No target is changed during this command:
+
+```sh
+mkdir -p /tmp/mediagrap-restore-config
+docker run --rm --user 65532:65532 \
+  -v /tmp/mediagrap-restore-config:/config \
+  -v "$PWD/backups:/backups:ro" \
+  -v "$PWD/runtime/webhook.key:/webhook.key" \
+  cynosure159/mediagrap:1.3.2 \
+  restore --archive /backups/mediagrap-config-1.3.2.tar.gz \
+  --config-dir /config --webhook-key /webhook.key
+```
+
+After checking that range, apply it with the explicit confirmation flag. The command preserves replaced files under `.mediagrap-restore-backup-*` and aborts if a target changed after preview:
+
+```sh
+docker run --rm --user 65532:65532 \
+  -v /tmp/mediagrap-restore-config:/config \
+  -v "$PWD/backups:/backups:ro" \
+  -v "$PWD/runtime/webhook.key:/webhook.key" \
+  cynosure159/mediagrap:1.3.2 \
+  restore --archive /backups/mediagrap-config-1.3.2.tar.gz \
+  --config-dir /config --webhook-key /webhook.key --apply --confirm
+```
+
+For one NFO, preview the textual diff and apply only after inspecting it. `--file` accepts one path relative to the media root. A later manual edit causes apply to fail instead of overwriting that edit. Every replaced sidecar is copied to `.mediagrap-sidecar-backup-*` first, one entry at a time:
+
+```sh
+docker run --rm --user 65532:65532 \
+  -v /srv/media:/media \
+  -v "$PWD/backups:/backups:ro" \
+  cynosure159/mediagrap:1.3.2 \
+  sidecar restore --archive /backups/media-sidecars.tar.gz \
+  --media-root /media --file 'Movies/Example/Example.nfo'
+
+# Re-run the same preview command, then add explicit confirmation:
+docker run --rm --user 65532:65532 \
+  -v /srv/media:/media \
+  -v "$PWD/backups:/backups:ro" \
+  cynosure159/mediagrap:1.3.2 \
+  sidecar restore --archive /backups/media-sidecars.tar.gz \
+  --media-root /media --file 'Movies/Example/Example.nfo' --apply --confirm
+```
+
+For an upgrade, record the old image tag or digest, create both archives, pull the new pinned image, and start it with the same mounts. To restore an instance, stop it, run the config preview against a temporary config directory, apply the reviewed archive to the mounted `/config`, restore the Webhook key to its separately mounted path, and start the image version recorded in the manifest. Verify `/readyz`, the source mounts, locked fields, and persisted jobs before scanning. Never scan an accidentally empty mountpoint.
 
 ## Health and troubleshooting
 

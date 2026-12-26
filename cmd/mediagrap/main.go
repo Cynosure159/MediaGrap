@@ -19,9 +19,18 @@ var (
 )
 
 func main() {
-	if len(os.Args) > 1 && os.Args[1] == "healthcheck" {
-		runHealthcheck()
-		return
+	if len(os.Args) > 1 {
+		switch os.Args[1] {
+		case "healthcheck":
+			runHealthcheck()
+			return
+		case "backup", "restore", "sidecar":
+			if err := runBackupCLI(os.Args[1], os.Args[2:]); err != nil {
+				fmt.Fprintln(os.Stderr, err)
+				os.Exit(1)
+			}
+			return
+		}
 	}
 
 	config, err := app.LoadConfig(os.Args[1:])
@@ -47,6 +56,19 @@ func main() {
 	if err := application.Run(ctx); err != nil && !errors.Is(err, context.Canceled) {
 		logger.Error("application stopped unexpectedly", "error", err)
 		os.Exit(1)
+	}
+}
+
+func runBackupCLI(command string, args []string) error {
+	switch command {
+	case "backup":
+		return runBackupCommand(args)
+	case "restore":
+		return runRestoreCommand(args)
+	case "sidecar":
+		return runSidecarCommand(args)
+	default:
+		return fmt.Errorf("unknown command %q", command)
 	}
 }
 

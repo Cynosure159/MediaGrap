@@ -15,13 +15,14 @@ MediaGrap 是一款面向 NAS 和家庭服务器的轻量、自托管**电影与
 - **安全的文件操作**：手动写入 NFO、图片和重命名前可预览变更。刮削匹配前会显示立即写入的范围。
 - **后台按季刮削写入**：支持在后台批量刮削整季电视剧并写入 NFO，可查看逐集结果、取消任务以及仅重试失败项。
 - **自动化与集成**：支持定时扫描、HTTP/SOCKS5 代理、Webhook 通知和按来源授权的 MCP 自动化（涉及电影文件写入需在网页审批）。
+- **批量写入前的恢复能力**：停服备份完整配置和独立媒体 sidecar，恢复预演核对来源/锁/任务，单个 NFO 展示差异并要求显式确认，预览后人工修改不会被覆盖。
 - **单容器部署**：单个非 root Docker 容器，内嵌 Go 后端、Vue PWA（中英文、明暗/跟随系统主题）和 SQLite WAL 数据库。
 
-> 项目仍在持续迭代，暂不提供自动备份恢复或跨文件全局回滚。详见[使用指南](docs/usage.md)与[路线图](docs/roadmap.md)。
+> MediaGrap 的恢复操作均需明确预演和确认，不会静默覆盖预览后修改的 sidecar，也不会回滚无关文件。详见[使用指南](docs/usage.md)与[路线图](docs/roadmap.md)。
 
 ## Docker 快速体验
 
-> **首次启动提醒：** 新实例第一次打开时，谁先访问谁就能创建管理员账号。请先在受信任的局域网或本机完成初始化，再开放反代访问。
+> **首次启动提醒：** 新实例会在 `/config/setup-token` 生成一次性初始化凭据。请从私有宿主机挂载目录读取并完成初始化，再开放反代访问。
 
 ### 1. 创建状态目录
 
@@ -75,11 +76,11 @@ docker compose up -d
 
 | 容器路径 | 用途 |
 | --- | --- |
-| `/config` | SQLite 数据库、设置、登录会话、任务与审计记录（敏感数据，注意备份与权限） |
+| `/config` | SQLite 数据库、设置、登录会话、任务、审计记录和一次性初始化凭据（敏感数据，注意备份与权限） |
 | `/cache` | 临时缓存文件，可随时清理 |
 | `/media` | 挂载的媒体库目录；设置中添加的来源路径必须位于 `MEDIAGRAP_MEDIA_ROOTS` 内 |
 
-在浏览器打开 <http://127.0.0.1:8080> 创建管理员。如使用 HTTPS 反向代理，请开启 `MEDIAGRAP_SECURE_SESSION_COOKIE=true`。详见[部署与排错](docs/deployment.md)。
+在浏览器打开 <http://127.0.0.1:8080>，填入 `runtime/config/setup-token` 中的一次性凭据并创建管理员。如使用 HTTPS 反向代理，请开启 `MEDIAGRAP_SECURE_SESSION_COOKIE=true`。详见[部署与排错](docs/deployment.md)。
 
 ## 上手流程
 
@@ -97,8 +98,9 @@ docker compose up -d
 ## 备份与升级
 
 1. 先停止容器——不要只复制运行中的 `mediagrap.db`，因为新写入的数据可能还在 SQLite WAL 文件里。
-2. 备份整个 `runtime/config` 目录（如有 Webhook 主密钥文件一并备份），并单独备份媒体目录旁的 NFO/图片。
-3. 拉取固定版本的新镜像后执行 `docker compose up -d`。
+2. 使用 `mediagrap backup` 备份整个 `/config` 和另挂的 Webhook 主密钥，使用 `mediagrap sidecar backup` 单独备份媒体旁的 NFO/图片。两个归档都会记录对应镜像构建版本。
+3. 先用 `mediagrap restore`（不带 `--apply`）在临时目录预演，核对来源、锁、任务和逐项范围。检查单个 NFO 的差异后，仅在同一预演范围使用 `--apply --confirm`。预演后的人工作动会使恢复失败，不会被覆盖。
+4. 拉取固定版本的新镜像后执行 `docker compose up -d`。
 
 完整步骤见[备份与升级](docs/deployment.md#backup-and-upgrade)。
 

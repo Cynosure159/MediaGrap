@@ -113,7 +113,8 @@ type SettingsService interface {
 // AuthService defines the subset of authentication methods needed by httpapi handlers.
 type AuthService interface {
 	NeedsSetup(ctx context.Context) (bool, error)
-	Setup(ctx context.Context, username, password string) (*auth.Session, error)
+	BootstrapRequired(ctx context.Context) (bool, error)
+	Setup(ctx context.Context, username, password string, bootstrapToken ...string) (*auth.Session, error)
 	Login(ctx context.Context, username, password string) (*auth.Session, error)
 	Logout(ctx context.Context, token string) error
 	Authenticate(ctx context.Context, token string) (*auth.Session, error)

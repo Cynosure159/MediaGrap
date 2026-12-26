@@ -38,7 +38,7 @@ export { request } from "./client";
 
 // Auth & Setup
 export const setupStatus = () =>
-  request<{ needsSetup: boolean }>("/api/v1/setup/status");
+  request<{ needsSetup: boolean; bootstrapRequired: boolean }>("/api/v1/setup/status");
 
 export const session = () => request<Session>("/api/v1/session");
 
@@ -49,11 +49,11 @@ export const signIn = (username: string, password: string) =>
     body: JSON.stringify({ username, password }),
   });
 
-export const setup = (username: string, password: string) =>
+export const setup = (username: string, password: string, bootstrapToken = "") =>
   request<Session>("/api/v1/setup", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ username, password }),
+    body: JSON.stringify({ username, password, bootstrapToken }),
   });
 
 // Sources

@@ -20,7 +20,7 @@ openssl rand -hex 32 > webhook.key
 sudo chown 65532:65532 webhook.key
 ```
 
-将该文件只读挂载进容器（例如 `/config/webhook.key`），并设置 `MEDIAGRAP_WEBHOOK_KEY_FILE=/config/webhook.key`。**备份时务必同时保存数据库与该密钥文件**；丢失主密钥后无法解密已有 Webhook 的签名 Secret。未配置主密钥时仅禁用 Webhook 投递，不影响其他功能。
+将该文件只读挂载进容器（例如 `/config/webhook.key`），并设置 `MEDIAGRAP_WEBHOOK_KEY_FILE=/config/webhook.key`。停服后使用 `mediagrap backup --webhook-key /config/webhook.key` 会把它作为独立 archive entry 与完整 `/config` 一起保存，恢复时在 `restore` 预演和应用命令中再次指定目标路径。**备份时务必同时保存数据库与该密钥文件**；丢失主密钥后无法解密已有 Webhook 的签名 Secret。未配置主密钥时仅禁用 Webhook 投递，不影响其他功能。
 
 ### 环境变量
 

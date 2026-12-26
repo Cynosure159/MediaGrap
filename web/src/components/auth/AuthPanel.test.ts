@@ -9,6 +9,8 @@ const labels = {
   welcome: 'Welcome back',
   setupIntro: 'This account controls media sources.',
   signInIntro: 'Sign in to review your library.',
+  bootstrapToken: 'One-time setup credential',
+  bootstrapTokenHint: 'Read it from config/setup-token.',
   username: 'Username',
   password: 'Password',
   create: 'Create',
@@ -20,6 +22,7 @@ describe('AuthPanel', () => {
     const wrapper = mount(AuthPanel, {
       props: {
         setup: true,
+        bootstrapRequired: true,
         error: null,
         labels,
       },
@@ -27,6 +30,7 @@ describe('AuthPanel', () => {
 
     expect(wrapper.text()).toContain('Create administrator')
     expect(wrapper.find('button[type="submit"]').text()).toContain('Create')
+    expect(wrapper.find('#auth-bootstrap-token').exists()).toBe(true)
   })
 
   it('renders in login mode with sign in button', () => {
@@ -68,7 +72,17 @@ describe('AuthPanel', () => {
     await wrapper.find('form').trigger('submit.prevent')
 
     expect(wrapper.emitted('submit')).toHaveLength(1)
-    expect(wrapper.emitted('submit')?.[0]).toEqual(['myuser', 'mypassword123'])
+    expect(wrapper.emitted('submit')?.[0]).toEqual(['myuser', 'mypassword123', ''])
+  })
+
+  it('includes the one-time setup credential when required', async () => {
+    const wrapper = mount(AuthPanel, {
+      props: { setup: true, bootstrapRequired: true, error: null, labels },
+    })
+    await wrapper.find('#auth-bootstrap-token').setValue('bootstrap-secret')
+    await wrapper.find('#auth-password').setValue('mypassword123')
+    await wrapper.find('form').trigger('submit.prevent')
+    expect(wrapper.emitted('submit')?.[0]).toEqual(['admin', 'mypassword123', 'bootstrap-secret'])
   })
 
   it('emits toggleLocale when language button is clicked', async () => {

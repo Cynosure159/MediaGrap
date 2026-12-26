@@ -10,6 +10,7 @@ import (
 	"github.com/mediagrap/mediagrap/internal/webhooks"
 	"log/slog"
 	"net/http"
+	"path/filepath"
 	"sync"
 	"time"
 
@@ -53,6 +54,11 @@ func New(config Config, logger *slog.Logger, build BuildInfo) (*Application, err
 		db.Close()
 		return nil, err
 	}
+	authService := auth.NewService(db, filepath.Join(config.ConfigDir, "setup-token"))
+	if _, err := authService.EnsureSetupToken(context.Background()); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("prepare first-admin setup: %w", err)
+	}
 
 	libraryService := library.NewService(db, config.MediaRoots)
 	libraryService.SetLogger(logger)
@@ -93,7 +99,7 @@ func New(config Config, logger *slog.Logger, build BuildInfo) (*Application, err
 	}
 	mcpHandler := mcp.New(tokenService, libraryService, config.MCPOrigins, logger)
 	mcpHandler.SetAutomation(automationService)
-	handler := httpapi.NewServer(logger, db, httpapi.BuildInfo{Version: build.Version, Commit: build.Commit, BuiltAt: build.BuiltAt}, auth.NewService(db), libraryService, metadataService, settingsService, httpapi.RuntimePaths{TVJobs: tvJobs, SecureSessionCookie: config.SecureSessionCookie, ConfigDir: config.ConfigDir, CacheDir: config.CacheDir, Webhooks: webhookService, MCP: mcpHandler, Automation: automationService})
+	handler := httpapi.NewServer(logger, db, httpapi.BuildInfo{Version: build.Version, Commit: build.Commit, BuiltAt: build.BuiltAt}, authService, libraryService, metadataService, settingsService, httpapi.RuntimePaths{TVJobs: tvJobs, SecureSessionCookie: config.SecureSessionCookie, ConfigDir: config.ConfigDir, CacheDir: config.CacheDir, Webhooks: webhookService, MCP: mcpHandler, Automation: automationService})
 	return &Application{
 		config:     config,
 		automation: automationService,

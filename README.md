@@ -15,13 +15,14 @@ It manages metadata and sidecar files only—it is not a media player, downloade
 - **Safe file operations**: Previewable NFO/artwork write plans, movie/TV rename templates with dry-run previews, persisted jobs, and an audit log.
 - **Background TV season scraping**: Scrape and write a full season's NFOs in the background with per-target status, cancellation, and failed-only retry.
 - **Automation & integrations**: Scheduled scans, outbound HTTP/SOCKS5 proxy, Webhooks, and source-scoped MCP automation (movie file writes require browser approval).
+- **Recovery before batch writes**: Offline config and sidecar backups, restore previews with source/lock/job checks, single-NFO diffs, and explicit change-safe confirmation.
 - **Single-container deployment**: One non-root Docker container with a Go server, embedded Vue PWA (English/Chinese, dark/light/system themes), and SQLite WAL.
 
-> MediaGrap is under active development and does not provide automatic backups or global file rollback. See [Usage](docs/usage.md) and the [Roadmap](docs/roadmap.md).
+> MediaGrap keeps recovery explicit. It does not silently roll back unrelated files or replace a sidecar changed after a restore preview. See [Usage](docs/usage.md) and the [Roadmap](docs/roadmap.md).
 
 ## Quick start (Docker)
 
-> **First-run note:** Whoever opens a fresh instance first can create the administrator account. Finish initial setup on a trusted local or private network before exposing the app behind a reverse proxy.
+> **First-run note:** A fresh instance creates a one-time credential at `/config/setup-token`; read it from the private host bind mount and finish setup before exposing the app behind a reverse proxy.
 
 ### 1. Create state directories
 
@@ -75,11 +76,11 @@ For production, pin a specific version tag (e.g. `cynosure159/mediagrap:1.0.0`) 
 
 | Container path | Purpose |
 | --- | --- |
-| `/config` | SQLite database, settings, sessions, jobs, and audit history (keep private & back up) |
+| `/config` | SQLite database, settings, sessions, jobs, audit history, and the one-time setup credential (keep private & back up) |
 | `/cache` | Disposable cache and temporary files |
 | `/media` | Mounted media library; source paths added in Settings must stay inside `MEDIAGRAP_MEDIA_ROOTS` |
 
-Open <http://127.0.0.1:8080> to create your admin account. If you deploy behind an HTTPS reverse proxy, set `MEDIAGRAP_SECURE_SESSION_COOKIE=true`. See [Deployment & Troubleshooting](docs/deployment.md).
+Open <http://127.0.0.1:8080>, enter the one-time credential from `runtime/config/setup-token`, and create your admin account. If you deploy behind an HTTPS reverse proxy, set `MEDIAGRAP_SECURE_SESSION_COOKIE=true`. See [Deployment & Troubleshooting](docs/deployment.md).
 
 ## First library workflow
 
@@ -97,8 +98,9 @@ More details: [Usage Guide](docs/usage.md) · [Webhooks & MCP](docs/integrations
 ## Backup and upgrade
 
 1. Stop the container first—never copy a live `mediagrap.db` alone, because recent writes may still be in SQLite WAL files.
-2. Back up the entire `runtime/config` directory (plus any separately mounted Webhook key) and your media sidecars.
-3. Pull the new pinned image and run `docker compose up -d`.
+2. Run `mediagrap backup` for the entire `/config` tree and the separately mounted Webhook key. Run `mediagrap sidecar backup` for media NFO/artwork. Both archives record the image build.
+3. Run `mediagrap restore` without `--apply` against a temporary directory and review source, lock, job, and per-file results. Apply only with `--apply --confirm`; sidecar restores show a single-NFO diff and refuse later edits.
+4. Pull the new pinned image and run `docker compose up -d`.
 
 Full steps: [Backup and Upgrade](docs/deployment.md#backup-and-upgrade).
 

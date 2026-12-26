@@ -4,10 +4,13 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
+	"crypto/subtle"
 	"database/sql"
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -29,9 +32,21 @@ type Session struct {
 	ExpiresAt time.Time
 }
 
-type Service struct{ db *sql.DB }
+type Service struct {
+	db             *sql.DB
+	setupTokenPath string
+}
 
-func NewService(db *sql.DB) *Service { return &Service{db: db} }
+// NewService accepts an optional setup-token path. Existing embedded callers
+// and tests may omit it, while the application always supplies the persistent
+// path under /config.
+func NewService(db *sql.DB, setupTokenPath ...string) *Service {
+	path := ""
+	if len(setupTokenPath) > 0 {
+		path = strings.TrimSpace(setupTokenPath[0])
+	}
+	return &Service{db: db, setupTokenPath: path}
+}
 
 func (s *Service) NeedsSetup(ctx context.Context) (bool, error) {
 	var count int
@@ -41,8 +56,83 @@ func (s *Service) NeedsSetup(ctx context.Context) (bool, error) {
 	return count == 0, nil
 }
 
-func (s *Service) Setup(ctx context.Context, username, password string) (*Session, error) {
+// EnsureSetupToken creates the one-time credential on a fresh instance. The
+// token is stored with owner-only permissions in the config directory and is
+// removed after a successful setup.
+func (s *Service) EnsureSetupToken(ctx context.Context) (string, error) {
+	if s.setupTokenPath == "" {
+		return "", nil
+	}
+	needs, err := s.NeedsSetup(ctx)
+	if err != nil {
+		return "", err
+	}
+	if !needs {
+		_ = os.Remove(s.setupTokenPath)
+		return "", nil
+	}
+	if err := os.MkdirAll(filepath.Dir(s.setupTokenPath), 0o750); err != nil {
+		return "", fmt.Errorf("create setup token directory: %w", err)
+	}
+	if data, err := os.ReadFile(s.setupTokenPath); err == nil {
+		token := strings.TrimSpace(string(data))
+		if token != "" {
+			return token, nil
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return "", fmt.Errorf("read setup token: %w", err)
+	}
+	token, err := randomToken(24)
+	if err != nil {
+		return "", err
+	}
+	temporary, err := os.CreateTemp(filepath.Dir(s.setupTokenPath), ".mediagrap-setup-token-*.tmp")
+	if err != nil {
+		return "", fmt.Errorf("create setup token: %w", err)
+	}
+	temporaryName := temporary.Name()
+	defer os.Remove(temporaryName)
+	if err := temporary.Chmod(0o600); err == nil {
+		_, err = temporary.WriteString(token + "\n")
+	}
+	if err == nil {
+		err = temporary.Sync()
+	}
+	if closeErr := temporary.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		return "", fmt.Errorf("write setup token: %w", err)
+	}
+	if err := os.Rename(temporaryName, s.setupTokenPath); err != nil {
+		return "", fmt.Errorf("publish setup token: %w", err)
+	}
+	return token, nil
+}
+
+func (s *Service) BootstrapRequired(ctx context.Context) (bool, error) {
+	if s.setupTokenPath == "" {
+		return false, nil
+	}
+	needs, err := s.NeedsSetup(ctx)
+	if err != nil || !needs {
+		return false, err
+	}
+	data, err := os.ReadFile(s.setupTokenPath)
+	if errors.Is(err, os.ErrNotExist) {
+		return true, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return strings.TrimSpace(string(data)) != "", nil
+}
+
+func (s *Service) Setup(ctx context.Context, username, password string, bootstrapToken ...string) (*Session, error) {
 	if err := validateCredentials(username, password); err != nil {
+		return nil, err
+	}
+	if err := s.validateBootstrapToken(bootstrapToken...); err != nil {
 		return nil, err
 	}
 	tx, err := s.db.BeginTx(ctx, nil)
@@ -72,7 +162,32 @@ func (s *Service) Setup(ctx context.Context, username, password string) (*Sessio
 	if err := tx.Commit(); err != nil {
 		return nil, err
 	}
+	if s.setupTokenPath != "" {
+		_ = os.Remove(s.setupTokenPath)
+	}
 	return session, nil
+}
+
+func (s *Service) validateBootstrapToken(candidate ...string) error {
+	if s.setupTokenPath == "" {
+		return nil
+	}
+	if len(candidate) == 0 || strings.TrimSpace(candidate[0]) == "" {
+		return errors.New("one-time setup credential is required")
+	}
+	data, err := os.ReadFile(s.setupTokenPath)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return errors.New("one-time setup credential is unavailable")
+		}
+		return fmt.Errorf("read setup token: %w", err)
+	}
+	want := sha256.Sum256([]byte(strings.TrimSpace(string(data))))
+	got := sha256.Sum256([]byte(strings.TrimSpace(candidate[0])))
+	if subtle.ConstantTimeCompare(want[:], got[:]) != 1 {
+		return errors.New("invalid one-time setup credential")
+	}
+	return nil
 }
 
 func (s *Service) Login(ctx context.Context, username, password string) (*Session, error) {

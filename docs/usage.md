@@ -54,7 +54,7 @@ Select any movie or show/season/episode to open the 5 workshop tabs: **Overview*
 
 - **Important — Candidate selection writes NFO immediately**: Searching TMDb is read-only, but **selecting a match candidate** saves the metadata and immediately writes the Kodi NFO file(s) after path/conflict validation. Back up sidecars before matching on a writable mount.
 - **Safe file writes**: NFO writes validate path boundaries and conflicts, stage to a temporary file in the same directory, preserve existing file permissions (or use `0644` for new files so Kodi/Jellyfin can read them), and atomically replace the target.
-- **No automatic backup or global rollback**: Metadata saves and file writes are separate steps. If a file write fails after saving metadata, the UI reports it clearly and keeps your saved metadata.
+- **Recovery is explicit**: Metadata saves and file writes are separate steps. If a file write fails after saving metadata, the UI reports it clearly and keeps your saved metadata. Offline archives are reviewed and applied with the `mediagrap` commands documented in [Deployment](deployment.md#backup-and-upgrade), not as an automatic global rollback.
 
 ### Compare and confirm an NFO
 
@@ -66,6 +66,12 @@ Select any movie or show/season/episode to open the 5 workshop tabs: **Overview*
 The same status split applies to artwork downloads and confirmed renames. A pending index refresh can be retried from the plan after the image or renamed file is already on disk. A malformed or title-less NFO remains visible as an invalid local source and does not count as ready in the catalog.
 
 The browser reads movie XML with `GET /api/v1/media/{id}/nfo` and sends the movie draft to `POST /api/v1/media/{id}/write-plans`. It confirms a plan with `POST /api/v1/write-plans/{planId}/apply`. Show and season requests include `expectedNfoCount`. If the count changes, the server returns `409 nfo_scope_changed` before saving. The result separates `metadataSaved` from `nfoWritten`. Success responses list the files in `results`. On partial failure, inspect `write.results` and retry only entries marked `retryable` using their own `planId`.
+
+### Offline recovery before a batch overwrite
+
+`mediagrap backup` must run with the service stopped. It archives the complete `/config` directory, including SQLite `-wal` and `-shm` files, and records the image version, commit, and build time. Pass `--webhook-key` for a separately mounted Webhook master key. Use `mediagrap sidecar backup --media-root /media` for NFO and artwork only. A sidecar archive never includes videos or SQLite state.
+
+`mediagrap restore` and `sidecar restore` show a preview by default. Config previews include the archive source, restored image metadata, source count, locked-media count, jobs by state, and each file action. Sidecar previews can select one NFO with `--file` and print a current-versus-backup diff. Apply only the exact reviewed range with `--apply --confirm`. Existing files are copied into `.mediagrap-restore-backup-*` or `.mediagrap-sidecar-backup-*` before replacement. If a file changes after preview, apply stops with a changed-target error and leaves that file untouched.
 
 ### Edit one show, season, or episode
 

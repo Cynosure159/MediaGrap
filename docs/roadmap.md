@@ -13,12 +13,12 @@ Product priorities: **Data safety → Low resource use → Smooth desktop & mobi
 - Previewable artwork writes and movie/TV rename templates with optional affixes. Rename previews show subtitle suffixes, multi-episode ranges and files carried by folder moves. Background jobs report per-path results.
 - Background TV season scrape-and-write jobs with per-target status, cancellation, and failed-only retry.
 - Persisted job queue with SSE updates, scheduled scans, outbound proxies, Webhooks, and source-scoped MCP automation with browser approval for movie file plans.
+- Offline config backups and restore previews include SQLite WAL state, the separately mounted Webhook key, source/lock/job verification, and the recorded image build. Sidecar archives keep NFO/artwork separate and require an inspected, explicit per-file restore confirmation.
+- Fresh instances require a mode `0600` one-time setup credential before the first administrator can be created.
 - Bilingual UI (English/Chinese), dark/light/system themes, responsive PWA, non-root single Docker image, and AGPL-3.0-only source delivery.
 
 ## Highest priority
 
-- **First-admin setup protection**: Add a one-time bootstrap token or setup gate so an uninitialized instance cannot be claimed by the first visitor on a shared network.
-- **Built-in backup & restore**: Add explicit plan/apply backup and restore for `/config` (including SQLite WAL and Webhook keys), plus pre-migration safety checks.
 - **Broader filesystem recovery**: Validate failure/recovery behavior on real NAS mounts (NFS/SMB) and narrow the gap between browser file moves and the automation engine's hash-verified recovery.
 - **Security & release hygiene**: Set up a dedicated private vulnerability reporting channel and formalize supported-release policies.
 

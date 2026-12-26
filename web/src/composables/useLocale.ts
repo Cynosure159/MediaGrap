@@ -46,6 +46,8 @@ const messages = {
     authEyebrow: "MediaGrap · private library",
     setupIntro: "This account controls media sources on this server.",
     signInIntro: "Sign in to review your library.",
+    bootstrapToken: "One-time setup credential",
+    bootstrapTokenHint: "Read it from the stopped instance's config/setup-token file before exposing this server.",
     catalogLoaded: "Loaded",
     catalogRetry: "Retry loading",
     scanTargetMissing:
@@ -723,6 +725,8 @@ const messages = {
     authEyebrow: "MediaGrap · 私有媒体库",
     setupIntro: "此账户可以管理本服务器上的媒体源。",
     signInIntro: "登录后查看和管理媒体库。",
+    bootstrapToken: "一次性初始化凭据",
+    bootstrapTokenHint: "在开放共享网络前，从已停止实例的 config/setup-token 文件读取。",
     catalogLoaded: "已加载",
     catalogRetry: "重试加载",
     scanTargetMissing:

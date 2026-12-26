@@ -1,6 +1,7 @@
 package auth
 
 import (
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -45,6 +46,41 @@ func TestNeedsSetup(t *testing.T) {
 	}
 	if needed {
 		t.Fatal("expected NeedsSetup=false after setup")
+	}
+}
+
+func TestSetupUsesOneTimeBootstrapCredential(t *testing.T) {
+	db, err := database.Open(filepath.Join(t.TempDir(), "bootstrap.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if err := database.Migrate(t.Context(), db); err != nil {
+		t.Fatal(err)
+	}
+	tokenPath := filepath.Join(t.TempDir(), "setup-token")
+	service := NewService(db, tokenPath)
+	if _, err := service.EnsureSetupToken(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	token, err := os.ReadFile(tokenPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(strings.TrimSpace(string(token))) < 20 {
+		t.Fatalf("bootstrap token is too short: %q", token)
+	}
+	if _, err := service.Setup(t.Context(), "admin", "adminpassword123", "wrong-token"); err == nil {
+		t.Fatal("wrong bootstrap token accepted")
+	}
+	if _, err := service.Setup(t.Context(), "admin", "adminpassword123", string(token)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(tokenPath); !os.IsNotExist(err) {
+		t.Fatalf("bootstrap token was not consumed: %v", err)
+	}
+	if _, err := service.Setup(t.Context(), "second", "adminpassword123", string(token)); err == nil {
+		t.Fatal("setup succeeded after one-time credential was consumed")
 	}
 }
 

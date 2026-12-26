@@ -9,6 +9,7 @@ import { useTheme } from '@/composables/useTheme'
 import type { MainSection } from '@/router'
 
 const mode = shallowRef<'loading' | 'setup' | 'login' | 'library'>('loading')
+const bootstrapRequired = shallowRef(false)
 const session = shallowRef<api.Session | null>(null)
 const error = shallowRef<string | null>(null)
 const { locale, t, setLocale, toggleLocale } = useLocale()
@@ -47,7 +48,7 @@ function selectSection(id: string) {
 async function initialize() {
   try {
     const status = await api.setupStatus()
-    if (status.needsSetup) { mode.value = 'setup'; return }
+    if (status.needsSetup) { bootstrapRequired.value = status.bootstrapRequired; mode.value = 'setup'; return }
 	session.value = await api.session()
 	await applyServerPreferences()
     mode.value = 'library'
@@ -56,11 +57,11 @@ async function initialize() {
   }
 }
 
-async function authenticate(username: string, password: string) {
+async function authenticate(username: string, password: string, bootstrapToken: string) {
   error.value = null
   try {
     session.value = mode.value === 'setup'
-      ? await api.setup(username, password)
+      ? await api.setup(username, password, bootstrapToken)
       : await api.signIn(username, password)
 	await applyServerPreferences()
     mode.value = 'library'
@@ -84,6 +85,7 @@ onMounted(initialize)
   <AuthPanel
     v-else-if="mode === 'setup' || mode === 'login'"
     :setup="mode === 'setup'"
+    :bootstrap-required="bootstrapRequired"
     :error="error"
     :labels="t"
     @submit="authenticate"
