@@ -15,11 +15,12 @@ import (
 )
 
 var (
-	ErrNFOStale    = errors.New("NFO plan expired. Preview again")
-	ErrNFOAudit    = errors.New("NFO audit failed")
-	ErrNFOConflict = errors.New("movie NFO target unavailable")
-	ErrReadOnly    = errors.New("the media source is read-only")
-	ErrProvider    = errors.New("metadata provider failed")
+	ErrNFOScopeChanged = errors.New("the file count changed. Refresh and review the selection again")
+	ErrNFOStale        = errors.New("NFO plan expired. Preview again")
+	ErrNFOAudit        = errors.New("NFO audit failed")
+	ErrNFOConflict     = errors.New("movie NFO target unavailable")
+	ErrReadOnly        = errors.New("the media source is read-only")
+	ErrProvider        = errors.New("metadata provider failed")
 )
 
 type planVideo struct {

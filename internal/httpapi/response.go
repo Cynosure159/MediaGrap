@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"encoding/json"
+	"io"
 	"net/http"
 	"time"
 
@@ -26,9 +27,13 @@ func writeError(w http.ResponseWriter, status int, code, message string) {
 }
 
 func decodeJSON(w http.ResponseWriter, r *http.Request, target any) bool {
+	return decodeRequest(w, r, target, false)
+}
+
+func decodeRequest(w http.ResponseWriter, r *http.Request, target any, allowEmpty bool) bool {
 	r.Body = http.MaxBytesReader(w, r.Body, 32<<10)
 	defer r.Body.Close()
-	if err := json.NewDecoder(r.Body).Decode(target); err != nil {
+	if err := json.NewDecoder(r.Body).Decode(target); err != nil && !(allowEmpty && err == io.EOF) {
 		writeError(w, http.StatusBadRequest, "invalid_json", "Request body must be valid JSON")
 		return false
 	}

@@ -59,7 +59,7 @@ func (r *sqliteRepository) GetWritePlan(ctx context.Context, id string) (WritePl
 	var tv, movie, original sql.NullString
 	err := r.db.QueryRowContext(ctx, `SELECT id,media_item_id,target_path,content,state,created_at,tv_edit_json,movie_edit_json,
         COALESCE(media_path,''),COALESCE(media_stat,''),original,COALESCE(metadata_base,''),metadata_saved,
-        COALESCE((SELECT s.root_path FROM media_items m JOIN sources s ON s.id=m.source_id WHERE m.id=write_plans.media_item_id),'')
+        COALESCE(source_root,'')
         FROM write_plans WHERE id=?`, id).
 		Scan(&plan.ID, &plan.MediaItemID, &plan.TargetPath, &plan.Content, &plan.State, &plan.CreatedAt, &tv, &movie,
 			&plan.video.path, &plan.video.stat, &original, &plan.baseline, &plan.MetadataSaved, &plan.video.root)
@@ -136,8 +136,8 @@ func (r *sqliteRepository) saveWritePlans(ctx context.Context, plans []WritePlan
 	}
 	for i, p := range plans {
 		d := drafts[i]
-		_, err := tx.ExecContext(ctx, `INSERT INTO write_plans(id,media_item_id,target_path,content,state,tv_edit_json,movie_edit_json,media_path,media_stat,original,metadata_base,metadata_saved)
-            VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`, p.ID, p.MediaItemID, p.TargetPath, p.Content, p.State, d.tv, d.movie, p.video.path, p.video.stat, d.original, p.baseline, p.MetadataSaved)
+		_, err := tx.ExecContext(ctx, `INSERT INTO write_plans(id,media_item_id,target_path,content,state,tv_edit_json,movie_edit_json,media_path,media_stat,original,metadata_base,metadata_saved,source_root)
+            VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)`, p.ID, p.MediaItemID, p.TargetPath, p.Content, p.State, d.tv, d.movie, p.video.path, p.video.stat, d.original, p.baseline, p.MetadataSaved, p.video.root)
 		if err != nil {
 			return err
 		}
@@ -180,9 +180,30 @@ func (r *sqliteRepository) SaveMovieSelection(ctx context.Context, record Record
 	return saved, nil
 }
 
+// The catalog can change while the provider is fetching a season. Count the
+// current files in the same transaction that replaces their saved metadata.
+func checkTVScope(ctx context.Context, tx *sql.Tx, showID int64, season *int, plans []WritePlan) error {
+	var count int
+	err := tx.QueryRowContext(ctx, `SELECT count(*) + count(DISTINCT e.season_number) + (? IS NULL)
+        FROM tv_episodes e JOIN media_items m ON m.id=e.media_item_id
+        WHERE m.missing=0 AND e.show_id=? AND (? IS NULL OR e.season_number=?)`, season, showID, season, season).Scan(&count)
+	if err != nil {
+		return err
+	}
+	if count != len(plans) {
+		return ErrNFOScopeChanged
+	}
+	return nil
+}
+
 func (r *sqliteRepository) SaveTVSelection(ctx context.Context, record TVRecord, season, episode *int, plans []WritePlan) (TVRecord, error) {
 	var saved TVRecord
 	err := r.saveWritePlans(ctx, plans, func(tx *sql.Tx) error {
+		if episode == nil {
+			if err := checkTVScope(ctx, tx, record.ShowID, season, plans); err != nil {
+				return err
+			}
+		}
 		var err error
 		if season == nil {
 			err = saveTVRecord(ctx, tx, record)

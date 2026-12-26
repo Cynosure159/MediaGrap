@@ -309,7 +309,7 @@ type tvSelectionRequest struct {
 
 func (request tvSelectionRequest) checkScope(w http.ResponseWriter, count int) bool {
 	if request.ExpectedNFOCount != nil && *request.ExpectedNFOCount != count {
-		writeError(w, http.StatusConflict, "nfo_scope_changed", "The file count changed. Refresh and review the selection again.")
+		writeNFOError(w, metadata.ErrNFOScopeChanged, metadata.WritePlan{})
 		return false
 	}
 	return true
@@ -332,7 +332,7 @@ func (s *server) scrapeTVSeason(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body tvSelectionRequest
-	if r.ContentLength != 0 && !decodeJSON(w, r, &body) {
+	if !decodeRequest(w, r, &body, true) {
 		return
 	}
 	inputs := tvSeasonNFOInputs(root, detail, seasonNumber)

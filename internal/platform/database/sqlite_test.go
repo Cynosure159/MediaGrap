@@ -177,3 +177,20 @@ func TestNFOUpgradeExpiresPlansWithoutVideoStat(t *testing.T) {
 		t.Fatalf("expected both plans expired with their original save status, got %d: %v", expired, err)
 	}
 }
+
+func TestNFOUpgradeRetainsOriginalSourceRoot(t *testing.T) {
+	db := openBeforeMigration(t, "0024")
+	if _, err := db.Exec(`INSERT INTO sources(id,name,root_path) VALUES(1,'legacy','/library');
+        INSERT INTO media_items(id,source_id,relative_path,title_hint,file_size,modified_at) VALUES(1,1,'North/North.mkv','North',7,'old');
+        INSERT INTO write_plans(id,media_item_id,target_path,content,state,metadata_saved)
+        VALUES('retry',1,'/library/North/movie.nfo','saved','failed',1)`); err != nil {
+		t.Fatal(err)
+	}
+	if err := Migrate(t.Context(), db); err != nil {
+		t.Fatal(err)
+	}
+	var root string
+	if err := db.QueryRow(`SELECT source_root FROM write_plans WHERE id='retry' AND state='failed' AND metadata_saved=1`).Scan(&root); err != nil || root != "/library" {
+		t.Fatalf("upgraded plan root %q: %v", root, err)
+	}
+}

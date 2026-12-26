@@ -155,13 +155,18 @@ func TestScopedTVScrapePreservesConcurrentEdits(t *testing.T) {
 				if scope == "rematched" {
 					f.exec(t, `UPDATE tv_metadata SET provider_id='99' WHERE show_id=1`)
 				}
-				return []TVEpisodeDetails{{SeasonNumber: 1, EpisodeNumber: 1, Title: "Fetched"}}, nil
+				return []TVEpisodeDetails{
+					{SeasonNumber: 1, EpisodeNumber: 1, Title: "Fetched"},
+					{SeasonNumber: 1, EpisodeNumber: 2, Title: "Fetched second"},
+				}, nil
 			}
 			input := TVNFOInput{Kind: "episode", MediaItemID: 1, SeasonNumber: 1, EpisodeNumber: 1, TargetPath: filepath.Join(f.root, "Show/Season 01/Show.S01E01.nfo")}
 			var record TVSelection
 			var err error
 			if scope == "season" {
-				record, err = f.s.metadata.ScrapeTVSeasonAndWrite(t.Context(), 1, 1, []TVNFOInput{input}, true, f.runner.Allowed)
+				season := TVNFOInput{Kind: "season", MediaItemID: 1, SeasonNumber: 1, TargetPath: filepath.Join(f.root, "Show/Season 01/season.nfo")}
+				sibling := TVNFOInput{Kind: "episode", MediaItemID: 2, SeasonNumber: 1, EpisodeNumber: 2, TargetPath: filepath.Join(f.root, "Show/Season 01/Show.S01E02.nfo")}
+				record, err = f.s.metadata.ScrapeTVSeasonAndWrite(t.Context(), 1, 1, []TVNFOInput{season, input, sibling}, true, f.runner.Allowed)
 			} else {
 				record, err = f.s.metadata.ScrapeTVEpisodeAndWrite(t.Context(), 1, 1, 1, input, true, f.runner.Allowed)
 			}
@@ -177,7 +182,7 @@ func TestScopedTVScrapePreservesConcurrentEdits(t *testing.T) {
 			if err != nil || record.Title != "Concurrent edit" {
 				t.Fatalf("show=%+v err=%v", record, err)
 			}
-			want := map[[2]int]string{{1, 1}: "Fetched", {2, 1}: "New season two title"}
+			want := map[[2]int]string{{1, 1}: "Fetched", {1, 2}: "Fetched second", {2, 1}: "New season two title"}
 			if scope == "episode" {
 				want[[2]int{1, 2}] = "New sibling title"
 			}

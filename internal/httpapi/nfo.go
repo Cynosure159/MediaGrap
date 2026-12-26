@@ -63,6 +63,8 @@ func writeNFOError(w http.ResponseWriter, err error, plan metadata.WritePlan) {
 		status, code, message = 500, "nfo_needs_review", "Check the file and audit log before continuing"
 	case errors.Is(err, metadata.ErrNFOAudit):
 		status, code, message = 500, "nfo_audit_failed", "Unable to record NFO audit"
+	case errors.Is(err, metadata.ErrNFOScopeChanged):
+		status, code, message = 409, "nfo_scope_changed", metadata.ErrNFOScopeChanged.Error()
 	case errors.Is(err, metadata.ErrNFOStale):
 		status, code, message = 409, "nfo_stale", metadata.ErrNFOStale.Error()
 		if partial == nil {

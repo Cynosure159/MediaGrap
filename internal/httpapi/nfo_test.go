@@ -1,6 +1,8 @@
 package httpapi_test
 
 import (
+	"bufio"
+	"context"
 	"encoding/json"
 	"log/slog"
 	"net/http"
@@ -474,4 +476,87 @@ func TestNFOSelectionRetryAfterPublishAuditRollback(t *testing.T) {
 			t.Fatalf("file retry: %+v", got)
 		}
 	}
+}
+
+type restoringProvider struct {
+	tvJobHTTPProvider
+	restore func() error
+}
+
+func (p restoringProvider) TVSeason(ctx context.Context, id string, season int) ([]metadata.TVEpisodeDetails, error) {
+	if err := p.restore(); err != nil {
+		return nil, err
+	}
+	return p.tvJobHTTPProvider.TVSeason(ctx, id, season)
+}
+
+func TestTVSelectionRejectsFilesRestoredDuringFetch(t *testing.T) {
+	for _, scope := range []struct{ name, path, body string }{
+		{"show", "/select", `{"candidateId":"99","expectedNfoCount":3}`},
+		{"season", "/seasons/1/scrape", `{"expectedNfoCount":2}`},
+	} {
+		t.Run(scope.name, func(t *testing.T) {
+			tc := setupTVJobsHTTP(t)
+			if _, err := tc.db.Exec(`INSERT INTO media_items(id,source_id,relative_path,title_hint,file_size,modified_at,missing) VALUES(2,1,'Show/Season 01/Show.S01E04.mkv','Four',1,'2026',1);
+                INSERT INTO tv_episodes(media_item_id,show_id,season_id,season_number,episode_start,episode_end,title_hint) VALUES(2,1,1,1,4,4,'Four');
+                INSERT INTO tv_episode_metadata(show_id,season_number,episode_number,title) VALUES(1,1,4,'Manual four');`); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(tc.mediaRoot, "Show/Season 01/Show.S01E04.mkv"), []byte("X"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			meta := metadata.NewService(tc.db, restoringProvider{restore: func() error {
+				_, err := tc.db.Exec("UPDATE media_items SET missing=0 WHERE id=2")
+				return err
+			}})
+			roots := []string{tc.mediaRoot}
+			tc.server = httpapi.NewServer(slog.Default(), tc.db, httpapi.BuildInfo{}, tc.authService, library.NewService(tc.db, roots), meta, settings.NewService(tc.db, settings.Defaults{MediaRoots: roots}), httpapi.RuntimePaths{})
+			files := tvFiles(t, tc)
+			got := checkNFOFailure(t, tc, tvShowURL+scope.path, scope.body, 409, "nfo_scope_changed").Write
+			var title string
+			err := tc.db.QueryRow(`SELECT title FROM tv_episode_metadata WHERE show_id=1 AND season_number=1 AND episode_number=4 AND NOT EXISTS(SELECT 1 FROM write_plans)`).Scan(&title)
+			if err != nil || title != "Manual four" || got.MetadataSaved || len(got.Results) != 0 || !reflect.DeepEqual(tvFiles(t, tc), files) {
+				t.Fatalf("replacement after restore: title=%q write=%+v err=%v", title, got, err)
+			}
+		})
+	}
+}
+
+func TestNFOConflictKeepsRelativePathsAfterRelocation(t *testing.T) {
+	tc := twoSeasonShow(t)
+	if _, err := tc.db.Exec(`CREATE TRIGGER stop_write BEFORE INSERT ON audit_entries WHEN NEW.action='nfo.publish' AND NEW.target_path LIKE '%season.nfo' BEGIN SELECT RAISE(ABORT,'test'); END`); err != nil {
+		t.Fatal(err)
+	}
+	failure := checkNFOFailure(t, tc, tvShowURL+"/select", `{"candidateId":"99","expectedNfoCount":9}`, 500, "nfo_audit_failed")
+	if _, err := tc.db.Exec("UPDATE sources SET root_path=?; UPDATE write_plans SET state='conflicted' WHERE state IN ('previewed','failed')", t.TempDir()); err != nil {
+		t.Fatal(err)
+	}
+	paths := map[string]bool{}
+	for _, file := range failure.Write.Results {
+		if !file.Retryable {
+			continue
+		}
+		got := checkNFOFailure(t, tc, "/api/v1/write-plans/"+file.PlanID+"/apply", "", 409, "nfo_stale").Write
+		if len(got.Results) != 1 || got.Results[0].TargetPath != file.TargetPath || got.Results[0].Retryable {
+			t.Fatalf("retry lost the original target: %+v, %+v", file, got)
+		}
+		paths[got.Results[0].TargetPath] = true
+	}
+	if !paths["Show/Season 01/season.nfo"] || !paths["Show/Season 02/season.nfo"] {
+		t.Fatal(paths)
+	}
+}
+
+func TestTVSeasonScrapeAcceptsEmptyChunkedBody(t *testing.T) {
+	tc := setupTVJobsHTTP(t)
+	path := tvShowURL + "/seasons/1/scrape"
+	req, err := http.ReadRequest(bufio.NewReader(strings.NewReader("POST " + path + " HTTP/1.1\r\nHost: localhost\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n")))
+	if err != nil || req.ContentLength != -1 {
+		t.Fatal(err)
+	}
+	if res := tc.doRequest(req, true, true); res.Code != 200 {
+		t.Fatalf("empty body: %d %s", res.Code, res.Body)
+	}
+	tvJobHTTP(t, tc, http.MethodPost, path, "{", true, true, 400)
+	tvJobHTTP(t, tc, http.MethodPost, tvShowURL+"/select", "", true, true, 400)
 }
