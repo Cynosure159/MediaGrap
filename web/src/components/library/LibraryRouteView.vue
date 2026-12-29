@@ -2,9 +2,10 @@
 import { computed, watch } from 'vue'
 import { useRoute, useRouter, type LocationQueryRaw } from 'vue-router'
 import LibraryWorkspace from './LibraryWorkspace.vue'
-import type { TVSelection } from '@/api/library'
+import type { CatalogOptions, TVSelection } from '@/api/library'
 import {
   movieRouteQuery,
+  parseCatalogRouteState,
   parseInspectorTab,
   parsePositiveQueryId,
   parseTVSelection,
@@ -32,6 +33,7 @@ const routeName = computed(() => route.name === 'shows' ? 'shows' : 'movies')
 const movieId = computed(() => routeName.value === 'movies' ? parsePositiveQueryId(route.query, 'movie') : null)
 const tvSelection = computed(() => routeName.value === 'shows' ? parseTVSelection(route.query) : null)
 const activeTab = computed(() => parseInspectorTab(route.query))
+const catalogState = computed(() => parseCatalogRouteState(route.query))
 const todoWorkItemId = computed(() => parsePositiveQueryId(route.query, 'todo'))
 const todoScanId = computed(() => parsePositiveQueryId(route.query, 'todoScan'))
 const todoSourceId = computed(() => parsePositiveQueryId(route.query, 'todoSource'))
@@ -46,10 +48,10 @@ const todoChangeType = computed(() => {
   return first ? String(first) : undefined
 })
 
-function canonicalQuery(): LocationQueryRaw {
+function canonicalQuery(tab = activeTab.value, catalog = catalogState.value): LocationQueryRaw {
   const base = routeName.value === 'movies'
-    ? movieRouteQuery(movieId.value, activeTab.value)
-    : tvRouteQuery(tvSelection.value, activeTab.value)
+    ? movieRouteQuery(movieId.value, tab, catalog)
+    : tvRouteQuery(tvSelection.value, tab, catalog)
   for (const key of ['todo', 'todoScan', 'todoSource', 'todoChange', 'todoReason']) {
     const value = route.query[key]
     if (value !== undefined && value !== null) base[key] = Array.isArray(value) ? value[0] : value
@@ -65,30 +67,27 @@ function canonicalizeQuery() {
 watch(() => route.fullPath, canonicalizeQuery, { immediate: true })
 
 function selectMovie(id: number, tab?: InspectorTab) {
-  void router.push({ name: 'movies', query: movieRouteQuery(id, tab) })
+  void router.push({ name: 'movies', query: movieRouteQuery(id, tab, catalogState.value) })
 }
 
 function selectTV(selection: TVSelection, tab?: InspectorTab) {
-  void router.push({ name: 'shows', query: tvRouteQuery(selection, tab) })
+  void router.push({ name: 'shows', query: tvRouteQuery(selection, tab, catalogState.value) })
 }
 
 function selectTab(tab: InspectorTab) {
-  const taskQuery: LocationQueryRaw = {}
-  for (const key of ['todo', 'todoScan', 'todoSource', 'todoChange', 'todoReason']) {
-    const value = route.query[key]
-    if (value !== undefined && value !== null) taskQuery[key] = Array.isArray(value) ? value[0] : value
-  }
-  if (routeName.value === 'movies' && movieId.value !== null) {
-    void router.push({ name: 'movies', query: { ...movieRouteQuery(movieId.value, tab), ...taskQuery } })
-    return
-  }
-  if (routeName.value === 'shows' && tvSelection.value) {
-    void router.push({ name: 'shows', query: { ...tvRouteQuery(tvSelection.value, tab), ...taskQuery } })
-  }
+  if (movieId.value === null && !tvSelection.value) return
+  void router.push({ name: routeName.value, query: canonicalQuery(tab) })
 }
 
 function closeSelection() {
-  void router.push({ name: routeName.value, query: {} })
+  const query = routeName.value === 'movies'
+    ? movieRouteQuery(null, 'overview', catalogState.value)
+    : tvRouteQuery(null, 'overview', catalogState.value)
+  void router.push({ name: routeName.value, query })
+}
+
+function updateCatalog(query: string, options?: CatalogOptions) {
+  void router.push({ name: routeName.value, query: canonicalQuery(activeTab.value, { query, ...options }) })
 }
 </script>
 
@@ -101,6 +100,8 @@ function closeSelection() {
     :selected-movie-id="movieId"
     :selected-tv-selection="tvSelection"
     :active-tab="activeTab"
+    :catalog-query="catalogState.query"
+    :catalog-options="{ filter: catalogState.filter, sort: catalogState.sort }"
     :todo-work-item-id="todoWorkItemId"
     :todo-scan-id="todoScanId"
     :todo-source-id="todoSourceId"
@@ -110,6 +111,7 @@ function closeSelection() {
     @select-tv-selection="selectTV"
     @select-tab="selectTab"
     @close-selection="closeSelection"
+    @catalog-change="updateCatalog"
     @toggle-locale="emit('toggleLocale')"
   />
 </template>

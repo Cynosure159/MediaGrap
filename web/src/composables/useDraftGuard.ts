@@ -1,5 +1,5 @@
 import { onScopeDispose, shallowRef } from 'vue'
-import { useRouter } from 'vue-router'
+import { useRouter, type RouteLocationNormalized } from 'vue-router'
 
 export interface DraftGuardInspector {
   isDraftDirty: () => boolean
@@ -9,6 +9,16 @@ export interface DraftGuardInspector {
 }
 
 export type DraftGuardChoice = 'continue' | 'discard' | 'save'
+
+function onlyCatalogChanged(to: RouteLocationNormalized, from: RouteLocationNormalized) {
+  if (to.path !== from.path || to.hash !== from.hash) return false
+  const keys = new Set([...Object.keys(to.query), ...Object.keys(from.query)])
+  for (const key of keys) {
+    if (key === 'q' || key === 'filter' || key === 'sort') continue
+    if (to.query[key] !== from.query[key]) return false
+  }
+  return true
+}
 
 /** Coordinates route changes with the active inspector's unsaved database draft. */
 export function useDraftGuard(getInspector: () => DraftGuardInspector | null) {
@@ -20,7 +30,7 @@ export function useDraftGuard(getInspector: () => DraftGuardInspector | null) {
 
   if (router) {
     removeGuard = router.beforeEach((to, from) => {
-      if (to.fullPath === from.fullPath) return true
+      if (to.fullPath === from.fullPath || onlyCatalogChanged(to, from)) return true
       const inspector = getInspector()
       if (!inspector || typeof inspector.isDraftDirty !== 'function' || inspector.isDraftSavePending?.() || !inspector.isDraftDirty()) return true
       dialogOpen.value = true

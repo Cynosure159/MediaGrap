@@ -90,21 +90,16 @@ watch([() => props.mediaKind, selectedMovieId, selectedTvSelection], () => {
   contextScraper.value = null
 })
 
-watch(() => props.catalogQuery, (value) => {
-  const next = value ?? ''
-  if (next !== query.value) {
-    query.value = next
-    void search(next, catalogOptions.value, false)
-  }
-})
-
-watch(() => props.catalogOptions, (value) => {
-  const next = normalizeCatalogOptions(value)
-  if (JSON.stringify(next) !== JSON.stringify(catalogOptions.value)) {
-    catalogOptions.value = next
-    void search(query.value, next, false)
-  }
-}, { deep: true })
+watch(
+  [() => props.mediaKind, () => props.catalogQuery, () => props.catalogOptions?.filter, () => props.catalogOptions?.sort],
+  ([kind, value, filter, sort], [previousKind]) => {
+    const nextQuery = value ?? ''
+    const next = normalizeCatalogOptions({ filter, sort })
+    if (kind === previousKind && nextQuery === query.value &&
+        next.filter === catalogOptions.value.filter && next.sort === catalogOptions.value.sort) return
+    void search(nextQuery, next, false)
+  },
+)
 const { scanning, scanRevision, sourceItems, mediaItems, mediaTotal, mediaLoading, mediaError, mediaHasMore, loadMoreMedia, refreshMedia, refreshTVShows, tvShowItems, jobItems, error, sourcesLoaded, sourcesError, hasSources, refresh, scan: queueScan, confirmEmptyScan } = useLibrary(() => props.csrfToken)
 const draftGuard = useDraftGuard(() => (movieInspector.value ?? tvInspector.value) as DraftGuardInspector | null)
 const scraperItem = computed(() => {
@@ -135,8 +130,8 @@ async function search(value = '', options?: CatalogOptions, updateRoute = true) 
   query.value = value
   if (options) catalogOptions.value = normalizeCatalogOptions(options)
   if (updateRoute) emit('catalogChange', query.value, catalogOptions.value)
-  if (props.mediaKind !== 'shows') await (refreshMedia ? refreshMedia(value, catalogOptions.value) : refresh(value, catalogOptions.value))
-  else await refresh(query.value, catalogOptions.value)
+  if (props.mediaKind === 'shows') await refreshTVShows(value)
+  else await refreshMedia(value, catalogOptions.value)
 }
 
 async function scanSources() {

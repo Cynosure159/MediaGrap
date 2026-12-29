@@ -1,5 +1,5 @@
 import { defineComponent, nextTick, ref } from 'vue'
-import { mount } from '@vue/test-utils'
+import { flushPromises, mount } from '@vue/test-utils'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import { describe, expect, it, vi } from 'vitest'
 import { useDraftGuard, type DraftGuardInspector } from './useDraftGuard'
@@ -24,6 +24,38 @@ async function setupGuard(inspector: DraftGuardInspector | null) {
 }
 
 describe('useDraftGuard', () => {
+  it.each([
+    ['/movies?movie=1', '/movies?movie=2&q=North'],
+    ['/movies?movie=1', '/movies?q=North'],
+    ['/movies?movie=1', '/movies?movie=1&tab=nfo'],
+    ['/shows?show=1&season=0&episode=7', '/shows?show=1&season=0&episode=8&q=North'],
+  ])('allows catalog changes on %s and guards navigation to %s', async (selection, target) => {
+    const { router, wrapper, current } = await setupGuard(null)
+    await router.push(selection)
+    const save = vi.fn(async () => true)
+    const discard = vi.fn()
+    current.value = { isDraftDirty: () => true, saveDraftToLibrary: save, discardDraft: discard }
+
+    const filter = selection.startsWith('/movies') ? 'poster_missing' : 'multi_season'
+    for (const params of ['&q=North', '&q=North&filter=' + filter + '&sort=year', '']) {
+      const navigation = router.push(selection + params)
+      await flushPromises()
+      expect(wrapper.vm.dialogOpen).toBe(false)
+      await navigation
+      expect(router.currentRoute.value.fullPath).toBe(selection + params)
+    }
+
+    const navigation = router.push(target)
+    await flushPromises()
+    expect(wrapper.vm.dialogOpen).toBe(true)
+    await wrapper.vm.choose('continue')
+    await navigation
+    expect(router.currentRoute.value.fullPath).toBe(selection)
+    expect(save).not.toHaveBeenCalled()
+    expect(discard).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
   it('keeps the current route while the user chooses how to handle a draft', async () => {
     const save = vi.fn(async () => true)
     const state = await setupGuard({ isDraftDirty: () => true, saveDraftToLibrary: save, discardDraft: vi.fn() })

@@ -1,7 +1,8 @@
 import { flushPromises, mount } from '@vue/test-utils'
+import { createMemoryHistory, createRouter } from 'vue-router'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import LibraryRouteView from './LibraryRouteView.vue'
 import { router } from '@/router'
+import LibraryRouteView from './LibraryRouteView.vue'
 import * as api from '@/api/library'
 import TVShowInspector from './TVShowInspector.vue'
 
@@ -12,7 +13,7 @@ describe('LibraryRouteView', () => {
   })
 
   it('routes TV selection events emitted with the kebab-case listener name', async () => {
-    await router.push('/shows')
+    await router.push('/shows?q=North&filter=multi_season&sort=year')
     const wrapper = mount(LibraryRouteView, {
       props: {
         mediaKind: 'shows',
@@ -35,18 +36,22 @@ describe('LibraryRouteView', () => {
     await wrapper.get('button').trigger('click')
     await flushPromises()
 
-    expect(router.currentRoute.value.fullPath).toBe('/shows?show=42')
+    expect(router.currentRoute.value.fullPath).toBe('/shows?show=42&q=North&filter=multi_season&sort=year')
+    wrapper.unmount()
   })
 
-  it('opens the requested tab on another movie in a single navigation', async () => {
-    await router.push('/movies?movie=1')
+  it('keeps the catalog when opening another movie at a requested tab and closing it', async () => {
+    await router.push('/movies?movie=1&q=All+Shores&filter=poster_missing&sort=year')
     const wrapper = mount(LibraryRouteView, {
       props: { mediaKind: 'movies', csrfToken: 'csrf', username: 'admin', labels: {} },
       global: { plugins: [router], stubs: { LibraryWorkspace: true } },
     })
     wrapper.getComponent({ name: 'LibraryWorkspace' }).vm.$emit('selectMovie', 2, 'artwork')
     await flushPromises()
-    expect(router.currentRoute.value.fullPath).toBe('/movies?movie=2&tab=artwork')
+    expect(router.currentRoute.value.fullPath).toBe('/movies?movie=2&q=All+Shores&filter=poster_missing&sort=year&tab=artwork')
+    wrapper.getComponent({ name: 'LibraryWorkspace' }).vm.$emit('closeSelection')
+    await flushPromises()
+    expect(router.currentRoute.value.fullPath).toBe('/movies?q=All+Shores&filter=poster_missing&sort=year')
     wrapper.unmount()
   })
 
@@ -56,9 +61,58 @@ describe('LibraryRouteView', () => {
       props: { mediaKind: 'movies', csrfToken: 'csrf', username: 'admin', labels: {} },
       global: { plugins: [router], stubs: { LibraryWorkspace: true } },
     })
-    wrapper.getComponent({ name: 'LibraryWorkspace' }).vm.$emit('selectTab', 'files')
+    const workspace = wrapper.getComponent({ name: 'LibraryWorkspace' })
+    workspace.vm.$emit('catalogChange', 'North', { filter: 'all', sort: 'title' })
     await flushPromises()
-    expect(router.currentRoute.value.fullPath).toBe('/movies?movie=1&tab=files&todo=11&todoScan=7&todoSource=3&todoChange=added&todoReason=nfo_missing')
+    expect(router.currentRoute.value.fullPath).toBe('/movies?movie=1&q=North&tab=nfo&todo=11&todoScan=7&todoSource=3&todoChange=added&todoReason=nfo_missing')
+    workspace.vm.$emit('selectTab', 'files')
+    await flushPromises()
+    expect(router.currentRoute.value.fullPath).toBe('/movies?movie=1&q=North&tab=files&todo=11&todoScan=7&todoSource=3&todoChange=added&todoReason=nfo_missing')
+    workspace.vm.$emit('selectMovie', 2)
+    await flushPromises()
+    expect(router.currentRoute.value.fullPath).toBe('/movies?movie=2&q=North')
+    wrapper.unmount()
+  })
+
+  it('restores the search from history without carrying movie filters into shows', async () => {
+    vi.spyOn(api, 'sources').mockResolvedValue({ items: [{ id: 1, name: 'Media', rootPath: '/media', sourceType: 'mixed', enabled: true, itemCount: 1, writable: true, scanMode: 'incremental', scheduleEnabled: false, scheduleIntervalMinutes: 1440 }] })
+    const movies = vi.spyOn(api, 'media').mockResolvedValue({ items: [], total: 0 })
+    const shows = vi.spyOn(api, 'tvShows').mockResolvedValue({ items: [] })
+    vi.spyOn(api, 'jobs').mockResolvedValue({ items: [] })
+    const historyRouter = createRouter({ history: createMemoryHistory(), routes: router.options.routes })
+    await historyRouter.push('/movies?q=South')
+    const wrapper = mount({
+      template: '<RouterView csrf-token="csrf" username="admin" :labels="{}" />',
+    }, {
+      global: { plugins: [historyRouter], stubs: { MovieInspector: true, TVShowInspector: true } },
+    })
+    await flushPromises()
+    await wrapper.get('.clear-btn').trigger('click')
+    await flushPromises()
+    expect(historyRouter.currentRoute.value.fullPath).toBe('/movies')
+    shows.mockClear()
+    await historyRouter.push('/shows')
+    await flushPromises()
+    expect(shows).toHaveBeenCalledExactlyOnceWith('')
+
+    await historyRouter.push('/movies')
+    await flushPromises()
+    const input = wrapper.get('input.search-input')
+    await input.setValue('North')
+    await input.trigger('keydown.enter')
+    await flushPromises()
+    expect(historyRouter.currentRoute.value.fullPath).toBe('/movies?q=North')
+
+    shows.mockClear()
+    await historyRouter.push('/shows')
+    await flushPromises()
+    expect(wrapper.get<HTMLInputElement>('input.search-input').element.value).toBe('')
+    expect(shows).toHaveBeenCalledExactlyOnceWith('')
+
+    historyRouter.back()
+    await flushPromises()
+    expect(wrapper.get<HTMLInputElement>('input.search-input').element.value).toBe('North')
+    expect(movies).toHaveBeenLastCalledWith('North', 1, { filter: 'all', sort: 'title' }, expect.any(AbortSignal))
     wrapper.unmount()
   })
 
