@@ -1,22 +1,30 @@
 <script setup lang="ts">
 import { computed, nextTick, shallowReactive, shallowRef, watch } from 'vue'
 import * as api from '@/api/library'
-import type { Job, TVSelection, TVShow, TVShowDetail } from '@/api/library'
+import type { CatalogOptions, Job, TVSelection, TVShow, TVShowDetail } from '@/api/library'
 import TVShowTreeItem from './TVShowTreeItem.vue'
 import { useDismissiblePopover } from '@/composables/useDismissiblePopover'
+import { directWriteLabel } from '@/composables/autoScrapeMatch'
 import { useCatalogSort, showSorts } from '@/composables/catalogSort'
+import { requestTVShowDetail } from '@/composables/tvShowDetailRequest'
 import SearchBar from '@/components/common/SearchBar.vue'
 import CatalogContextMenu, { type ContextMenuItem } from './CatalogContextMenu.vue'
+import CatalogActiveJobBanner from './CatalogActiveJobBanner.vue'
 
 const props = defineProps<{
   items: TVShow[]
   selected: TVSelection | null
   activeJob: Job | undefined
+  scanning?: boolean
+  queuedCount?: number
+  activeJobCount?: number
   labels: Record<string, string>
+  initialQuery?: string
+  initialOptions?: CatalogOptions
 }>()
 
 const emit = defineEmits<{
-  search: [query: string]
+  search: [query: string, options?: CatalogOptions]
   select: [selection: TVSelection]
   openTab: [selection: TVSelection, tab: 'overview' | 'artwork' | 'files']
   scrapeShow: [show: TVShow]
@@ -40,6 +48,27 @@ const sortLabels = { title: 'sortTitle', year: 'sortYear', seasons: 'sortSeasons
 const sortMode = useCatalogSort('shows', showSorts)
 const { open: showFilterMenu, container: filterDropdownRef } = useDismissiblePopover()
 
+if (props.initialQuery !== undefined) query.value = props.initialQuery
+if (props.initialOptions?.filter === 'multi_season') filterMode.value = 'multi_season'
+if (props.initialOptions?.sort && showSorts.includes(props.initialOptions.sort as typeof showSorts[number])) {
+  sortMode.value = props.initialOptions.sort as typeof showSorts[number]
+}
+
+watch(() => props.initialQuery, value => {
+  const next = value ?? ''
+  if (next !== query.value) query.value = next
+})
+watch(() => props.initialOptions, value => {
+  const nextFilter = value?.filter === 'multi_season' ? 'multi_season' : 'all'
+  if (nextFilter !== filterMode.value) filterMode.value = nextFilter
+  if (value?.sort && showSorts.includes(value.sort as typeof showSorts[number]) && value.sort !== sortMode.value) {
+    sortMode.value = value.sort as typeof showSorts[number]
+  }
+}, { deep: true })
+watch([filterMode, sortMode], () => {
+  emit('search', query.value, { filter: filterMode.value, sort: sortMode.value })
+})
+
 const isFilterActive = computed(() => filterMode.value !== 'all' || sortMode.value !== 'title')
 
 const filteredItems = computed(() => {
@@ -49,6 +78,11 @@ const filteredItems = computed(() => {
   if (normalized) {
     list = list.filter(show =>
       (show.title || '').toLowerCase().includes(normalized) ||
+      (show.originalTitle || '').toLowerCase().includes(normalized) ||
+      (show.providerId || '').toLowerCase().includes(normalized) ||
+      (show.tvdbId || '').toLowerCase().includes(normalized) ||
+      (show.imdbId || '').toLowerCase().includes(normalized) ||
+      String(show.year ?? show.yearHint ?? '').includes(normalized) ||
       show.titleHint.toLowerCase().includes(normalized) ||
       show.relativePath.toLowerCase().includes(normalized)
     )
@@ -93,7 +127,7 @@ async function ensureShowExpanded(showId: number) {
   loadingShowIds.add(showId)
   const generation = detailGeneration
   try {
-    const detail = await api.tvShowDetail(showId)
+    const detail = await requestTVShowDetail(showId, undefined, 'catalog')
     if (generation === detailGeneration) detailsByShowId.set(showId, detail)
   } catch {
     // The inspector owns the visible error state for a stale/deleted URL selection.
@@ -157,6 +191,30 @@ function scrollToActiveItem() {
   }
 }
 
+function onListKeydown(event: KeyboardEvent) {
+  const target = event.target
+  if (!(target instanceof HTMLElement)) return
+  const row = target.closest<HTMLElement>('.media-row, .season-row, .episode-row')
+  if (!row || !listElement.value?.contains(row)) return
+  if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp' && event.key !== 'Home' && event.key !== 'End') return
+  const rows = [...(listElement.value?.querySelectorAll<HTMLElement>('.media-row, .season-row, .episode-row') ?? [])]
+    .filter(row => !row.classList.contains('episode-row--missing'))
+  const index = rows.indexOf(row)
+  if (index < 0) return
+  let nextIndex = index
+  if (event.key === 'ArrowDown') nextIndex = Math.min(rows.length - 1, index + 1)
+  if (event.key === 'ArrowUp') nextIndex = Math.max(0, index - 1)
+  if (event.key === 'Home') nextIndex = 0
+  if (event.key === 'End') nextIndex = rows.length - 1
+  if (nextIndex === index) return
+  event.preventDefault()
+  const next = rows[nextIndex]
+  if (!next) return
+  const button = next.querySelector<HTMLButtonElement>('.row-select') ?? next
+  button.focus()
+  button.click()
+}
+
 watch(() => props.items, async () => {
   const key = selectionKey(props.selected)
   if (!key || key === lastScrolledKey) return
@@ -169,13 +227,19 @@ type TVContextTarget =
   | { kind: 'episode'; show: TVShow; episode: api.TVEpisode }
 
 const contextMenu = shallowRef<{ x: number; y: number; target: TVContextTarget } | null>(null)
-const contextMenuItems = computed<ContextMenuItem[]>(() => {
+const contextTarget = computed(() => {
   const target = contextMenu.value?.target
+  if (target?.kind !== 'show') return target
+  const show = props.items.find(item => item.id === target.show.id)
+  return show && { kind: 'show' as const, show }
+})
+const contextMenuItems = computed<ContextMenuItem[]>(() => {
+  const target = contextTarget.value
   if (!target) return []
   if (target.kind === 'show') {
     const isExpanded = expandedShowIds.has(target.show.id)
     return [
-      { id: 'autoScrapeShow', label: props.labels.contextAutoScrape || 'Auto-scrape' },
+      { id: 'autoScrapeShow', label: props.labels.contextAutoScrape || 'Auto-scrape', hint: directWriteLabel(props.labels, target.show) },
       { id: 'scrapeShow', label: props.labels.contextScrape || 'Scrape' },
       { id: 'overview', label: props.labels.contextOpenOverview || 'Open overview', dividerBefore: true },
       { id: 'toggle', label: isExpanded ? (props.labels.contextCollapseSeasons || 'Collapse seasons') : (props.labels.contextExpandSeasons || 'Expand seasons') },
@@ -211,8 +275,18 @@ function openContextMenu(event: MouseEvent, target: TVContextTarget) {
   contextMenu.value = { x: event.clientX, y: event.clientY, target }
 }
 
+function openMoreMenu(event: MouseEvent, target: TVContextTarget) {
+  const element = event.currentTarget as HTMLElement | null
+  const rect = element?.getBoundingClientRect()
+  contextMenu.value = {
+    x: rect?.right ?? event.clientX,
+    y: rect?.bottom ?? event.clientY,
+    target,
+  }
+}
+
 function handleContextAction(actionId: string) {
-  const target = contextMenu.value?.target
+  const target = contextTarget.value
   if (!target) return
   if (target.kind === 'show') {
     const sel: TVSelection = { kind: 'show', showId: target.show.id }
@@ -243,7 +317,7 @@ function handleContextAction(actionId: string) {
       <!-- Search Input -->
       <SearchBar
         v-model="query"
-        :placeholder="labels.searchShows || '搜索剧名、年份、路径...'"
+        :placeholder="labels.searchShows || 'Search title, original title, year, ID or path…'"
         @search="emit('search', query)"
       />
 
@@ -310,7 +384,10 @@ function handleContextAction(actionId: string) {
 
           <button
             class="icon-action-btn"
-            :title="labels.refresh || 'Scan Library'"
+            :class="{ active: scanning, scanning }"
+            :title="scanning ? (labels.scanningLibrary || 'Scanning library…') : (labels.refresh || 'Scan Library')"
+            :disabled="scanning"
+            :aria-busy="scanning"
             type="button"
             @click="emit('scan')"
           >
@@ -323,16 +400,15 @@ function handleContextAction(actionId: string) {
     </div>
 
     <!-- Active Job Banner -->
-    <div v-if="activeJob" class="active-job-banner">
-      <span class="job-spinner"></span>
-      <div class="job-info">
-        <p class="job-title">{{ labels.scanningTvLibrary || 'Scanning Library' }}</p>
-        <p class="job-desc">{{ activeJob.message || labels.loading }}</p>
-      </div>
-    </div>
+    <CatalogActiveJobBanner
+      :job="activeJob"
+      :labels="labels"
+      :queued-count="queuedCount"
+      :active-count="activeJobCount"
+    />
 
     <!-- TV Shows List / Tree -->
-    <div ref="listElement" class="catalog-list">
+    <div ref="listElement" class="catalog-list" @keydown="onListKeydown">
       <TVShowTreeItem
         v-for="show in filteredItems"
         :key="show.id"
@@ -344,6 +420,7 @@ function handleContextAction(actionId: string) {
         @toggle="toggleShow"
         @select="emit('select', $event)"
         @contextmenu="openContextMenu"
+        @more="openMoreMenu"
       />
       <div v-if="filteredItems.length === 0" class="catalog-empty">
         <p>{{ labels.noShows || 'No TV shows found.' }}</p>
@@ -437,6 +514,35 @@ function handleContextAction(actionId: string) {
   border-color: var(--primary, #c0c1ff);
 }
 
+.icon-action-btn:disabled {
+  cursor: default;
+  opacity: 0.75;
+}
+
+.icon-action-btn:disabled:hover {
+  background: transparent;
+  color: var(--on-surface-variant, #c7c4d7);
+}
+
+.icon-action-btn.active:disabled:hover {
+  background: var(--surface-container-high, #23293c);
+  color: var(--primary, #c0c1ff);
+}
+
+.icon-action-btn.scanning svg {
+  animation: spin 1s linear infinite;
+}
+
+@keyframes spin {
+  to { transform: rotate(360deg); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .icon-action-btn.scanning svg {
+    animation: none;
+  }
+}
+
 .active-dot {
   position: absolute;
   top: 4px;
@@ -528,49 +634,6 @@ function handleContextAction(actionId: string) {
   transform: translateY(-4px) scale(0.97);
 }
 
-.active-job-banner {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 6px 12px;
-  background: var(--surface-container-high, #23293c);
-  border-bottom: 1px solid var(--outline-variant, #2e3447);
-  font-size: 11px;
-}
-
-.job-spinner {
-  width: 12px;
-  height: 12px;
-  border: 2px solid var(--tertiary, #ffb95f);
-  border-top-color: transparent;
-  border-radius: 50%;
-  animation: spin 1s linear infinite;
-}
-
-@keyframes spin {
-  to { transform: rotate(360deg); }
-}
-
-.job-info {
-  flex: 1;
-  min-width: 0;
-}
-
-.job-title {
-  margin: 0;
-  font-weight: 700;
-  color: var(--tertiary, #ffb95f);
-}
-
-.job-desc {
-  margin: 0;
-  color: var(--on-surface-variant, #c7c4d7);
-  font-size: 10px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
 .catalog-list {
   flex: 1;
   overflow-y: auto;
@@ -585,5 +648,10 @@ function handleContextAction(actionId: string) {
   text-align: center;
   color: var(--outline, #908fa0);
   font-size: 13px;
+}
+
+@media (max-width: 768px) {
+  .icon-action-btn { width: 44px; height: 44px; }
+  .popover-item { min-height: 44px; }
 }
 </style>

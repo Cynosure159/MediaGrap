@@ -158,7 +158,7 @@ func TestMetadataRepositoryPlansAndAudit(t *testing.T) {
 		Content:     "<movie><title>Test</title></movie>",
 		State:       "previewed",
 	}
-	if err := repo.SaveWritePlan(ctx, writePlan); err != nil {
+	if err := repo.SaveWritePlans(ctx, []WritePlan{writePlan}); err != nil {
 		t.Fatalf("SaveWritePlan failed: %v", err)
 	}
 
@@ -167,8 +167,8 @@ func TestMetadataRepositoryPlansAndAudit(t *testing.T) {
 		t.Fatalf("GetWritePlan failed: %v, got %+v", err, planGot)
 	}
 
-	if err := repo.UpdateWritePlanState(ctx, "plan-1", "applied"); err != nil {
-		t.Fatalf("UpdateWritePlanState failed: %v", err)
+	if err := repo.FinishWrite(ctx, writePlan, "conflicted"); err != nil {
+		t.Fatalf("FinishWrite failed: %v", err)
 	}
 
 	// Artwork plan

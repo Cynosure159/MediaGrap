@@ -57,6 +57,14 @@ describe('JobCenter', () => {
     await buttons[0].trigger('click')
     expect(wrapper.emitted('retry')).toEqual([[8]])
   })
+  it.each(['interrupted', 'failed', 'cancelled'])('points a %s rename to a new preview', state => {
+    const wrapper = mount(JobCenter, { props: { labels, streamState: 'connected', jobs: [
+      { id: 12, kind: 'rename_execute', state, progressCurrent: 1, message: '', errorMessage: '' },
+    ] } })
+    expect(wrapper.find('.btn-retry').exists()).toBe(false)
+    expect(wrapper.get('.recovery-hint').text()).toBe('reviewRenamePlan')
+  })
+
   it('never offers generic retry for TV season jobs', () => {
     const wrapper = mount(JobCenter, { props: { labels, streamState: 'connected', jobs: [
       { id: 10, kind: 'tv_season_scrape', state: 'failed', progressCurrent: 1, message: '', errorMessage: '' },

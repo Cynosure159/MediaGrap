@@ -131,8 +131,33 @@ func (s *Service) runPlan(ctx context.Context, job jobs.Job, progress func(int, 
 		s.failPlan(ctx, p.ID, "conflicted")
 		return ErrConflict
 	}
+	if p.Kind == "rename" {
+		expected := make([]string, 0, len(p.ops))
+		for _, op := range p.ops {
+			if op.Kind == "rename" {
+				expected = append(expected, op.Source)
+			}
+		}
+		if err := s.library.ValidateRenameGroup(ctx, p.MediaID, expected); err != nil {
+			_, _ = s.db.ExecContext(ctx, `UPDATE automation_operations SET state='failed',error_code='GROUP_CHANGED',updated_at=? WHERE plan_id=? AND state='pending'`, time.Now().UnixMilli(), p.ID)
+			s.failPlan(ctx, p.ID, "conflicted")
+			return ErrConflict
+		}
+	}
 	// Validate the complete frozen plan before the first mutation.
 	for _, op := range p.ops {
+		if op.Kind == "write" {
+			location, err := s.library.LocateMedia(ctx, p.MediaID)
+			if err != nil || !location.Writable || location.Item.SourceID != p.SourceID {
+				s.failPlan(ctx, p.ID, "conflicted")
+				return ErrConflict
+			}
+			target, err := s.metadata.MovieWriteTarget(ctx, p.MediaID, location.AbsolutePath)
+			if err != nil || target != filepath.Join(path, op.Target) {
+				s.failPlan(ctx, p.ID, "conflicted")
+				return ErrConflict
+			}
+		}
 		fp, err := inspect(root, op.Target, true)
 		if err != nil || fp != op.Before {
 			s.failPlan(ctx, p.ID, "conflicted")

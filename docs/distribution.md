@@ -82,4 +82,4 @@ git push origin "refs/tags/$TAG"
 
 ## Release acceptance
 
-Before promoting a release, verify both `amd64` and `arm64` CI artifacts, confirm `/source` redirects to the live GitHub Release asset, and test a clean rebuild from the downloaded source archive. Remember that fresh instances still require isolated network setup until first-admin bootstrap hardening ships.
+Before promoting a release, verify both `amd64` and `arm64` CI artifacts, confirm `/source` redirects to the live GitHub Release asset, and test a clean rebuild from the downloaded source archive. On a fresh instance, complete [first-admin setup](deployment.md#first-setup-and-tls) on a private network.

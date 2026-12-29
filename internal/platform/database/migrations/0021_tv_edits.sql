@@ -1,0 +1,3 @@
+ALTER TABLE tv_seasons ADD COLUMN title TEXT NOT NULL DEFAULT '';
+ALTER TABLE tv_seasons ADD COLUMN overview TEXT NOT NULL DEFAULT '';
+ALTER TABLE write_plans ADD COLUMN tv_edit_json TEXT;

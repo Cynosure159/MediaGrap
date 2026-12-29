@@ -52,7 +52,7 @@ const streamSummary = computed(() => {
 <template>
   <section class="overview-view">
 
-    <p v-if="isEditing" class="lock-help" role="note">{{ labels.movieLocksHelp || 'Field locks protect against provider replacement only after saving. Manual edits remain allowed. Save & write NFO also writes the file. Cancel discards unsaved lock changes.' }}</p>
+    <p v-if="isEditing" class="lock-help" role="note">{{ labels.movieLocksHelp || 'Field locks protect against provider replacement only after saving. Manual edits remain allowed. Confirm the NFO preview to save changes. Cancel discards unsaved lock changes.' }}</p>
 
     <div class="overview-body-layout" :class="{ 'overview-body-layout--editing': isEditing }">
 

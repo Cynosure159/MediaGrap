@@ -30,6 +30,12 @@ type namingPreviewRequest struct {
 	Pattern string `json:"pattern"`
 }
 
+type mediaVersionFilterRequest struct {
+	Name                    string `json:"name"`
+	HasChineseAudio         bool   `json:"hasChineseAudio"`
+	MissingChineseSubtitles bool   `json:"missingChineseSubtitles"`
+}
+
 func (s *server) listMedia(w http.ResponseWriter, r *http.Request) {
 	if _, ok := s.requireSession(w, r, false); !ok {
 		return
@@ -56,7 +62,8 @@ func (s *server) listMedia(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 		}
-		if hasLocalArtwork(result.Items[index], "poster") {
+		result.Items[index].LocalPoster = hasLocalArtwork(result.Items[index], "poster")
+		if result.Items[index].LocalPoster {
 			result.Items[index].PosterURL = mediaLocalArtworkURL(result.Items[index].ID, "poster")
 		}
 	}
@@ -77,7 +84,8 @@ func (s *server) getMedia(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "media_not_found", "Media item not found")
 		return
 	}
-	if hasLocalArtwork(location.Item, "poster") {
+	location.Item.LocalPoster = hasLocalArtwork(location.Item, "poster")
+	if location.Item.LocalPoster {
 		location.Item.PosterURL = mediaLocalArtworkURL(id, "poster")
 	}
 	record, err := s.metadata.Record(r.Context(), id)
@@ -88,25 +96,36 @@ func (s *server) getMedia(w http.ResponseWriter, r *http.Request) {
 	origin := "draft"
 	warning := ""
 	if record.Title == "" {
-		err = s.metadata.HydrateExistingNFO(r.Context(), id, location.AbsolutePath)
-		if errors.Is(err, metadata.ErrExistingNFO) {
-			// A rejected sidecar must not hide this item's indexed identity/artwork.
+		hydrateErr := s.metadata.HydrateExistingNFO(r.Context(), id, location.AbsolutePath)
+		_, mediaStatErr := os.Stat(location.AbsolutePath)
+		sourceUnavailable := mediaStatErr != nil
+		switch {
+		case sourceUnavailable && (hydrateErr == nil || errors.Is(hydrateErr, metadata.ErrExistingNFO)):
+			record = mergeIndexedMetadata(record, location.Item)
+			warning = "source_unavailable"
+			s.logger.Warn("movie detail falling back to indexed data", "media_item_id", id, "code", warning)
+		case errors.Is(hydrateErr, metadata.ErrExistingNFO):
+			// A readable media target with rejected XML is a real sidecar problem.
 			// Do not expose paths or raw XML/parser content in responses or logs.
 			warning = "invalid_nfo"
 			s.logger.Warn("movie detail falling back to indexed data", "media_item_id", id, "code", warning)
-		} else if err != nil {
+		case hydrateErr != nil:
 			writeError(w, http.StatusInternalServerError, "internal_error", "Unable to load metadata")
 			return
 		}
-		record, err = s.metadata.Record(r.Context(), id)
-		if err != nil {
-			writeError(w, http.StatusInternalServerError, "internal_error", "Unable to load metadata")
-			return
-		}
-		if record.Title != "" {
-			origin = "nfo"
+		if warning != "source_unavailable" {
+			record, err = s.metadata.Record(r.Context(), id)
+			if err != nil {
+				writeError(w, http.StatusInternalServerError, "internal_error", "Unable to load metadata")
+				return
+			}
+			if record.Title != "" {
+				origin = "nfo"
+			} else {
+				origin = "empty"
+			}
 		} else {
-			origin = "empty"
+			origin = "indexed"
 		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -115,7 +134,35 @@ func (s *server) getMedia(w http.ResponseWriter, r *http.Request) {
 		"metadataOrigin":  origin,
 		"metadataWarning": warning,
 		"writable":        location.Writable,
+		"writeBlocked":    location.WriteBlocked,
 	})
+}
+
+func indexedMetadata(item library.MediaItem) metadata.Record {
+	return metadata.Record{
+		MediaItemID:  item.ID,
+		Title:        item.TitleHint,
+		Year:         item.YearHint,
+		Genres:       []string{},
+		Directors:    []string{},
+		Writers:      []string{},
+		Studios:      []string{},
+		Cast:         []metadata.Person{},
+		LockedFields: []string{},
+	}
+}
+
+func mergeIndexedMetadata(record metadata.Record, item library.MediaItem) metadata.Record {
+	if record.MediaItemID == 0 {
+		record.MediaItemID = item.ID
+	}
+	if strings.TrimSpace(record.Title) == "" {
+		record.Title = item.TitleHint
+	}
+	if record.Year == nil {
+		record.Year = item.YearHint
+	}
+	return record
 }
 
 func (s *server) getMediaInspection(w http.ResponseWriter, r *http.Request) {
@@ -133,6 +180,113 @@ func (s *server) getMediaInspection(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, inspection)
+}
+
+func (s *server) getMediaVersionGroup(w http.ResponseWriter, r *http.Request) {
+	session, ok := s.requireSession(w, r, false)
+	if !ok {
+		return
+	}
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil || id < 1 {
+		writeError(w, http.StatusBadRequest, "invalid_media", "Invalid media id")
+		return
+	}
+	var filter *library.MediaVersionFilter
+	if rawID := strings.TrimSpace(r.URL.Query().Get("filterId")); rawID != "" {
+		filterID, parseErr := strconv.ParseInt(rawID, 10, 64)
+		if parseErr != nil || filterID < 1 {
+			writeError(w, http.StatusBadRequest, "invalid_filter", "Invalid saved filter")
+			return
+		}
+		saved, filterErr := s.library.GetMediaVersionFilter(r.Context(), session.User.ID, filterID)
+		if filterErr != nil {
+			writeError(w, http.StatusNotFound, "filter_not_found", "Saved filter not found")
+			return
+		}
+		filter = &saved
+	} else {
+		switch strings.TrimSpace(r.URL.Query().Get("filter")) {
+		case "", "all":
+		case "has_chinese_audio":
+			filter = &library.MediaVersionFilter{HasChineseAudio: true}
+		case "missing_chinese_subtitles":
+			filter = &library.MediaVersionFilter{MissingChineseSubtitles: true}
+		default:
+			writeError(w, http.StatusBadRequest, "invalid_filter", "Unknown version filter")
+			return
+		}
+	}
+	group, err := s.library.GetMediaVersionGroup(r.Context(), id, filter)
+	if errors.Is(err, library.ErrMediaVersionUnconfirmed) {
+		writeError(w, http.StatusConflict, "media_unconfirmed", "Confirm a provider match before comparing versions")
+		return
+	}
+	if err != nil && strings.Contains(err.Error(), "media item not found") {
+		writeError(w, http.StatusNotFound, "media_not_found", "Media item not found")
+		return
+	}
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "internal_error", "Unable to compare media versions")
+		return
+	}
+	writeJSON(w, http.StatusOK, group)
+}
+
+func (s *server) listMediaVersionFilters(w http.ResponseWriter, r *http.Request) {
+	session, ok := s.requireSession(w, r, false)
+	if !ok {
+		return
+	}
+	filters, err := s.library.ListMediaVersionFilters(r.Context(), session.User.ID)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "internal_error", "Unable to load saved version filters")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"items": filters})
+}
+
+func (s *server) saveMediaVersionFilter(w http.ResponseWriter, r *http.Request) {
+	session, ok := s.requireSession(w, r, true)
+	if !ok {
+		return
+	}
+	var body mediaVersionFilterRequest
+	if !decodeJSON(w, r, &body) {
+		return
+	}
+	filter, err := s.library.SaveMediaVersionFilter(r.Context(), session.User.ID, library.MediaVersionFilter{
+		Name: body.Name, HasChineseAudio: body.HasChineseAudio, MissingChineseSubtitles: body.MissingChineseSubtitles,
+	})
+	if err != nil {
+		status := http.StatusBadRequest
+		if strings.Contains(err.Error(), "already exists") {
+			status = http.StatusConflict
+		}
+		writeError(w, status, "invalid_filter", err.Error())
+		return
+	}
+	writeJSON(w, http.StatusCreated, filter)
+}
+
+func (s *server) deleteMediaVersionFilter(w http.ResponseWriter, r *http.Request) {
+	session, ok := s.requireSession(w, r, true)
+	if !ok {
+		return
+	}
+	filterID, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil || filterID < 1 {
+		writeError(w, http.StatusBadRequest, "invalid_filter", "Invalid saved filter")
+		return
+	}
+	if err := s.library.DeleteMediaVersionFilter(r.Context(), session.User.ID, filterID); errors.Is(err, library.ErrMediaVersionFilterNotFound) {
+		writeError(w, http.StatusNotFound, "filter_not_found", "Saved filter not found")
+		return
+	} else if err != nil {
+		writeError(w, http.StatusInternalServerError, "internal_error", "Unable to delete saved version filter")
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
 }
 
 func (s *server) previewMediaNaming(w http.ResponseWriter, r *http.Request) {
@@ -338,15 +492,19 @@ func (s *server) selectMediaCandidate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !location.Writable {
-		writeError(w, http.StatusBadRequest, "source_read_only", "The media source is read-only")
+		writeNFOError(w, metadata.ErrReadOnly, metadata.WritePlan{})
 		return
 	}
 	record, err := s.metadata.SelectAndWrite(r.Context(), id, body.CandidateID, location.AbsolutePath, location.Writable, s.library.Allowed)
 	if err != nil {
-		writeError(w, http.StatusBadRequest, "provider_unavailable", err.Error())
+		writeNFOError(w, err, metadata.WritePlan{})
 		return
 	}
-	writeJSON(w, http.StatusOK, record)
+	writeJSON(w, http.StatusOK, struct {
+		metadata.MovieSelection
+		MetadataSaved bool `json:"metadataSaved"`
+		NFOWritten    bool `json:"nfoWritten"`
+	}{record, true, true})
 }
 
 func (s *server) saveMediaMetadata(w http.ResponseWriter, r *http.Request) {
@@ -390,9 +548,14 @@ func (s *server) previewMediaWritePlan(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	body.MediaItemID = id
+	if !s.library.Allowed(location.AbsolutePath) {
+		writeError(w, 409, "nfo_conflict", "Movie directory is unavailable")
+		return
+	}
 	plan, err := s.metadata.Preview(r.Context(), body.Record, location.AbsolutePath, location.Writable)
 	if err != nil {
-		writeError(w, http.StatusBadRequest, "write_preview_failed", err.Error())
+		s.logger.Warn("Movie NFO preview failed", "media_item_id", id, "audit_failed", errors.Is(err, metadata.ErrNFOAudit))
+		writePreviewError(w, err)
 		return
 	}
 	writeJSON(w, http.StatusCreated, plan)

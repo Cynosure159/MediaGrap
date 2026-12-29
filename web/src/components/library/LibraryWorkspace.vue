@@ -5,11 +5,16 @@ import MediaCatalog from './MediaCatalog.vue'
 import MovieInspector from './MovieInspector.vue'
 import TVShowCatalog from './TVShowCatalog.vue'
 import TVShowInspector from './TVShowInspector.vue'
+import TodoContextBar from './TodoContextBar.vue'
 import ScraperModal from './ScraperModal.vue'
-import { pickConfidentCandidate } from '@/composables/autoScrapeMatch'
+import NfoWriteStatus from './NfoWriteStatus.vue'
+import { nfoComplete, nfoMessage, nfoResult, retryNfoFile, retryNfoIndex, type NfoReport } from '@/composables/useNfoWrite'
+import { RequestError } from '@/api/client'
+import { pickConfidentCandidate, showNfoCount } from '@/composables/autoScrapeMatch'
 import * as api from '@/api/library'
 import type { Candidate, MediaItem, TVSelection, TVShow, CatalogOptions } from '@/api/library'
 import type { InspectorTab } from '@/router'
+import { useDraftGuard, type DraftGuardInspector } from '@/composables/useDraftGuard'
 
 const props = defineProps<{
   csrfToken: string
@@ -19,6 +24,13 @@ const props = defineProps<{
   selectedMovieId?: number | null
   selectedTvSelection?: TVSelection | null
   activeTab?: InspectorTab
+  catalogQuery?: string
+  catalogOptions?: CatalogOptions
+  todoWorkItemId?: number | null
+  todoScanId?: number | null
+  todoSourceId?: number | null
+  todoChangeType?: string
+  todoReason?: string
 }>()
 
 const emit = defineEmits<{
@@ -27,23 +39,43 @@ const emit = defineEmits<{
   selectTvSelection: [selection: TVSelection, tab?: InspectorTab]
   selectTab: [tab: InspectorTab]
   closeSelection: []
+  catalogChange: [query: string, options?: CatalogOptions]
 }>()
 
+const defaultCatalogOptions: CatalogOptions = { filter: 'all', sort: 'title' }
+function normalizeCatalogOptions(options?: CatalogOptions): CatalogOptions {
+  return {
+    filter: options?.filter ?? defaultCatalogOptions.filter,
+    sort: options?.sort ?? defaultCatalogOptions.sort,
+  }
+}
+
 const catalogExpanded = shallowRef(false)
-const query = shallowRef('')
+const query = shallowRef(props.catalogQuery ?? '')
+const catalogOptions = shallowRef<CatalogOptions>(normalizeCatalogOptions(props.catalogOptions))
 const submittingScans = shallowRef(false)
-const statusNotice = shallowRef<string | null>(null)
 const catalogRevision = shallowRef(0)
-const contextScraper = shallowRef<{
-  mediaType: 'movie' | 'tv'
-  itemId: number
-  itemTitle: string
-  itemYear?: number | null
-  initialCandidates?: Candidate[]
-} | null>(null)
+type CatalogItem = MediaItem | TVShow
+const contextScraper = shallowRef<{ item: CatalogItem; initialCandidates?: Candidate[] } | null>(null)
+const reports = shallowRef<NfoReport[]>([])
 const applyingCandidate = shallowRef(false)
 let scrapeGeneration = 0
-onBeforeUnmount(() => { scrapeGeneration++ })
+let disposed = false
+onBeforeUnmount(() => { disposed = true; scrapeGeneration++ })
+
+function cancelAutoScrape() {
+  scrapeGeneration++
+}
+
+function rememberWrite(report: NfoReport, current = true) {
+  if (disposed) return
+  reports.value = [report, ...reports.value.filter(previous => !nfoComplete(previous.outcome))]
+  if (!current) void refreshWrittenItem(report.item)
+}
+
+function dismiss(report: NfoReport) {
+  reports.value = reports.value.filter(row => row !== report)
+}
 const movieInspector = shallowRef<InstanceType<typeof MovieInspector> | null>(null)
 const tvInspector = shallowRef<InstanceType<typeof TVShowInspector> | null>(null)
 const selectedMovieId = computed(() => props.selectedMovieId ?? null)
@@ -51,19 +83,59 @@ const selectedTvSelection = computed(() => props.selectedTvSelection ?? null)
 const activeTab = computed(() => props.activeTab ?? 'overview')
 const hasSelection = computed(() => props.mediaKind === 'shows' ? selectedTvSelection.value !== null : selectedMovieId.value !== null)
 
-watch([selectedMovieId, selectedTvSelection], () => { catalogExpanded.value = false })
+watch([() => props.mediaKind, selectedMovieId, selectedTvSelection], () => {
+  catalogExpanded.value = false
+  // A delayed search must not initiate a write after navigation.
+  scrapeGeneration++
+  contextScraper.value = null
+})
 
-const { scanning, scanRevision, sourceItems, mediaItems, mediaTotal, mediaLoading, mediaError, mediaHasMore, loadMoreMedia, refreshMedia, refreshTVShows, tvShowItems, jobItems, error, hasSources, refresh, scan: queueScan } = useLibrary(() => props.csrfToken)
+watch(
+  [() => props.mediaKind, () => props.catalogQuery, () => props.catalogOptions?.filter, () => props.catalogOptions?.sort],
+  ([kind, value, filter, sort], [previousKind]) => {
+    const nextQuery = value ?? ''
+    const next = normalizeCatalogOptions({ filter, sort })
+    if (kind === previousKind && nextQuery === query.value &&
+        next.filter === catalogOptions.value.filter && next.sort === catalogOptions.value.sort) return
+    void search(nextQuery, next, false)
+  },
+)
+const { scanning, scanRevision, sourceItems, mediaItems, mediaTotal, mediaLoading, mediaError, mediaHasMore, loadMoreMedia, refreshMedia, refreshTVShows, tvShowItems, jobItems, error, sourcesLoaded, sourcesError, hasSources, refresh, scan: queueScan, confirmEmptyScan } = useLibrary(() => props.csrfToken)
+const draftGuard = useDraftGuard(() => (movieInspector.value ?? tvInspector.value) as DraftGuardInspector | null)
+const scraperItem = computed(() => {
+  const item = contextScraper.value?.item
+  if (!item || !('seasonCount' in item)) return item
+  return tvShowItems.value.find(show => show.id === item.id)
+})
 const activeJobs = computed(() => jobItems.value.filter(job => job.state === 'queued' || job.state === 'running'))
+// Jobs are listed newest first, so a just-queued job can hide the scan that is
+// actually running. Prefer running scans, then any running job, then scans.
+const activeJob = computed(() => {
+  const jobs = activeJobs.value
+  return jobs.find(job => job.kind === 'scan' && job.state === 'running')
+    ?? jobs.find(job => job.state === 'running')
+    ?? jobs.find(job => job.kind === 'scan')
+    ?? jobs[0]
+})
+const queuedCount = computed(() => activeJobs.value.filter(job => job.state === 'queued').length)
+const activeJobCount = computed(() => activeJobs.value.length)
+const scanBusy = computed(() => Boolean(scanning?.value) || submittingScans.value)
+const emptyScanJob = computed(() => jobItems.value
+  .filter(job => job.kind === 'scan' && job.state === 'failed' && job.errorMessage === 'scan_empty_confirmation_required' &&
+    sourceItems.value.some(source => source.id === job.sourceId && source.writeBlocked))
+  .sort((a, b) => b.id - a.id)[0] ?? null)
+const confirmingEmptyScan = shallowRef(false)
 
-async function search(value = '', options?: CatalogOptions) {
+async function search(value = '', options?: CatalogOptions, updateRoute = true) {
   query.value = value
-  if (props.mediaKind !== 'shows') await refreshMedia(value, options)
-  else await refresh(query.value)
+  if (options) catalogOptions.value = normalizeCatalogOptions(options)
+  if (updateRoute) emit('catalogChange', query.value, catalogOptions.value)
+  if (props.mediaKind === 'shows') await refreshTVShows(value)
+  else await refreshMedia(value, catalogOptions.value)
 }
 
 async function scanSources() {
-  if (scanning.value || submittingScans.value) return
+  if (scanBusy.value) return
   submittingScans.value = true
   error.value = null
   try {
@@ -79,6 +151,31 @@ async function scanSources() {
   }
 }
 
+async function rescanEmptySource() {
+  const sourceID = emptyScanJob.value?.sourceId
+  if (!sourceID || scanBusy.value) return
+  error.value = null
+  try {
+    await queueScan(sourceID, query.value)
+  } catch (caught) {
+    error.value = caught instanceof Error ? caught.message : 'Unable to scan library'
+  }
+}
+
+async function confirmEmptySource() {
+  const jobID = emptyScanJob.value?.id
+  if (!jobID || confirmingEmptyScan.value) return
+  confirmingEmptyScan.value = true
+  error.value = null
+  try {
+    await confirmEmptyScan(jobID)
+  } catch (caught) {
+    error.value = caught instanceof Error ? caught.message : 'Unable to confirm empty source'
+  } finally {
+    confirmingEmptyScan.value = false
+  }
+}
+
 async function copyPath(path: string) {
   try {
     await navigator.clipboard.writeText(path)
@@ -89,10 +186,10 @@ async function copyPath(path: string) {
 
 async function removeMovieRecord(id: number) {
   scrapeGeneration++
-  statusNotice.value = null
   error.value = null
   try {
     await api.deleteMediaItem(props.csrfToken, id)
+    reports.value = reports.value.filter(({ item }) => 'seasonCount' in item || item.id !== id)
     if (selectedMovieId.value === id) emit('closeSelection')
     await refreshMedia(query.value)
   } catch (caught) {
@@ -102,10 +199,10 @@ async function removeMovieRecord(id: number) {
 
 async function removeTvShowRecord(showId: number) {
   scrapeGeneration++
-  statusNotice.value = null
   error.value = null
   try {
     await api.deleteTVShow(props.csrfToken, showId)
+    reports.value = reports.value.filter(({ item }) => !('seasonCount' in item) || item.id !== showId)
     if (selectedTvSelection.value?.showId === showId) emit('closeSelection')
     await refreshTVShows(query.value)
   } catch (caught) {
@@ -115,7 +212,6 @@ async function removeTvShowRecord(showId: number) {
 
 async function removeTvEpisodeRecord(episodeId: number, showId: number) {
   scrapeGeneration++
-  statusNotice.value = null
   error.value = null
   try {
     await api.deleteMediaItem(props.csrfToken, episodeId)
@@ -133,71 +229,102 @@ async function removeTvEpisodeRecord(episodeId: number, showId: number) {
   }
 }
 
-type ScrapeType = 'movie' | 'tv'
-
-function scrapeBlocked(mediaType: ScrapeType, id: number) {
+function scrapeBlocked(item: CatalogItem) {
   if (applyingCandidate.value) return true
-  if (mediaType === 'movie') return selectedMovieId.value === id && movieInspector.value?.scrapeBlocked
-  return selectedTvSelection.value?.showId === id && tvInspector.value?.scrapeBlocked
+  if ('seasonCount' in item) return selectedTvSelection.value?.showId === item.id && tvInspector.value?.scrapeBlocked
+  return selectedMovieId.value === item.id && movieInspector.value?.scrapeBlocked
 }
 
-function openScraper(mediaType: ScrapeType, item: MediaItem | TVShow, initialCandidates?: Candidate[]) {
-  if (scrapeBlocked(mediaType, item.id)) return
+function openScraper(item: CatalogItem, initialCandidates?: Candidate[]) {
+  if (scrapeBlocked(item)) return
   scrapeGeneration++
-  contextScraper.value = {
-    mediaType,
-    itemId: item.id,
-    itemTitle: item.title || item.titleHint,
-    itemYear: item.year ?? item.yearHint,
-    initialCandidates,
+  contextScraper.value = { item, initialCandidates }
+}
+
+async function refreshWrittenItem(item: CatalogItem) {
+  if ('seasonCount' in item) {
+    await refreshTVShows(query.value)
+    if (selectedTvSelection.value?.showId === item.id) catalogRevision.value++
+  } else {
+    await refreshMedia(query.value)
+    if (selectedMovieId.value === item.id) catalogRevision.value++
   }
 }
 
-async function applyScrapedCandidate(mediaType: ScrapeType, itemId: number, candidate: Candidate, autoMatched = false) {
-  if (scrapeBlocked(mediaType, itemId)) return
+async function applyScrapedCandidate(item: CatalogItem, candidate: Candidate, autoMatched = false) {
+  if (scrapeBlocked(item)) return
+  scrapeGeneration++
   applyingCandidate.value = true
   const modal = contextScraper.value
   error.value = null
-  statusNotice.value = null
   try {
-    if (mediaType === 'tv') {
-      await api.selectTVShowCandidate(props.csrfToken, itemId, candidate.id)
-      await refreshTVShows(query.value)
-      if (selectedTvSelection.value?.showId === itemId) catalogRevision.value += 1
-    } else {
-      await api.selectCandidate(props.csrfToken, itemId, candidate.id)
-      await refreshMedia(query.value)
-      if (selectedMovieId.value === itemId) catalogRevision.value += 1
-    }
-    if (autoMatched) {
-      const yearLabel = candidate.year ? ` (${candidate.year})` : ''
-      statusNotice.value = `${props.labels.autoScrapeMatched || 'Auto-matched'}: ${candidate.title}${yearLabel}`
-    }
+    const result = await nfoResult('seasonCount' in item
+      ? api.selectTVShowCandidate(props.csrfToken, item.id, candidate.id, showNfoCount(item))
+      : api.selectCandidate(props.csrfToken, item.id, candidate.id))
+    const match = autoMatched ? props.labels.autoScrapeMatched + ' · ' : ''
+    const year = candidate.year ? ` (${candidate.year})` : ''
+    rememberWrite({ item, title: `${match}${candidate.title}${year} · ${item.relativePath}`, outcome: result })
+    await refreshWrittenItem(item)
   } catch (caught) {
-    error.value = caught instanceof Error ? caught.message : 'Unable to scrape item'
+    if (caught instanceof RequestError && caught.code === 'nfo_scope_changed') await refreshTVShows(query.value)
+    error.value = nfoMessage(caught, props.labels)
   } finally {
     applyingCandidate.value = false
     if (contextScraper.value === modal) contextScraper.value = null
   }
 }
 
-async function autoScrape(mediaType: ScrapeType, item: MediaItem | TVShow) {
-  if (scrapeBlocked(mediaType, item.id)) return
+async function retryWrite(report: NfoReport, file: api.NfoResult) {
+  if (!reports.value.includes(report) || scrapeBlocked(report.item)) return
+  scrapeGeneration++
+  applyingCandidate.value = true
+  try {
+    const outcome = await retryNfoFile(props.csrfToken, report.outcome, file)
+    if (!outcome || disposed) return
+    reports.value = reports.value.map(row => row === report ? { ...report, outcome } : row)
+    await refreshWrittenItem(report.item)
+  } finally {
+    applyingCandidate.value = false
+  }
+}
+
+async function retryIndex(report: NfoReport, file: api.NfoResult) {
+  if (!reports.value.includes(report) || scrapeBlocked(report.item)) return
+  applyingCandidate.value = true
+  try {
+    const outcome = await retryNfoIndex(report.outcome, file, props.csrfToken)
+    if (!outcome || disposed) return
+    reports.value = reports.value.map(row => row === report ? { ...report, outcome } : row)
+    await refreshWrittenItem(report.item)
+  } finally {
+    applyingCandidate.value = false
+  }
+}
+
+async function autoScrape(item: CatalogItem) {
+  if (scrapeBlocked(item)) return
   const generation = ++scrapeGeneration
   error.value = null
-  statusNotice.value = null
   try {
     const title = item.title || item.titleHint
     const year = item.year ?? item.yearHint
-    const searchCandidates = mediaType === 'movie' ? api.candidates : api.tvShowCandidates
+    const searchCandidates = 'seasonCount' in item ? api.tvShowCandidates : api.candidates
     const res = await searchCandidates(item.id, title)
     if (generation !== scrapeGeneration) return
     const list = res.items || []
+    if ('seasonCount' in item) {
+      const latest = tvShowItems.value.find(show => show.id === item.id)
+      if (!latest || showNfoCount(latest) !== showNfoCount(item)) {
+        error.value = props.labels.nfo_scope_changed
+        if (latest) openScraper(latest, list)
+        return
+      }
+    }
     const match = pickConfidentCandidate(list, title, year)
     if (match) {
-      await applyScrapedCandidate(mediaType, item.id, match, true)
+      await applyScrapedCandidate(item, match, true)
     } else {
-      openScraper(mediaType, item, list)
+      openScraper(item, list)
     }
   } catch (caught) {
     if (generation === scrapeGeneration) error.value = caught instanceof Error ? caught.message : 'Unable to search candidates'
@@ -205,16 +332,49 @@ async function autoScrape(mediaType: ScrapeType, item: MediaItem | TVShow) {
 }
 
 onMounted(async () => {
-  await refresh()
+  await refresh(query.value, catalogOptions.value)
 })
 </script>
 
 <template>
   <div class="workspace-shell">
+    <TodoContextBar
+      v-if="props.todoWorkItemId && props.todoScanId"
+      :work-item-id="props.todoWorkItemId"
+      :scan-id="props.todoScanId"
+      :source-id="props.todoSourceId"
+      :change-type="props.todoChangeType"
+      :reason="props.todoReason"
+      :csrf-token="csrfToken"
+      :labels="labels"
+    />
     <p v-if="error" class="workspace-alert" role="alert">{{ error }}</p>
-    <p v-else-if="statusNotice" class="workspace-notice" role="status">{{ statusNotice }}</p>
-    <!-- If no sources exist -->
-    <div v-if="!hasSources && !hasSelection" class="source-onboarding">
+    <div v-if="emptyScanJob" class="workspace-alert source-empty-alert" role="alert">
+      <span>{{ labels.scanEmptyConfirmation || 'The source appears empty. Check that the media mount is connected before confirming removal.' }}</span>
+      <span class="source-empty-actions">
+        <button type="button" class="btn btn-outline btn-xs" :disabled="confirmingEmptyScan || scanBusy" @click="rescanEmptySource">{{ labels.rescanSource || 'Rescan after mounting' }}</button>
+        <button type="button" class="btn btn-primary btn-xs" :disabled="confirmingEmptyScan || scanBusy" @click="confirmEmptySource">{{ confirmingEmptyScan ? (labels.saving || 'Saving…') : (labels.confirmEmptyScan || 'Confirm source is intentionally empty') }}</button>
+      </span>
+    </div>
+    <div v-if="reports.length" class="write-reports">
+      <NfoWriteStatus v-for="report in reports" :key="report.outcome.results?.[0]?.planId ?? report.title"
+        :outcome="report.outcome" :title="report.title" :labels="labels" :disabled="!!scrapeBlocked(report.item)"
+        @retry="retryWrite(report, $event)" @retry-index="retryIndex(report, $event)" @dismiss="dismiss(report)" />
+    </div>
+    <!-- Sources are still loading or failed to load: never show onboarding. -->
+    <div v-if="!sourcesLoaded && !hasSources && !hasSelection" class="source-onboarding" role="status">
+      <div v-if="sourcesError" class="onboarding-card source-load-state">
+        <p>{{ labels.sourcesLoadFailed || 'Unable to load media sources.' }}</p>
+        <button type="button" class="btn btn-ghost btn-sm" @click="refresh()">{{ labels.refresh || 'Refresh' }}</button>
+      </div>
+      <div v-else class="loading-inline">
+        <div class="loading-spinner"></div>
+        <span>{{ labels.loadingLibrary || 'Loading library…' }}</span>
+      </div>
+    </div>
+
+    <!-- Confirmed zero sources -->
+    <div v-else-if="!hasSources && !hasSelection" class="source-onboarding">
       <div class="onboarding-card">
         <svg class="onboard-icon" viewBox="0 0 24 24" fill="currentColor">
           <path d="M20 6h-8l-2-2H4c-1.1 0-1.99.9-1.99 2L2 18c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V8c0-1.1-.9-2-2-2zm0 12H4V8h16v10z"/>
@@ -232,19 +392,24 @@ onMounted(async () => {
       <template v-if="props.mediaKind !== 'shows'">
         <MediaCatalog id="library-catalog"
           :items="mediaItems"
+          :initial-query="query"
+          :initial-options="catalogOptions"
           :total="mediaTotal"
           :loading="mediaLoading"
           :load-error="mediaError"
           :has-more="mediaHasMore"
           @load-more="loadMoreMedia"
           :selected-id="selectedMovieId"
-          :active-job="activeJobs[0]"
+          :active-job="activeJob"
+          :scanning="scanBusy"
+          :queued-count="queuedCount"
+          :active-job-count="activeJobCount"
           :labels="labels"
           @search="search"
           @select="emit('selectMovie', $event)"
           @open-tab="(id, tab) => emit('selectMovie', id, tab)"
-          @scrape="openScraper('movie', $event)"
-          @auto-scrape="autoScrape('movie', $event)"
+          @scrape="openScraper"
+          @auto-scrape="autoScrape"
           @delete="removeMovieRecord"
           @copy-path="copyPath"
           @scan="scanSources"
@@ -252,6 +417,8 @@ onMounted(async () => {
         <MovieInspector
           ref="movieInspector"
           :key="selectedMovieId ?? 'no-selection'"
+          :report-write="rememberWrite"
+          @write-intent="cancelAutoScrape"
           :scan-revision="scanRevision + catalogRevision"
           :item-id="selectedMovieId"
           :active-tab="activeTab"
@@ -267,14 +434,19 @@ onMounted(async () => {
       <template v-else>
         <TVShowCatalog id="library-catalog"
           :items="tvShowItems"
+          :initial-query="query"
+          :initial-options="catalogOptions"
           :selected="selectedTvSelection"
-          :active-job="activeJobs[0]"
+          :active-job="activeJob"
+          :scanning="scanBusy"
+          :queued-count="queuedCount"
+          :active-job-count="activeJobCount"
           :labels="labels"
           @search="search"
           @select="emit('selectTvSelection', $event)"
           @open-tab="(selection, tab) => emit('selectTvSelection', selection, tab)"
-          @scrape-show="openScraper('tv', $event)"
-          @auto-scrape-show="autoScrape('tv', $event)"
+          @scrape-show="openScraper"
+          @auto-scrape-show="autoScrape"
           @delete-show="removeTvShowRecord"
           @delete-episode="removeTvEpisodeRecord"
           @copy-path="copyPath"
@@ -283,7 +455,8 @@ onMounted(async () => {
         <TVShowInspector
           ref="tvInspector"
           @select-episode="emit('selectTvSelection', $event)"
-          :key="selectedTvSelection?.showId ?? 'no-selection'"
+          :report-write="rememberWrite"
+          @write-intent="cancelAutoScrape"
           :scan-revision="scanRevision + catalogRevision"
           :selection="selectedTvSelection"
           @metadata-saved="refreshTVShows(query)"
@@ -297,18 +470,29 @@ onMounted(async () => {
     </div>
 
     <ScraperModal
-      v-if="contextScraper"
-      :key="`${contextScraper.mediaType}-${contextScraper.itemId}`"
-      :item-id="contextScraper.itemId"
-      :item-title="contextScraper.itemTitle"
-      :item-year="contextScraper.itemYear"
-      :disabled="!!scrapeBlocked(contextScraper.mediaType, contextScraper.itemId)"
+      v-if="contextScraper && scraperItem"
+      :key="scraperItem.id"
+      :item-id="scraperItem.id"
+      :item-title="scraperItem.title || scraperItem.titleHint"
+      :item-year="scraperItem.year ?? scraperItem.yearHint"
+      :disabled="!!scrapeBlocked(scraperItem)"
       :initial-candidates="contextScraper.initialCandidates"
-      :media-type="contextScraper.mediaType"
+      :show="'seasonCount' in scraperItem ? scraperItem : undefined"
       :labels="labels"
-      @select="applyScrapedCandidate(contextScraper.mediaType, contextScraper.itemId, $event)"
+      @select="applyScrapedCandidate(scraperItem, $event)"
       @close="contextScraper = null"
     />
+    <div v-if="draftGuard.dialogOpen.value" class="draft-guard-backdrop" role="presentation">
+      <section class="draft-guard-dialog" role="dialog" aria-modal="true" :aria-labelledby="'draft-guard-title'">
+        <h2 id="draft-guard-title">{{ labels.draftChangesTitle || 'Unsaved changes' }}</h2>
+        <p>{{ labels.draftChangesPrompt || 'Continue editing, discard the draft, or save it to the library before leaving?' }}</p>
+        <div class="draft-guard-actions">
+          <button type="button" class="btn btn-outline" @click="draftGuard.choose('continue')">{{ labels.draftContinue || 'Continue editing' }}</button>
+          <button type="button" class="btn btn-outline" @click="draftGuard.choose('discard')">{{ labels.draftDiscard || 'Discard' }}</button>
+          <button type="button" class="btn btn-primary" :disabled="draftGuard.saving.value" @click="draftGuard.choose('save')">{{ draftGuard.saving.value ? (labels.saving || 'Saving…') : (labels.draftSaveLibrary || 'Save to library') }}</button>
+        </div>
+      </section>
+    </div>
   </div>
 </template>
 
@@ -323,6 +507,12 @@ onMounted(async () => {
   min-width: 0;
 }
 
+.write-reports {
+  flex: none;
+  max-height: 30dvh;
+  overflow: auto;
+}
+
 .workspace-alert {
   flex: none;
   margin: 0;
@@ -334,15 +524,44 @@ onMounted(async () => {
   background: var(--surface-container, #191f31);
 }
 
-.workspace-notice {
-  flex: none;
-  margin: 0;
-  padding: 8px 12px;
-  font-size: 12px;
-  color: var(--secondary, #4edea3);
-  background: var(--surface-container, #191f31);
-  border-bottom: 1px solid var(--outline-variant, #2e3447);
+.source-empty-alert {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  color: var(--tertiary, #ffb95f);
 }
+
+.source-empty-actions,
+.draft-guard-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.draft-guard-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 1000;
+  display: grid;
+  place-items: center;
+  padding: 20px;
+  background: rgb(0 0 0 / 55%);
+}
+
+.draft-guard-dialog {
+  width: min(420px, 100%);
+  padding: 20px;
+  border: 1px solid var(--outline-variant, #2e3447);
+  border-radius: var(--radius-lg, 0.5rem);
+  background: var(--surface-container, #191f31);
+  color: var(--on-surface, #dce1fb);
+  box-shadow: 0 16px 42px rgb(0 0 0 / 40%);
+}
+
+.draft-guard-dialog h2 { margin: 0 0 8px; font-size: 17px; }
+.draft-guard-dialog p { margin: 0 0 18px; color: var(--on-surface-variant, #c7c4d7); line-height: 1.5; }
 
 .split-pane-layout {
   display: flex;
@@ -394,6 +613,31 @@ onMounted(async () => {
   color: var(--on-surface-variant, #c7c4d7);
   font-size: 13px;
   line-height: 1.6;
+}
+
+.source-load-state {
+  gap: 16px;
+}
+
+.loading-inline {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  color: var(--outline, #908fa0);
+  font-size: 13px;
+}
+
+.loading-spinner {
+  width: 20px;
+  height: 20px;
+  border: 2px solid var(--primary, #c0c1ff);
+  border-top-color: transparent;
+  border-radius: 50%;
+  animation: spin 0.8s linear infinite;
+}
+
+@keyframes spin {
+  to { transform: rotate(360deg); }
 }
 
 /* ── Mobile Responsive Logic ──────────────────────────────── */

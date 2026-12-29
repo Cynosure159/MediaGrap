@@ -1,4 +1,15 @@
-import type { Candidate } from '@/api/types'
+import type { Candidate, TVShow } from '@/api/types'
+
+// A multi-episode video has one NFO, just as it has one catalog row.
+export function showNfoCount(show: TVShow) {
+  return 1 + show.seasonCount + show.episodeCount
+}
+
+export function directWriteLabel(labels: Record<string, string>, show?: TVShow) {
+  if (!show) return labels.nfoDirectMovie || 'Write 1 movie NFO now'
+  const count = showNfoCount(show)
+  return (labels.nfoDirectShow || 'Full show · Write {count} NFOs now').replace('{count}', String(count))
+}
 
 function normalizeTitle(value: string): string {
   return value

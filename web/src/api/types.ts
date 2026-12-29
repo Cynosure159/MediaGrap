@@ -12,9 +12,15 @@ export interface Source {
   id: number;
   name: string;
   rootPath: string;
+  sourceType: "mixed" | "movie" | "tv";
+  recognitionMode?: "mixed" | "movie" | "tv";
   enabled: boolean;
   itemCount: number;
   writable: boolean;
+  permissions?: string;
+  recognitionExamples?: RecognitionExample[];
+  exclusionRules?: SourceExclusionRule[];
+  writeBlocked?: boolean;
   scanMode: "full" | "incremental";
   scheduleEnabled: boolean;
   scheduleIntervalMinutes: number;
@@ -22,9 +28,39 @@ export interface Source {
   lastScanAt?: string;
 }
 
+export interface SourceExclusionRule {
+  id?: number;
+  matchKind: "path" | "name";
+  pattern: string;
+}
+
+export interface RecognitionExample {
+  path: string;
+  resultKey?: string;
+  result: string;
+  confidence: string;
+}
+
+export interface TVDiscoveryCandidate {
+  mediaItemId: number;
+  sourceId: number;
+  relativePath: string;
+  titleHint: string;
+  showPath: string;
+  showTitle: string;
+  showYear?: number | null;
+  seasonNumber: number;
+  episodeStart: number;
+  episodeEnd: number;
+  state: "pending" | "confirmed" | "revoked" | string;
+  ambiguous: boolean;
+  writable: boolean;
+}
+
 export interface SidecarAsset {
   relativePath: string;
   kind: string;
+  valid?: boolean;
 }
 
 export interface MediaItem {
@@ -36,6 +72,7 @@ export interface MediaItem {
   year?: number | null;
   title?: string;
   posterUrl?: string;
+  localPoster?: boolean;
   fileSize: number;
   modifiedAt: string;
   sidecars: SidecarAsset[];
@@ -111,6 +148,67 @@ export interface MediaInspection {
   supplementalWarning?: string;
 }
 
+export interface MediaVersionTrack {
+  source: "embedded" | "external";
+  path?: string;
+  language: string;
+  languageStatus: "known" | "unknown" | "unprobed" | string;
+  codec?: string;
+  title?: string;
+}
+
+export interface MediaVersionTechnical {
+  sizeBytes: number;
+  resolution: string;
+  width: number;
+  height: number;
+  hdr: string;
+  probeStatus: string;
+  audioStatus: string;
+  subtitleStatus: string;
+  audio: MediaVersionTrack[];
+  subtitles: MediaVersionTrack[];
+}
+
+export interface MediaVersion {
+  id: number;
+  sourceId: number;
+  sourceName: string;
+  sourceRootPath: string;
+  relativePath: string;
+  fileSize: number;
+  modifiedAt: string;
+  sidecars: SidecarAsset[];
+  inspection: MediaInspection;
+  technical: MediaVersionTechnical;
+  duplicateWith: number[];
+}
+
+export interface MediaVersionDuplicateReport {
+  mediaItemId: number;
+  otherMediaItemId: number;
+  reason: string;
+}
+
+export interface MediaVersionFilter {
+  id: number;
+  name: string;
+  hasChineseAudio: boolean;
+  missingChineseSubtitles: boolean;
+}
+
+export interface MediaVersionGroup {
+  provider: string;
+  providerId: string;
+  title: string;
+  originalTitle: string;
+  year: number | null;
+  versions: MediaVersion[];
+  matchingVersionIds: number[];
+  duplicateReports: MediaVersionDuplicateReport[];
+  appliedFilter?: MediaVersionFilter;
+}
+
 export interface NamingPreviewItem {
   kind: string;
   currentPath: string;
@@ -129,11 +227,17 @@ export interface NamingPreview {
 export interface TVShow {
   addedAt?: string;
   latestAirDate?: string;
+  trackingState?: string;
+  trackingDataAt?: string;
   id: number;
   sourceId: number;
   relativePath: string;
   titleHint: string;
   title?: string;
+  originalTitle?: string;
+  providerId?: string;
+  tvdbId?: string;
+  imdbId?: string;
   year?: number | null;
   yearHint: number | null;
   episodeCount: number;
@@ -162,8 +266,55 @@ export interface TVShowDetail {
   episodes: TVEpisode[];
   artwork: TVArtwork[];
   writable: boolean;
+  writeBlocked?: boolean;
   metadata: TVMetadata;
-  metadataOrigin: "draft" | "nfo" | "empty";
+  metadataOrigin: "draft" | "nfo" | "empty" | "indexed";
+  nfoWarnings?: { kind: TVSelection["kind"]; seasonNumber: number; mediaItemId: number }[] | null;
+  sharedSeasonNumbers?: number[];
+  tracking?: TVTrackingSummary;
+}
+
+export type TVTrackingStatus =
+  | "covered"
+  | "missing_season"
+  | "missing_aired"
+  | "unaired"
+  | "insufficient_data"
+  | "offline"
+  | "special"
+  | "complete"
+  | "unknown";
+
+export interface TVTrackingEpisode {
+  seasonNumber: number;
+  episodeNumber: number;
+  code: string;
+  title: string;
+  airDate: string;
+  status: TVTrackingStatus | string;
+  special: boolean;
+}
+
+export interface TVTrackingSeason {
+  seasonNumber: number;
+  status: TVTrackingStatus | string;
+  remoteEpisodeCount: number;
+  coveredCount: number;
+  offlineCount: number;
+  episodes: TVTrackingEpisode[];
+}
+
+export interface TVTrackingSummary {
+  showId: number;
+  sourceId: number;
+  relativePath: string;
+  provider: string;
+  providerId: string;
+  state: "unknown" | "ready" | "unavailable" | string;
+  coverage: "unknown" | "known" | string;
+  dataAt?: string;
+  error?: string;
+  seasons: TVTrackingSeason[];
 }
 
 export interface TVArtwork {
@@ -171,6 +322,13 @@ export interface TVArtwork {
   kind: "poster" | "fanart" | "image";
   relativePath: string;
 }
+
+export interface TVEditFields {
+  title: string;
+  overview: string;
+}
+
+export type TVEdit = TVSelection & TVEditFields;
 
 export interface TVMetadata {
   showId: number;
@@ -190,8 +348,58 @@ export interface TVMetadata {
   status: string;
   network: string;
   cast: CastMember[];
+  seasons?: (TVEditFields & { seasonNumber: number })[];
   episodes: TVEpisodeMetadata[];
+  lockedFields?: string[];
   updatedAt?: string;
+}
+
+
+export interface TVCandidateComparison {
+  local: TVMetadata;
+  lockedFields: string[];
+  items: Candidate[];
+}
+
+export type TVBatchTargetStatus = "executable" | "conflict" | "pending" | "running" | "succeeded" | "failed" | "needs_review";
+export interface TVBatchTarget {
+  id: number;
+  showId: number;
+  mediaItemId?: number;
+  targetKind: "nfo" | "artwork";
+  assetKind?: string;
+  scope: "show" | "season" | "episode";
+  seasonNumber?: number;
+  episodeNumber?: number;
+  targetPath: string;
+  sourceUrl?: string;
+  status: TVBatchTargetStatus;
+  conflictCode?: string;
+  errorCode?: string;
+  willCreate?: boolean;
+  reviewUrl?: string;
+  metadataSaved?: boolean;
+  nfoWritten?: boolean;
+  imageWritten?: boolean;
+}
+export interface TVBatchPlan {
+  id: string;
+  state: string;
+  sourceId: number;
+  createdAt: string;
+  expiresAt: string;
+  executable: number;
+  conflicts: number;
+  targets: TVBatchTarget[];
+}
+export interface TVBatchJobResult {
+  job: Job;
+  planId: string;
+  sourceId: number;
+  counts: Record<string, number>;
+  needsReview: boolean;
+  retryEligible: boolean;
+  targets: TVBatchTarget[];
 }
 
 export interface TVEpisodeMetadata {
@@ -222,6 +430,44 @@ export interface Job {
   updatedAt?: string;
   retryCount?: number;
   maxRetries?: number;
+}
+
+export type ScanWorkStatus = "pending" | "completed" | "snoozed" | "ignored" | "failed" | "needs_review";
+export type ScanWorkChangeType = "added" | "restored" | "missing" | "updated";
+export type ScanWorkReason = "unmatched" | "nfo_missing" | "nfo_invalid" | "write_needs_review" | "missing";
+export interface ScanWorkItem {
+  id: number;
+  scanId: number;
+  sourceId: number;
+  mediaItemId?: number;
+  showId?: number;
+  episodeId?: number;
+  seasonNumber?: number;
+  changeType: ScanWorkChangeType;
+  reasons: ScanWorkReason[];
+  affectedFiles: string[];
+  nextAction: string;
+  status: ScanWorkStatus;
+  attempt: number;
+  title: string;
+  relativePath: string;
+  missing: boolean;
+  mediaKind?: "movie" | "tv" | "";
+  scope?: "movie" | "show" | "episode" | "";
+  createdAt: string;
+  updatedAt: string;
+  completedAt?: string;
+}
+export interface ScanWorkSummary {
+  actionable: number;
+  byReason: Record<string, number>;
+  byChangeType: Record<string, number>;
+}
+export interface ScanWorkPage {
+  items: ScanWorkItem[];
+  total: number;
+  nextCursor: number;
+  summary: ScanWorkSummary;
 }
 
 export type TVJobTargetStatus = "pending" | "running" | "succeeded" | "failed" | "needs_review";
@@ -289,6 +535,7 @@ export interface OperationsStatus {
     available: boolean;
     writable: boolean;
     itemCount: number;
+    writeBlocked: boolean;
     scanMode: string;
     scheduleEnabled: boolean;
     nextScanAt?: string;
@@ -346,15 +593,48 @@ export interface Candidate {
   posterUrl: string;
 }
 
+export interface NfoRaw {
+  targetPath: string;
+  content: string;
+  exists: boolean;
+}
+
+export interface NfoResult {
+  planId: string;
+  targetPath: string;
+  seasonNumber?: number;
+  state: string;
+  nfoWritten: boolean;
+  retryable: boolean;
+  indexState?: "updated" | "pending" | string;
+  indexError?: string;
+}
+
+export interface NfoWriteOutcome {
+  metadataSaved: boolean;
+  nfoWritten: boolean;
+  auditFailed?: boolean;
+  results?: NfoResult[] | null;
+  indexState?: "updated" | "pending" | string;
+  indexError?: string;
+}
+
 export interface WritePlan {
+  tvEdit?: TVEdit;
   id: string;
   mediaItemId: number;
   targetPath: string;
+  original: string;
   content: string;
+  metadataSaved: boolean;
+  nfoWritten: boolean;
+  retryable: boolean;
   state: string;
   conflict: boolean;
   willReplace: boolean;
   createdAt?: string;
+  indexState?: "updated" | "pending" | string;
+  indexError?: string;
 }
 
 export interface ArtworkAsset {
@@ -402,6 +682,8 @@ export interface ArtworkPlan {
   state: string;
   createdAt: string;
   assets: ArtworkAsset[];
+  indexState?: "updated" | "pending" | string;
+  indexError?: string;
 }
 
 export type TVArtworkKind =
@@ -446,6 +728,9 @@ export interface TVArtworkPlan {
   state: string;
   createdAt: string;
   assets: TVArtworkAsset[];
+  indexState?: "updated" | "pending" | string;
+  indexError?: string;
+	retryable?: boolean;
 }
 
 export interface Settings {
@@ -461,6 +746,9 @@ export interface Settings {
   theme: "dark" | "light" | "system";
   locale: "en" | "zh-CN";
   mediaRoots: string[];
+  jellyfinEnabled: boolean;
+  jellyfinUrl: string;
+  jellyfinApiKeyConfigured: boolean;
 }
 
 export interface SettingsUpdate {
@@ -480,13 +768,21 @@ export interface SettingsUpdate {
   clearNoProxy: boolean;
   theme: "dark" | "light" | "system";
   locale: "en" | "zh-CN";
+  jellyfinEnabled?: boolean;
+  jellyfinUrl?: string;
+  jellyfinApiKey?: string;
+  clearJellyfinApiKey?: boolean;
 }
+
+export type RenameTarget = { kind: "movie"; mediaItemId: number } | TVSelection;
 
 export interface RenamePlanItem {
   kind: string;
+  reason?: string;
+  mediaItemId?: number;
   currentPath: string;
   plannedPath: string;
-  operation: "keep" | "rename" | "rename_dir" | "conflict";
+  operation: "keep" | "rename" | "rename_dir" | "move_with_dir" | "conflict";
   conflict: boolean;
   status: string;
 }
@@ -495,11 +791,15 @@ export interface RenamePlan {
   id: string;
   mediaItemId?: number;
   tvShowId?: number;
+  seasonNumber?: number;
+  episodeId?: number;
   pattern: string;
-  state: "previewed" | "applied" | "partial" | "failed" | "cancelled";
+  state: "previewed" | "applied" | "conflicted" | "needs_review" | "partial" | "failed" | "cancelled";
   items: ReadonlyArray<RenamePlanItem>;
   warnings: ReadonlyArray<string>;
   hasConflicts: boolean;
   createdAt: string;
   appliedAt?: string;
+  indexState?: "updated" | "pending" | string;
+  indexError?: string;
 }

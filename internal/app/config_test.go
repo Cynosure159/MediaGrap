@@ -16,6 +16,22 @@ func TestLoadConfigUsesEnvironmentDefaults(t *testing.T) {
 	}
 }
 
+func TestLoadConfigReadsIntegrationDefaults(t *testing.T) {
+	t.Setenv("MEDIAGRAP_CONFIG_DIR", "/tmp/mediagrap-config")
+	t.Setenv("MEDIAGRAP_CACHE_DIR", "/tmp/mediagrap-cache")
+	t.Setenv("MEDIAGRAP_PUBLIC_URL", "https://mediagrap.example/")
+	t.Setenv("MEDIAGRAP_JELLYFIN_ENABLED", "true")
+	t.Setenv("MEDIAGRAP_JELLYFIN_URL", "http://jellyfin.local:8096/")
+	t.Setenv("MEDIAGRAP_JELLYFIN_API_KEY", "local-test-key")
+	config, err := LoadConfig(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if config.PublicURL != "https://mediagrap.example" || !config.JellyfinEnabled || config.JellyfinURL != "http://jellyfin.local:8096/" || config.JellyfinAPIKey != "local-test-key" {
+		t.Fatalf("unexpected integration defaults: %+v", config)
+	}
+}
+
 func TestLoadConfigCanDisableFFprobe(t *testing.T) {
 	t.Setenv("MEDIAGRAP_CONFIG_DIR", "/tmp/mediagrap-config")
 	t.Setenv("MEDIAGRAP_CACHE_DIR", "/tmp/mediagrap-cache")

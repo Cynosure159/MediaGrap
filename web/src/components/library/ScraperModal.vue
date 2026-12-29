@@ -1,20 +1,19 @@
 <script setup lang="ts">
 import { computed, ref, onMounted, onBeforeUnmount } from 'vue'
-import type { Candidate } from '@/api/types'
+import type { Candidate, TVShow } from '@/api/types'
 import * as api from '@/api/library'
+import { directWriteLabel } from '@/composables/autoScrapeMatch'
 import ScraperSearchForm from './ScraperSearchForm.vue'
 
-const props = withDefaults(defineProps<{
+const props = defineProps<{
   disabled?: boolean
   itemId: number
   itemTitle: string
   itemYear?: number | null
   initialCandidates?: Candidate[]
   labels: Record<string, string>
-  mediaType?: 'movie' | 'tv'
-}>(), {
-  mediaType: 'movie'
-})
+  show?: TVShow
+}>()
 
 const emit = defineEmits<{
   select: [candidate: Candidate]
@@ -29,19 +28,16 @@ const candidatesList = ref<Candidate[]>([])
 const searchError = ref<string | null>(null)
 
 const needsProviderSetup = computed(() => searchError.value?.includes('TMDb API key is not configured'))
+const writeLabel = computed(() => directWriteLabel(props.labels, props.show))
 
 async function performSearch() {
   if (!props.itemId || props.disabled) return
   isSearching.value = true
   searchError.value = null
   try {
-    if (props.mediaType === 'tv') {
-      const res = await api.tvShowCandidates(props.itemId, searchQuery.value.trim())
-      candidatesList.value = res.items || []
-    } else {
-      const res = await api.candidates(props.itemId, searchQuery.value.trim())
-      candidatesList.value = res.items || []
-    }
+    const search = props.show ? api.tvShowCandidates : api.candidates
+    const res = await search(props.itemId, searchQuery.value.trim())
+    candidatesList.value = res.items || []
   } catch (err) {
     candidatesList.value = []
     searchError.value = err instanceof Error ? err.message : (props.labels.errorSearchCandidates || 'Failed to search candidates')
@@ -152,9 +148,7 @@ onBeforeUnmount(() => {
               :key="candidate.id"
               class="candidate-card group"
               :class="{ 'candidate-card--selected': selectedCandidateId === candidate.id }"
-              tabindex="0"
               @click="handleChoose(candidate)"
-              @keydown.enter="handleChoose(candidate)"
             >
               <!-- Poster Thumbnail -->
               <div class="cand-poster-box">
@@ -200,10 +194,8 @@ onBeforeUnmount(() => {
                   :disabled="isApplying || disabled"
                   @click.stop="handleChoose(candidate)"
                 >
-                  <svg viewBox="0 0 24 24" fill="currentColor" width="14" height="14">
-                    <path d="M9 16.17L4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41z"/>
-                  </svg>
                   <span>{{ labels.selectAndOverwrite || '选择并覆盖' }}</span>
+                  <small>{{ writeLabel }}</small>
                 </button>
               </div>
             </div>
@@ -518,6 +510,18 @@ onBeforeUnmount(() => {
   flex-shrink: 0;
 }
 
+.cand-action-col .btn {
+  flex-direction: column;
+  height: auto;
+  min-height: 44px;
+  padding-block: 6px;
+  gap: 2px;
+}
+
+.cand-action-col small {
+  color: var(--warning);
+  font-weight: 500;
+}
 
 /* ── Applying Overlay ─────────────────────────────────────────────── */
 .applying-overlay {
@@ -648,9 +652,14 @@ onBeforeUnmount(() => {
   }
 
   .candidate-card {
+    flex-wrap: wrap;
     padding: 10px;
     gap: 10px;
   }
+
+  .cand-action-col, .cand-action-col .btn { width: 100%; }
+  .cand-header-row { flex-wrap: wrap; }
+  .cand-title, .cand-orig-title { overflow-wrap: anywhere; }
 
   .cand-poster-box {
     width: 52px;

@@ -3,6 +3,7 @@ package metadata
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -204,8 +205,8 @@ type saveAfterMovieReplacement struct {
 	after func()
 }
 
-func (r saveAfterMovieReplacement) ReplaceMovieRecord(ctx context.Context, record Record) (Record, error) {
-	saved, err := r.Repository.ReplaceMovieRecord(ctx, record)
+func (r saveAfterMovieReplacement) SaveMovieSelection(ctx context.Context, record Record, plans []WritePlan) (Record, error) {
+	saved, err := r.Repository.SaveMovieSelection(ctx, record, plans)
 	if err == nil {
 		r.after()
 	}
@@ -220,8 +221,11 @@ func TestMovieLocksSelectAndWriteDoesNotResaveSnapshot(t *testing.T) {
 			t.Fatal(err)
 		}
 	}}
-	if _, err := service.SelectAndWrite(t.Context(), 1, "42", media, true, func(path string) bool { return filepath.Dir(path) == filepath.Dir(media) }); err != nil {
-		t.Fatal(err)
+	if _, err := service.SelectAndWrite(t.Context(), 1, "42", media, true, func(path string) bool { return filepath.Dir(path) == filepath.Dir(media) }); !errors.Is(err, ErrNFOStale) {
+		t.Fatalf("expected stale plan after concurrent edit: %v", err)
+	}
+	if _, err := os.Stat(strings.TrimSuffix(media, ".mkv") + ".nfo"); !os.IsNotExist(err) {
+		t.Fatalf("stale snapshot published: %v", err)
 	}
 	got, err := writer.Record(t.Context(), 1)
 	if err != nil || got.Title != "Later manual save" || !reflect.DeepEqual(got.LockedFields, []string{"title"}) {
@@ -308,8 +312,8 @@ func TestMovieLocksCandidateWriteStillValidatesTarget(t *testing.T) {
 				t.Fatal("unsafe candidate write accepted")
 			}
 			got, err := service.Record(t.Context(), 1)
-			if err != nil || got.Title != "Locked" || got.ProviderID != "42" {
-				t.Fatalf("metadata may persist before NFO failure, but must honor locks: %+v %v", got, err)
+			if err != nil || got.Title != "Locked" || got.ProviderID != "" {
+				t.Fatalf("invalid target changed metadata: %+v %v", got, err)
 			}
 			if content, err := os.ReadFile(outside); err != nil || string(content) != string(original) {
 				t.Fatalf("symlink destination changed: %s %v", content, err)
@@ -322,6 +326,57 @@ func TestMovieLocksCandidateWriteStillValidatesTarget(t *testing.T) {
 			var count int
 			if err := service.db.QueryRow(`SELECT count(*) FROM audit_entries WHERE action='nfo.apply'`).Scan(&count); err != nil || count != 0 {
 				t.Fatalf("unsafe write reported as applied: %d %v", count, err)
+			}
+		})
+	}
+}
+
+func TestMovieSelectionRejectsIncompletePlansBeforeReplacement(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		want error
+	}{
+		{"preview_audit", ErrNFOAudit},
+		{"oversized_nfo", ErrNFOConflict},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			details := movieLocksDetails()
+			if tc.want == ErrNFOConflict {
+				details.Overview = strings.Repeat("&", tvNFOLimit/5)
+			}
+			service, media := movieLocksFixture(t, staticMovieProvider{details: details})
+			ctx := t.Context()
+			before, err := service.Save(ctx, Record{MediaItemID: 1, Title: "Manual", Overview: "Saved plot", LockedFields: []string{"title"}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			target := strings.TrimSuffix(media, ".mkv") + ".nfo"
+			const original = "<movie><title>Original</title></movie>"
+			if err := os.WriteFile(target, []byte(original), 0600); err != nil {
+				t.Fatal(err)
+			}
+			if tc.want == ErrNFOAudit {
+				if _, err := service.db.Exec(`CREATE TRIGGER fail_preview BEFORE INSERT ON audit_entries
+					WHEN NEW.action='nfo.preview' BEGIN SELECT RAISE(ABORT,'no preview audit'); END`); err != nil {
+					t.Fatal(err)
+				}
+			}
+			_, err = service.SelectAndWrite(ctx, 1, "42", media, true, func(path string) bool {
+				return filepath.Dir(path) == filepath.Dir(media)
+			})
+			if !errors.Is(err, tc.want) {
+				t.Fatalf("selection error: got %v, want %v", err, tc.want)
+			}
+			after, err := service.Record(ctx, 1)
+			if err != nil || !reflect.DeepEqual(before, after) {
+				t.Fatalf("selection changed saved metadata: %+v %v", after, err)
+			}
+			if data, err := os.ReadFile(target); err != nil || string(data) != original {
+				t.Fatalf("selection changed the sidecar: %d bytes %v", len(data), err)
+			}
+			var count int
+			if err := service.db.QueryRow(`SELECT (SELECT count(*) FROM write_plans)+(SELECT count(*) FROM audit_entries WHERE action='nfo.preview')`).Scan(&count); err != nil || count != 0 {
+				t.Fatalf("partial plans or audits: %d %v", count, err)
 			}
 		})
 	}

@@ -7,7 +7,7 @@ import type { JobFilter } from './jobFilters'
 import type { Job } from '@/api/types'
 
 const props = defineProps<{ jobs: ReadonlyArray<Job>; labels: Record<string, string>; streamState: string }>()
-const emit = defineEmits<{ cancel: [id: number]; retry: [id: number] }>()
+const emit = defineEmits<{ cancel: [id: number]; retry: [id: number]; workItems: [payload: { job: Job; changeType?: string }] }>()
 
 const activeFilter = shallowRef<JobFilter>('all')
 
@@ -67,7 +67,7 @@ const view = computed(() => {
       </div>
 
       <div v-if="view.history.length" class="history-list">
-        <JobHistoryRow v-for="job in view.history" :key="job.id" :job="job" :labels="labels" @retry="emit('retry', $event)" />
+        <JobHistoryRow v-for="job in view.history" :key="job.id" :job="job" :labels="labels" @retry="emit('retry', $event)" @work-items="emit('workItems', $event)" />
       </div>
 
       <div v-else class="empty-state">

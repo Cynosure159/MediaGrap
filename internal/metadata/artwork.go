@@ -43,6 +43,8 @@ type ArtworkPlan struct {
 	MediaItemID int64          `json:"mediaItemId"`
 	State       string         `json:"state"`
 	CreatedAt   string         `json:"createdAt"`
+	IndexState  string         `json:"indexState,omitempty"`
+	IndexError  string         `json:"indexError,omitempty"`
 	Assets      []ArtworkAsset `json:"assets"`
 }
 type ArtworkCandidate struct {
@@ -73,7 +75,7 @@ type ArtworkPreview struct {
 // PreviewArtwork persists a reviewable plan for the selected TMDb poster and
 // fanart. It deliberately does not contact the network or write any file.
 func (s *Service) PreviewArtwork(ctx context.Context, record Record, mediaPath string, writable bool) (ArtworkPlan, error) {
-	if !writable {
+	if !writable || s.sourceWriteBlocked(ctx, record.MediaItemID) {
 		return ArtworkPlan{}, errors.New("the media source is read-only")
 	}
 	for _, item := range []struct{ kind, source string }{{"poster", record.PosterURL}, {"fanart", record.BackdropURL}} {
@@ -234,7 +236,7 @@ type structReadCloser struct {
 func (r structReadCloser) Close() error { return r.closer.Close() }
 
 func (s *Service) PreviewArtworkSelection(ctx context.Context, itemID int64, selections []ArtworkSelection, mediaPath string, writable bool) (ArtworkPlan, error) {
-	if !writable {
+	if !writable || s.sourceWriteBlocked(ctx, itemID) {
 		return ArtworkPlan{}, errors.New("the media source is read-only")
 	}
 	if len(selections) == 0 {
@@ -288,6 +290,9 @@ func (s *Service) QueueArtwork(ctx context.Context, id string, allowed func(stri
 	if plan.State != "previewed" {
 		return ArtworkPlan{}, errors.New("artwork plan is no longer pending")
 	}
+	if s.sourceWriteBlocked(ctx, plan.MediaItemID) {
+		return ArtworkPlan{}, errors.New("the media source is read-only")
+	}
 	for _, asset := range plan.Assets {
 		if err := files.CheckAllowed(asset.TargetPath, allowed); err != nil {
 			return ArtworkPlan{}, errors.New("artwork target is outside configured media roots")
@@ -315,6 +320,9 @@ func (s *Service) ApplyArtwork(ctx context.Context, id string, allowed func(stri
 	if plan.State != "previewed" {
 		return ArtworkPlan{}, errors.New("artwork plan is no longer pending")
 	}
+	if s.sourceWriteBlocked(ctx, plan.MediaItemID) {
+		return ArtworkPlan{}, errors.New("the media source is read-only")
+	}
 	for _, asset := range plan.Assets {
 		if err := files.CheckAllowed(asset.TargetPath, allowed); err != nil {
 			return ArtworkPlan{}, errors.New("artwork target is outside configured media roots")
@@ -328,6 +336,30 @@ func (s *Service) ApplyArtwork(ctx context.Context, id string, allowed func(stri
 		}
 	}
 	return s.applyArtworkFiles(ctx, plan, func(int, string) {})
+}
+
+// RetryArtworkIndex repairs catalog sidecar rows after a successful image
+// publication. It never downloads or replaces the image again.
+func (s *Service) RetryArtworkIndex(ctx context.Context, id string) (ArtworkPlan, error) {
+	plan, err := s.ArtworkPlan(ctx, id)
+	if err != nil {
+		return ArtworkPlan{}, err
+	}
+	if plan.State != "applied" {
+		return plan, errors.New("the artwork must be written before its index can be retried")
+	}
+	for _, asset := range plan.Assets {
+		if err := s.refreshSidecarIndex(ctx, plan.MediaItemID, asset.TargetPath, "image"); err != nil {
+			plan.IndexState, plan.IndexError = "pending", err.Error()
+			_ = s.repo.SetArtworkPlanIndexState(ctx, plan.ID, plan.IndexState, plan.IndexError)
+			return plan, err
+		}
+	}
+	plan.IndexState, plan.IndexError = "updated", ""
+	if err := s.repo.SetArtworkPlanIndexState(ctx, plan.ID, plan.IndexState, ""); err != nil {
+		return plan, err
+	}
+	return plan, nil
 }
 
 func (s *Service) handleArtworkDownloadJob(ctx context.Context, job jobs.Job, updateProgress func(int, string)) error {
@@ -344,6 +376,9 @@ func (s *Service) handleArtworkDownloadJob(ctx context.Context, job jobs.Job, up
 	if plan.State != "queued" && plan.State != "running" {
 		return errors.New("artwork plan is not queued")
 	}
+	if s.sourceWriteBlocked(ctx, plan.MediaItemID) {
+		return errors.New("the media source is read-only")
+	}
 	if err := s.repo.UpdateArtworkPlanState(ctx, plan.ID, "running"); err != nil {
 		return err
 	}
@@ -356,7 +391,19 @@ func (s *Service) handleArtworkDownloadJob(ctx context.Context, job jobs.Job, up
 	return err
 }
 
+func (s *Service) sourceWriteBlocked(ctx context.Context, mediaID int64) bool {
+	if s.db == nil {
+		return false
+	}
+	var blocked int
+	err := s.db.QueryRowContext(ctx, `SELECT s.write_blocked FROM media_items m JOIN sources s ON s.id=m.source_id WHERE m.id=?`, mediaID).Scan(&blocked)
+	return err != nil || blocked != 0
+}
+
 func (s *Service) applyArtworkFiles(ctx context.Context, plan ArtworkPlan, updateProgress func(int, string)) (ArtworkPlan, error) {
+	if s.sourceWriteBlocked(ctx, plan.MediaItemID) {
+		return ArtworkPlan{}, errors.New("the media source is read-only")
+	}
 	release, lockErr := files.LockMutation(ctx)
 	if lockErr != nil {
 		return ArtworkPlan{}, lockErr
@@ -376,6 +423,8 @@ func (s *Service) applyArtworkFiles(ctx context.Context, plan ArtworkPlan, updat
 	s.artworkMu.RLock()
 	client := s.artworkClient
 	s.artworkMu.RUnlock()
+	indexPending := false
+	indexError := ""
 	for index, asset := range plan.Assets {
 		updateProgress(index, "Downloading "+asset.Kind)
 		temp, downloadErr := downloadArtwork(ctx, client, asset)
@@ -399,11 +448,24 @@ func (s *Service) applyArtworkFiles(ctx context.Context, plan ArtworkPlan, updat
 		if err := s.repo.SetArtworkAsset(ctx, asset, plan.MediaItemID); err != nil {
 			return ArtworkPlan{}, err
 		}
+		if err := s.refreshSidecarIndex(ctx, plan.MediaItemID, asset.TargetPath, "image"); err != nil {
+			indexPending = true
+			indexError = err.Error()
+			s.logger.Warn("Artwork index refresh pending", "media_item_id", plan.MediaItemID, "target_path", asset.TargetPath, "error", err)
+		}
 		_ = willReplace
 		updateProgress(index+1, "Saved "+asset.Kind)
 	}
 	if err := s.repo.UpdateArtworkPlanState(ctx, plan.ID, "applied"); err != nil {
 		return ArtworkPlan{}, err
+	}
+	if indexPending {
+		plan.IndexState, plan.IndexError = "pending", indexError
+	} else {
+		plan.IndexState, plan.IndexError = "updated", ""
+	}
+	if err := s.repo.SetArtworkPlanIndexState(ctx, plan.ID, plan.IndexState, plan.IndexError); err != nil {
+		s.logger.Warn("Artwork index state update failed", "plan_id", plan.ID, "media_item_id", plan.MediaItemID, "error", err)
 	}
 	for _, asset := range plan.Assets {
 		detail := "Artwork created atomically"

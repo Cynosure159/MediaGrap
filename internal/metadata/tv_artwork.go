@@ -44,16 +44,21 @@ type TVArtworkSelection struct {
 
 type TVArtworkAsset struct {
 	ArtworkAsset
-	Scope        string `json:"scope"`
-	SeasonNumber *int   `json:"seasonNumber,omitempty"`
+	Scope            string `json:"scope"`
+	SeasonNumber     *int   `json:"seasonNumber,omitempty"`
+	TargetSize       int64  `json:"-"`
+	TargetModifiedAt int64  `json:"-"`
 }
 
 type TVArtworkPlan struct {
-	ID        string           `json:"id"`
-	ShowID    int64            `json:"showId"`
-	State     string           `json:"state"`
-	CreatedAt string           `json:"createdAt"`
-	Assets    []TVArtworkAsset `json:"assets"`
+	ID         string           `json:"id"`
+	ShowID     int64            `json:"showId"`
+	State      string           `json:"state"`
+	CreatedAt  string           `json:"createdAt"`
+	IndexState string           `json:"indexState,omitempty"`
+	IndexError string           `json:"indexError,omitempty"`
+	Retryable  bool             `json:"retryable,omitempty"`
+	Assets     []TVArtworkAsset `json:"assets"`
 }
 
 func (s *Service) TVArtworkCandidates(ctx context.Context, showID int64, scope string, seasonNumber *int) ([]TVArtworkCandidate, error) {
@@ -121,7 +126,7 @@ func (s *Service) OpenTVArtworkPreview(ctx context.Context, showID int64, candid
 }
 
 func (s *Service) PreviewTVArtworkSelection(ctx context.Context, showID int64, scope string, seasonNumber *int, selections []TVArtworkSelection, showDirectory string, writable bool) (TVArtworkPlan, error) {
-	if !writable {
+	if !writable || s.sourceWriteBlockedForShow(ctx, showID) {
 		return TVArtworkPlan{}, errors.New("the media source is read-only")
 	}
 	if err := validateTVArtworkScope(scope, seasonNumber); err != nil {
@@ -155,7 +160,7 @@ func (s *Service) PreviewTVArtworkSelection(ctx context.Context, showID int64, s
 		if err != nil {
 			return TVArtworkPlan{}, err
 		}
-		assets = append(assets, TVArtworkAsset{ArtworkAsset: ArtworkAsset{Kind: candidate.Kind, CandidateID: candidate.ID, Provider: candidate.Provider, ProviderAssetID: candidate.ProviderAssetID, SourceURL: candidate.SourceURL, PreviewURL: candidate.PreviewURL, Language: candidate.Language, Likes: candidate.Likes, Width: candidate.Width, Height: candidate.Height, MimeType: candidate.MimeType, TargetPath: target, Conflict: conflict, WillReplace: willReplace}, Scope: scope, SeasonNumber: seasonNumber})
+		assets = append(assets, TVArtworkAsset{ArtworkAsset: ArtworkAsset{Kind: candidate.Kind, CandidateID: candidate.ID, Provider: candidate.Provider, ProviderAssetID: candidate.ProviderAssetID, SourceURL: candidate.SourceURL, PreviewURL: candidate.PreviewURL, Language: candidate.Language, Likes: candidate.Likes, Width: candidate.Width, Height: candidate.Height, MimeType: candidate.MimeType, TargetPath: target, Conflict: conflict, WillReplace: willReplace}, Scope: scope, SeasonNumber: seasonNumber, TargetSize: -1, TargetModifiedAt: -1})
 	}
 	plan := TVArtworkPlan{ID: uuid.NewString(), ShowID: showID, State: "previewed", CreatedAt: time.Now().UTC().Format(time.RFC3339), Assets: assets}
 	if err := s.repo.SaveTVArtworkPlan(ctx, plan); err != nil {
@@ -169,6 +174,43 @@ func (s *Service) TVArtworkPlan(ctx context.Context, id string) (TVArtworkPlan, 
 	return s.repo.GetTVArtworkPlan(ctx, id)
 }
 
+// RetryTVArtworkIndex repairs only the indexed TV artwork rows after files
+// were published. It never downloads or replaces an image again.
+func (s *Service) RetryTVArtworkIndex(ctx context.Context, id string) (TVArtworkPlan, error) {
+	plan, err := s.TVArtworkPlan(ctx, id)
+	if err != nil {
+		return TVArtworkPlan{}, err
+	}
+	if plan.State != "applied" && !(plan.State == "failed" && plan.IndexState == "pending") {
+		return plan, errors.New("TV artwork must be written before its index can be retried")
+	}
+
+	// Validate every published target before touching any index row. A retry
+	// must never partially refresh a plan when another target was removed or
+	// replaced after the files were written.
+	for _, asset := range plan.Assets {
+		info, statErr := os.Lstat(asset.TargetPath)
+		if statErr != nil || !info.Mode().IsRegular() || asset.TargetSize < 0 || asset.TargetModifiedAt < 0 || info.Size() != asset.TargetSize || info.ModTime().UnixNano() != asset.TargetModifiedAt {
+			detail := fmt.Sprintf("TV artwork target %q is missing or changed; review the file before refreshing the index", asset.TargetPath)
+			plan.IndexState, plan.IndexError, plan.State, plan.Retryable = "pending", detail, "failed", true
+			_ = s.repo.UpdateTVArtworkPlanState(ctx, plan.ID, plan.State)
+			_ = s.repo.SetTVArtworkPlanIndexState(ctx, plan.ID, plan.IndexState, plan.IndexError)
+			return plan, errors.New(detail)
+		}
+	}
+	if err := s.repo.SetTVArtworkAssets(ctx, plan.Assets, plan.ShowID); err != nil {
+		plan.IndexState, plan.IndexError, plan.Retryable = "pending", err.Error(), true
+		_ = s.repo.SetTVArtworkPlanIndexState(ctx, plan.ID, plan.IndexState, plan.IndexError)
+		return plan, err
+	}
+	plan.IndexState, plan.IndexError, plan.Retryable = "updated", "", false
+	if err := s.repo.SetTVArtworkPlanIndexState(ctx, plan.ID, plan.IndexState, ""); err != nil {
+		plan.IndexState, plan.IndexError, plan.Retryable = "pending", err.Error(), true
+		return plan, err
+	}
+	return plan, nil
+}
+
 func (s *Service) QueueTVArtwork(ctx context.Context, id string, allowed func(string) bool) (TVArtworkPlan, error) {
 	if s.jobQueue == nil {
 		return TVArtworkPlan{}, errors.New("artwork job service is unavailable")
@@ -179,6 +221,9 @@ func (s *Service) QueueTVArtwork(ctx context.Context, id string, allowed func(st
 	}
 	if plan.State != "previewed" {
 		return TVArtworkPlan{}, errors.New("TV artwork plan is no longer pending")
+	}
+	if s.sourceWriteBlockedForShow(ctx, plan.ShowID) {
+		return TVArtworkPlan{}, errors.New("the media source is read-only")
 	}
 	for _, asset := range plan.Assets {
 		if err := files.CheckAllowed(asset.TargetPath, allowed); err != nil {
@@ -223,6 +268,9 @@ func (s *Service) handleTVArtworkDownloadJob(ctx context.Context, job jobs.Job, 
 	if plan.State != "queued" && plan.State != "running" {
 		return errors.New("TV artwork plan is not queued")
 	}
+	if s.sourceWriteBlockedForShow(ctx, plan.ShowID) {
+		return errors.New("the media source is read-only")
+	}
 	if err := s.repo.UpdateTVArtworkPlanState(ctx, plan.ID, "running"); err != nil {
 		return err
 	}
@@ -236,6 +284,9 @@ func (s *Service) handleTVArtworkDownloadJob(ctx context.Context, job jobs.Job, 
 }
 
 func (s *Service) applyTVArtworkFiles(ctx context.Context, plan TVArtworkPlan, updateProgress func(int, string)) (TVArtworkPlan, error) {
+	if s.sourceWriteBlockedForShow(ctx, plan.ShowID) {
+		return TVArtworkPlan{}, errors.New("the media source is read-only")
+	}
 	release, lockErr := files.LockMutation(ctx)
 	if lockErr != nil {
 		return TVArtworkPlan{}, lockErr
@@ -255,6 +306,8 @@ func (s *Service) applyTVArtworkFiles(ctx context.Context, plan TVArtworkPlan, u
 	s.artworkMu.RLock()
 	client := s.artworkClient
 	s.artworkMu.RUnlock()
+	indexPending := false
+	indexError := ""
 	for index, asset := range plan.Assets {
 		updateProgress(index, "Downloading "+asset.Kind)
 		if err := validateArtworkSource(asset.Provider, asset.SourceURL); err != nil {
@@ -282,13 +335,43 @@ func (s *Service) applyTVArtworkFiles(ctx context.Context, plan TVArtworkPlan, u
 			s.logger.Warn("TV artwork atomic replace failed", "show_id", plan.ShowID, "kind", asset.Kind, "error", err)
 			return TVArtworkPlan{}, fmt.Errorf("replace TV %s artwork: %w", asset.Kind, err)
 		}
+		info, statErr := os.Lstat(asset.TargetPath)
+		if statErr != nil || !info.Mode().IsRegular() {
+			indexPending = true
+			if statErr != nil {
+				indexError = statErr.Error()
+			} else {
+				indexError = fmt.Sprintf("TV artwork target %q is not a regular file", asset.TargetPath)
+			}
+			s.logger.Warn("TV artwork target identity unavailable", "show_id", plan.ShowID, "target_path", asset.TargetPath, "error", indexError)
+		} else {
+			asset.TargetSize = info.Size()
+			asset.TargetModifiedAt = info.ModTime().UnixNano()
+			plan.Assets[index].TargetSize = asset.TargetSize
+			plan.Assets[index].TargetModifiedAt = asset.TargetModifiedAt
+			if err := s.repo.SetTVArtworkPlanAssetIdentity(ctx, plan.ID, asset); err != nil {
+				indexPending = true
+				indexError = err.Error()
+				s.logger.Warn("TV artwork target identity persistence pending", "show_id", plan.ShowID, "target_path", asset.TargetPath, "error", err)
+			}
+		}
 		if err := s.repo.SetTVArtworkAsset(ctx, asset, plan.ShowID); err != nil {
-			return TVArtworkPlan{}, err
+			indexPending = true
+			indexError = err.Error()
+			s.logger.Warn("TV artwork index refresh pending", "show_id", plan.ShowID, "target_path", asset.TargetPath, "error", err)
 		}
 		updateProgress(index+1, "Saved "+asset.Kind)
 	}
 	if err := s.repo.UpdateTVArtworkPlanState(ctx, plan.ID, "applied"); err != nil {
 		return TVArtworkPlan{}, err
+	}
+	if indexPending {
+		plan.IndexState, plan.IndexError = "pending", indexError
+	} else {
+		plan.IndexState, plan.IndexError = "updated", ""
+	}
+	if err := s.repo.SetTVArtworkPlanIndexState(ctx, plan.ID, plan.IndexState, plan.IndexError); err != nil {
+		s.logger.Warn("TV artwork index state update failed", "plan_id", plan.ID, "show_id", plan.ShowID, "error", err)
 	}
 	for _, asset := range plan.Assets {
 		detail := "TV artwork created atomically"
@@ -299,6 +382,15 @@ func (s *Service) applyTVArtworkFiles(ctx context.Context, plan TVArtworkPlan, u
 	}
 	s.logger.Info("TV artwork download completed", "show_id", plan.ShowID, "asset_count", len(plan.Assets))
 	return s.TVArtworkPlan(ctx, plan.ID)
+}
+
+func (s *Service) sourceWriteBlockedForShow(ctx context.Context, showID int64) bool {
+	if s.db == nil {
+		return false
+	}
+	var blocked int
+	err := s.db.QueryRowContext(ctx, `SELECT s.write_blocked FROM tv_shows sh JOIN sources s ON s.id=sh.source_id WHERE sh.id=?`, showID).Scan(&blocked)
+	return err != nil || blocked != 0
 }
 
 func fanartTVArtworkScope(asset fanart.Asset) (string, *int, error) {

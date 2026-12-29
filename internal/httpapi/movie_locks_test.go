@@ -103,7 +103,7 @@ func TestMovieLocksHTTPContract(t *testing.T) {
 	if err != nil || !reflect.DeepEqual(persisted, got) {
 		t.Fatalf("invalid lock changed persisted record: %+v %v", persisted, err)
 	}
-	// Manual preview remains a Save operation even when the field is locked.
+	// A manual draft can override a lock on confirmation.
 	response := tc.doRequest(httptest.NewRequest(http.MethodPost, path+"/write-plans", strings.NewReader(`{"title":"Preview manual override"}`)), true, true)
 	if response.Code != http.StatusCreated {
 		t.Fatalf("preview: %d %s", response.Code, response.Body.String())
@@ -113,10 +113,15 @@ func TestMovieLocksHTTPContract(t *testing.T) {
 		t.Fatalf("manual preview content: %+v %v", plan, err)
 	}
 	persisted, err = metadata.NewService(tc.db, nil).Record(t.Context(), id)
-	if err != nil || persisted.Title != "Preview manual override" || !reflect.DeepEqual(persisted.LockedFields, canonical) {
+	if err != nil || !reflect.DeepEqual(persisted, got) {
 		t.Fatalf("manual preview lost locks: %+v %v", persisted, err)
 	}
 	if _, err := os.Stat(filepath.Join(tc.mediaRoot, "Movie.nfo")); !os.IsNotExist(err) {
 		t.Fatalf("preview unexpectedly wrote NFO: %v", err)
+	}
+	tvEditHTTP(t, tc, "/api/v1/write-plans/"+plan.ID+"/apply", "", 200)
+	persisted, err = metadata.NewService(tc.db, nil).Record(t.Context(), id)
+	if err != nil || persisted.Title != "Preview manual override" || !reflect.DeepEqual(persisted.LockedFields, canonical) {
+		t.Fatalf("manual confirmation lost locks: %+v %v", persisted, err)
 	}
 }

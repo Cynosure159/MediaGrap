@@ -2,6 +2,7 @@ package library
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -48,8 +49,8 @@ func TestScansReconcileDeletedMoviesAndEpisodesOnlyOnSuccess(t *testing.T) {
 			if err = os.Rename(offline, root); err != nil {
 				t.Fatal(err)
 			}
-			if scanErr == nil {
-				t.Fatal("inaccessible source accepted")
+			if !errors.Is(scanErr, ErrScanSourceUnavailable) {
+				t.Fatalf("inaccessible source error = %v", scanErr)
 			}
 			var active int
 			if err = db.QueryRow(`SELECT count(*) FROM media_items WHERE missing=0`).Scan(&active); err != nil {
@@ -57,6 +58,17 @@ func TestScansReconcileDeletedMoviesAndEpisodesOnlyOnSuccess(t *testing.T) {
 			}
 			if active != 3 {
 				t.Fatalf("failed scan hid records: %d", active)
+			}
+			var blocked int
+			if err = db.QueryRow(`SELECT write_blocked FROM sources WHERE id=?`, source.ID).Scan(&blocked); err != nil {
+				t.Fatal(err)
+			}
+			if blocked != 1 {
+				t.Fatalf("inaccessible source did not pause writes: %d", blocked)
+			}
+			location, err := s.LocateMedia(t.Context(), 1)
+			if err != nil || location.Writable || !location.WriteBlocked {
+				t.Fatalf("offline media location remained writable: location=%+v err=%v", location, err)
 			}
 			cancelled, cancel := context.WithCancel(t.Context())
 			cancel()
@@ -86,7 +98,10 @@ func TestScansReconcileDeletedMoviesAndEpisodesOnlyOnSuccess(t *testing.T) {
 			if err = os.Remove(filepath.Join(root, files[2])); err != nil {
 				t.Fatal(err)
 			}
-			if err = s.scan(t.Context(), 0, source.ID, mode, nil); err != nil {
+			if err = s.scan(t.Context(), 0, source.ID, mode, nil); !errors.Is(err, ErrScanNeedsConfirmation) {
+				t.Fatalf("empty scan error = %v, want confirmation", err)
+			}
+			if err = s.scanWithOptions(t.Context(), 0, source.ID, mode, nil, true); err != nil {
 				t.Fatal(err)
 			}
 			shows, err = s.ListTVShows(t.Context(), "")

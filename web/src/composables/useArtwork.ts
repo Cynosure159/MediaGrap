@@ -1,4 +1,4 @@
-import { computed, reactive, shallowRef } from 'vue'
+import { computed, onScopeDispose, reactive, shallowRef } from 'vue'
 import * as api from '@/api/library'
 
 export function useArtwork(
@@ -12,6 +12,17 @@ export function useArtwork(
   const isLoading = shallowRef(false)
   const isApplying = shallowRef(false)
   const selected = reactive<Record<string, string>>({})
+  let pollTimer: ReturnType<typeof setTimeout> | undefined
+  let pollGeneration = 0
+  let pollAbort: AbortController | undefined
+
+  function cancelPolling() {
+    pollGeneration++
+    if (pollTimer !== undefined) clearTimeout(pollTimer)
+    pollTimer = undefined
+    pollAbort?.abort()
+    pollAbort = undefined
+  }
 
   const groups = computed(() => {
     const order: api.ArtworkCandidate['kind'][] = ['poster', 'fanart', 'clearlogo', 'clearart', 'discart', 'banner', 'landscape']
@@ -28,27 +39,35 @@ export function useArtwork(
   }
 
   async function load() {
+    const generation = pollGeneration
     isLoading.value = true
     error.value = null
     try {
-      candidates.value = (await api.artworkCandidates(itemId())).items
+      const result = await api.artworkCandidates(itemId())
+      if (generation !== pollGeneration) return
+      candidates.value = result.items
     } catch (caught) {
+      if (generation !== pollGeneration) return
       error.value = caught instanceof Error ? caught.message : 'Unable to load artwork candidates'
     } finally {
-      isLoading.value = false
+      if (generation === pollGeneration) isLoading.value = false
     }
   }
 
   async function scrape() {
+    const generation = pollGeneration
     isLoading.value = true
     error.value = null
     try {
-      candidates.value = (await api.scrapeArtworkCandidates(csrfToken(), itemId())).items
+      const result = await api.scrapeArtworkCandidates(csrfToken(), itemId())
+      if (generation !== pollGeneration) return
+      candidates.value = result.items
       selectDefaultsForMissingArtwork()
     } catch (caught) {
+      if (generation !== pollGeneration) return
       error.value = caught instanceof Error ? caught.message : 'Unable to scrape artwork candidates'
     } finally {
-      isLoading.value = false
+      if (generation === pollGeneration) isLoading.value = false
     }
   }
 
@@ -63,28 +82,77 @@ export function useArtwork(
       error.value = 'Select at least one artwork candidate'
       return
     }
+    const generation = pollGeneration
     error.value = null
     try {
-      plan.value = await api.previewArtworkSelection(csrfToken(), itemId(), selections)
+      const nextPlan = await api.previewArtworkSelection(csrfToken(), itemId(), selections)
+      if (generation === pollGeneration) plan.value = nextPlan
     } catch (caught) {
+      if (generation !== pollGeneration) return
       error.value = caught instanceof Error ? caught.message : 'Unable to preview artwork'
     }
   }
 
   async function apply() {
     if (!plan.value) return
+    cancelPolling()
+    const generation = pollGeneration
+    const controller = new AbortController()
+    pollAbort = controller
     isApplying.value = true
     error.value = null
     try {
-      plan.value = await api.applyArtwork(csrfToken(), plan.value.id)
+      const queued = await api.applyArtwork(csrfToken(), plan.value.id, controller.signal)
+      if (generation !== pollGeneration || controller.signal.aborted) return
+      plan.value = queued
+      const id = queued.id
+      const poll = async () => {
+        pollTimer = undefined
+        if (generation !== pollGeneration || controller.signal.aborted) return
+        try {
+          const latest = await api.getArtworkPlan(id, controller.signal)
+          if (generation !== pollGeneration || controller.signal.aborted) return
+          plan.value = latest
+          if (latest.state === 'queued' || latest.state === 'running') {
+            pollTimer = setTimeout(poll, 800)
+          } else {
+            pollAbort = undefined
+          }
+        } catch {
+          if (generation !== pollGeneration || controller.signal.aborted) return
+          // Keep the queued result visible. The next explicit refresh can recover status.
+        }
+      }
+      pollTimer = setTimeout(poll, 800)
     } catch (caught) {
+      if (generation !== pollGeneration || controller.signal.aborted) return
       error.value = caught instanceof Error ? caught.message : 'Unable to queue artwork download'
+    } finally {
+      if (generation === pollGeneration) isApplying.value = false
+    }
+  }
+
+  async function retryIndex() {
+    if (!plan.value || plan.value.state !== 'applied' || plan.value.indexState !== 'pending') return false
+    isApplying.value = true
+    error.value = null
+    try {
+      plan.value = await api.retryArtworkIndex(csrfToken(), plan.value.id)
+      return plan.value.indexState === 'updated'
+    } catch (caught) {
+      error.value = caught instanceof Error ? caught.message : 'Unable to refresh artwork index'
+      return false
     } finally {
       isApplying.value = false
     }
   }
 
-  function closePlan() { plan.value = null }
+  function closePlan() {
+    cancelPolling()
+    isApplying.value = false
+    plan.value = null
+  }
+  onScopeDispose(cancelPolling)
 
-  return { candidates, groups, selected, plan, error, isLoading, isApplying, load, scrape, select, preview, apply, closePlan }
+  return { candidates, groups, selected, plan, error, isLoading, isApplying, load, scrape, select, preview, apply, retryIndex, closePlan }
 }

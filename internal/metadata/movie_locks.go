@@ -2,27 +2,40 @@ package metadata
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 )
 
 // Movie locks use editable Record JSON names, not SQL columns or provider IDs.
 // Keep the mapping explicit at the SQLite boundary; it also defines validation.
-var movieLockFields = []struct{ name, column string }{
-	{"title", "title"},
-	{"originalTitle", "original_title"},
-	{"year", "year"},
-	{"overview", "overview"},
-	{"runtimeMinutes", "runtime_minutes"},
-	{"genres", "genres_json"},
-	{"posterUrl", "poster_url"},
-	{"backdropUrl", "backdrop_url"},
-	{"rating", "rating"},
-	{"votes", "votes"},
-	{"contentRating", "content_rating"},
-	{"directors", "directors_json"},
-	{"writers", "writers_json"},
-	{"studios", "studios_json"},
-	{"cast", "cast_json"},
+var movieLockFields = []struct {
+	name, column string
+	retain       func(*Record, Record)
+}{
+	{"title", "title", func(to *Record, from Record) { to.Title = from.Title }},
+	{"originalTitle", "original_title", func(to *Record, from Record) { to.OriginalTitle = from.OriginalTitle }},
+	{"year", "year", func(to *Record, from Record) { to.Year = from.Year }},
+	{"overview", "overview", func(to *Record, from Record) { to.Overview = from.Overview }},
+	{"runtimeMinutes", "runtime_minutes", func(to *Record, from Record) { to.RuntimeMinutes = from.RuntimeMinutes }},
+	{"genres", "genres_json", func(to *Record, from Record) { to.Genres = from.Genres }},
+	{"posterUrl", "poster_url", func(to *Record, from Record) { to.PosterURL = from.PosterURL }},
+	{"backdropUrl", "backdrop_url", func(to *Record, from Record) { to.BackdropURL = from.BackdropURL }},
+	{"rating", "rating", func(to *Record, from Record) { to.Rating = from.Rating }},
+	{"votes", "votes", func(to *Record, from Record) { to.Votes = from.Votes }},
+	{"contentRating", "content_rating", func(to *Record, from Record) { to.ContentRating = from.ContentRating }},
+	{"directors", "directors_json", func(to *Record, from Record) { to.Directors = from.Directors }},
+	{"writers", "writers_json", func(to *Record, from Record) { to.Writers = from.Writers }},
+	{"studios", "studios_json", func(to *Record, from Record) { to.Studios = from.Studios }},
+	{"cast", "cast_json", func(to *Record, from Record) { to.Cast = from.Cast }},
+}
+
+func retainMovieLocks(candidate *Record, saved Record) {
+	candidate.LockedFields = saved.LockedFields
+	for _, field := range movieLockFields {
+		if slices.Contains(saved.LockedFields, field.name) {
+			field.retain(candidate, saved)
+		}
+	}
 }
 
 func validatedMovieLocks(fields []string) ([]string, error) {

@@ -10,12 +10,14 @@ import (
 	"github.com/mediagrap/mediagrap/internal/webhooks"
 	"log/slog"
 	"net/http"
+	"path/filepath"
 	"sync"
 	"time"
 
 	"github.com/mediagrap/mediagrap/internal/auth"
 	"github.com/mediagrap/mediagrap/internal/automation"
 	"github.com/mediagrap/mediagrap/internal/httpapi"
+	"github.com/mediagrap/mediagrap/internal/jellyfin"
 	"github.com/mediagrap/mediagrap/internal/library"
 	"github.com/mediagrap/mediagrap/internal/metadata"
 	"github.com/mediagrap/mediagrap/internal/platform/database"
@@ -54,13 +56,25 @@ func New(config Config, logger *slog.Logger, build BuildInfo) (*Application, err
 		return nil, err
 	}
 
+	authService := auth.NewService(db, filepath.Join(config.ConfigDir, "setup-token"))
+	if _, err := authService.EnsureSetupToken(context.Background()); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("prepare first-admin setup: %w", err)
+	}
+
 	libraryService := library.NewService(db, config.MediaRoots)
 	libraryService.SetLogger(logger)
 	libraryService.SetOutboxLimit(config.IntegrationBacklogLimit)
+	libraryService.SetPublicURL(config.PublicURL)
 	libraryService.SetFFprobePath(config.FFprobePath)
-	settingsService := settings.NewService(db, settings.Defaults{TMDbAPIKey: config.TMDbAPIKey, FanartTVAPIKey: config.FanartTVAPIKey, FanartTVPersonalAPIKey: config.FanartTVPersonalAPIKey, TMDbLanguage: config.TMDbLanguage, FallbackLanguage: config.FallbackLanguage, OutboundProxy: config.OutboundProxy, NoProxy: config.NoProxy, MediaRoots: config.MediaRoots})
+	settingsService := settings.NewService(db, settings.Defaults{TMDbAPIKey: config.TMDbAPIKey, FanartTVAPIKey: config.FanartTVAPIKey, FanartTVPersonalAPIKey: config.FanartTVPersonalAPIKey, TMDbLanguage: config.TMDbLanguage, FallbackLanguage: config.FallbackLanguage, OutboundProxy: config.OutboundProxy, NoProxy: config.NoProxy, MediaRoots: config.MediaRoots, JellyfinEnabled: config.JellyfinEnabled, JellyfinURL: config.JellyfinURL, JellyfinAPIKey: config.JellyfinAPIKey})
 	currentSettings, err := settingsService.Current(context.Background())
 	if err != nil {
+		db.Close()
+		return nil, err
+	}
+	jellyfinService := jellyfin.New(db, logger)
+	if err := jellyfinService.Configure(jellyfin.Config{Enabled: currentSettings.JellyfinEnabled, URL: currentSettings.JellyfinURL, APIKey: currentSettings.JellyfinAPIKey}); err != nil {
 		db.Close()
 		return nil, err
 	}
@@ -70,6 +84,8 @@ func New(config Config, logger *slog.Logger, build BuildInfo) (*Application, err
 		return nil, err
 	}
 	metadataService := metadata.NewService(db, metadata.NewTMDb(logger, outbound, currentSettings.TMDbAPIKey))
+	metadataService.SetMediaRefresher(jellyfinService)
+	libraryService.SetMediaRefresher(jellyfinService)
 	metadataService.SetFanartProvider(fanart.NewClient(logger, outbound, currentSettings.FanartTVAPIKey))
 	metadataService.SetJobService(libraryService)
 	libraryService.SetMetadataHydrator(metadataService)
@@ -78,8 +94,13 @@ func New(config Config, logger *slog.Logger, build BuildInfo) (*Application, err
 		return nil, err
 	}
 	tvJobs := metadata.NewTVJobService(db, metadataService, libraryService, logger)
+	tvBatch := metadata.NewTVBatchService(db, metadataService, libraryService, logger)
 	tvJobs.SetBacklogLimit(config.IntegrationBacklogLimit)
 	if err := tvJobs.Recover(context.Background()); err != nil {
+		db.Close()
+		return nil, err
+	}
+	if err := tvBatch.Recover(context.Background()); err != nil {
 		db.Close()
 		return nil, err
 	}
@@ -93,7 +114,7 @@ func New(config Config, logger *slog.Logger, build BuildInfo) (*Application, err
 	}
 	mcpHandler := mcp.New(tokenService, libraryService, config.MCPOrigins, logger)
 	mcpHandler.SetAutomation(automationService)
-	handler := httpapi.NewServer(logger, db, httpapi.BuildInfo{Version: build.Version, Commit: build.Commit, BuiltAt: build.BuiltAt}, auth.NewService(db), libraryService, metadataService, settingsService, httpapi.RuntimePaths{TVJobs: tvJobs, SecureSessionCookie: config.SecureSessionCookie, ConfigDir: config.ConfigDir, CacheDir: config.CacheDir, Webhooks: webhookService, MCP: mcpHandler, Automation: automationService})
+	handler := httpapi.NewServer(logger, db, httpapi.BuildInfo{Version: build.Version, Commit: build.Commit, BuiltAt: build.BuiltAt}, authService, libraryService, metadataService, settingsService, httpapi.RuntimePaths{TVJobs: tvJobs, TVBatch: tvBatch, SecureSessionCookie: config.SecureSessionCookie, ConfigDir: config.ConfigDir, CacheDir: config.CacheDir, Webhooks: webhookService, Jellyfin: jellyfinService, MCP: mcpHandler, Automation: automationService})
 	return &Application{
 		config:     config,
 		automation: automationService,

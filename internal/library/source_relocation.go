@@ -84,7 +84,7 @@ var ErrRelocationPath = errors.New("select a different accessible directory unde
 func (s *Service) relocationRoot(path string) (string, error) {
 	path = filepath.Clean(strings.TrimSpace(path))
 	resolved, err := filepath.EvalSymlinks(path)
-	if err != nil || !filepath.IsAbs(path) || resolved != path || !s.allowed(path) {
+	if err != nil || !filepath.IsAbs(path) || !s.allowed(path) || !s.allowedResolved(resolved) {
 		return "", ErrRelocationPath
 	}
 	info, err := os.Stat(path)
@@ -92,6 +92,20 @@ func (s *Service) relocationRoot(path string) (string, error) {
 		return "", ErrRelocationPath
 	}
 	return path, nil
+}
+
+func (s *Service) allowedResolved(path string) bool {
+	for _, root := range s.roots {
+		resolvedRoot, err := filepath.EvalSymlinks(root)
+		if err != nil {
+			continue
+		}
+		relative, err := filepath.Rel(resolvedRoot, path)
+		if err == nil && relative != ".." && !strings.HasPrefix(relative, ".."+string(filepath.Separator)) {
+			return true
+		}
+	}
+	return false
 }
 func (s *Service) QueueRelocation(ctx context.Context, id int64, path string) (Job, error) {
 	var old string
@@ -141,7 +155,7 @@ func (s *Service) previewRelocation(ctx context.Context, job jobs.Job, progress 
 				return err
 			}
 			found := false
-			if err == nil && resolved == path && filepath.IsLocal(item.Path) {
+			if err == nil && s.allowedResolved(resolved) && filepath.IsLocal(item.Path) {
 				info, err := os.Stat(path)
 				if err != nil {
 					return err
@@ -238,7 +252,7 @@ AND NOT EXISTS (
 	const shows = `SELECT id FROM tv_shows WHERE source_id=?`
 	for _, q := range []string{
 		`UPDATE automation_plans SET state='expired' WHERE source_id=? AND state IN ('previewed','approved')`,
-		`UPDATE write_plans SET state='conflicted' WHERE state='previewed' AND media_item_id IN (` + media + `)`,
+		`UPDATE write_plans SET state='conflicted' WHERE state IN ('previewed','failed') AND media_item_id IN (` + media + `)`,
 		`UPDATE artwork_plans SET state='conflicted' WHERE state IN ('previewed','queued','running') AND media_item_id IN (` + media + `)`,
 		`UPDATE tv_artwork_plans SET state='conflicted' WHERE state IN ('previewed','queued','running') AND show_id IN (` + shows + `)`,
 		`UPDATE rename_plans SET state='conflicted' WHERE state='previewed' AND media_item_id IN (` + media + `)`,

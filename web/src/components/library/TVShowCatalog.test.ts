@@ -1,5 +1,7 @@
-import { describe, expect, it } from "vitest";
-import { mount } from "@vue/test-utils";
+import { describe, expect, it, vi } from "vitest";
+import { flushPromises, mount } from "@vue/test-utils";
+import * as api from "@/api/library";
+import { showDetail } from "./test/inspectorFixtures";
 import TVShowCatalog from "./TVShowCatalog.vue";
 
 describe("TVShowCatalog", () => {
@@ -33,6 +35,76 @@ describe("TVShowCatalog", () => {
     expect(wrapper.find(".title-primary").exists()).toBe(true);
     wrapper.unmount();
   });
+
+  it("moves between show rows with list keys and opens the row actions menu", async () => {
+    const shows = [
+      { id: 1, sourceId: 1, relativePath: "North Letter", titleHint: "North Letter", yearHint: 2020, seasonCount: 1, episodeCount: 1 },
+      { id: 2, sourceId: 1, relativePath: "South Market", titleHint: "South Market", yearHint: 2021, seasonCount: 2, episodeCount: 4 },
+    ];
+    const wrapper = mount(TVShowCatalog, {
+      attachTo: document.body,
+      props: {
+        items: shows,
+        selected: null,
+        activeJob: undefined,
+        labels: { contextMore: "More actions" },
+      },
+    });
+
+    await wrapper.findAll(".row-more-button")[0]!.trigger("keydown", { key: "ArrowDown" });
+    expect(wrapper.emitted("select")).toEqual([[{ kind: "show", showId: 2 }]]);
+    expect(document.activeElement).toBe(wrapper.findAll(".media-row .row-select")[1]!.element);
+
+    await wrapper.findAll(".row-more-button")[0]!.trigger("click");
+    expect(document.body.querySelector('[role="menu"]')).not.toBeNull();
+    wrapper.unmount();
+  });
+
+  it("navigates the expanded tree and opens episode actions without selecting the row", async () => {
+    const detail = vi.spyOn(api, "tvShowDetail").mockResolvedValue(showDetail);
+    const wrapper = mount(TVShowCatalog, {
+      attachTo: document.body,
+      props: {
+        items: [showDetail.show],
+        selected: null,
+        activeJob: undefined,
+        labels: { contextMore: "更多操作", contextOpenFiles: "文件审计" },
+      },
+    });
+    try {
+      await wrapper.get(".tree-chevron-btn").trigger("click");
+      await flushPromises();
+      const show = wrapper.get(".media-row .row-select");
+      const season = wrapper.get(".season-row");
+      const episode = wrapper.get(".episode-row .row-select");
+      const more = wrapper.get(".episode-row .row-more-button");
+      const selection = { kind: "episode", showId: 1, seasonNumber: 0, episodeId: 3 };
+      expect(more.attributes("aria-label")).toBe("更多操作");
+      await more.trigger("click");
+      expect(wrapper.emitted("select")).toBeUndefined();
+      const files = Array.from(document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]'))
+        .find(item => item.textContent === "文件审计");
+      expect(files).toBeDefined();
+      files!.click();
+      expect(wrapper.emitted("openTab")).toEqual([[selection, "files"]]);
+
+      await show.trigger("keydown", { key: "ArrowDown" });
+      expect(document.activeElement).toBe(season.element);
+      await season.trigger("keydown", { key: "End" });
+      expect(document.activeElement).toBe(episode.element);
+      await episode.trigger("keydown", { key: "Home" });
+      expect(document.activeElement).toBe(show.element);
+      expect(wrapper.emitted("select")).toEqual([
+        [{ kind: "season", showId: 1, seasonNumber: 0 }],
+        [selection],
+        [{ kind: "show", showId: 1 }],
+      ]);
+    } finally {
+      wrapper.unmount();
+      detail.mockRestore();
+    }
+  });
+
   it("queues a scan when the refresh button is clicked", async () => {
     const wrapper = mount(TVShowCatalog, {
       props: {
@@ -46,6 +118,40 @@ describe("TVShowCatalog", () => {
     await wrapper.get('[title="Refresh"]').trigger("click");
 
     expect(wrapper.emitted("scan")).toHaveLength(1);
+  });
+
+  it("disables and spins the refresh button while a scan is active", async () => {
+    const wrapper = mount(TVShowCatalog, {
+      props: {
+        items: [],
+        selected: null,
+        activeJob: {
+          id: 6,
+          kind: "scan",
+          state: "running",
+          progressCurrent: 1500,
+          progressTotal: 3000,
+          message: "Indexing media files",
+          errorMessage: "",
+        },
+        scanning: true,
+        labels: {
+          scanningLibrary: "Scanning library…",
+          refresh: "Refresh",
+          tvShows: "TV shows",
+          jobKind_scan: "Library scan",
+          jobState_running: "Running",
+          jobProcessedCount: "{count} processed",
+        },
+      },
+    });
+
+    const button = wrapper.get('[title="Scanning library…"]');
+    expect(button.attributes("disabled")).toBeDefined();
+    expect(button.attributes("aria-busy")).toBe("true");
+    expect(button.classes()).toContain("scanning");
+    expect(wrapper.text()).toContain("Library scan · #6");
+    expect(wrapper.text()).toContain("1,500 / 3,000 · 50%");
   });
 
   it("scrolls active TV show into view when selected or items change", async () => {

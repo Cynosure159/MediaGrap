@@ -202,12 +202,21 @@ class CheckTests(unittest.TestCase):
         workflow = (ROOT / ".github/workflows/ci.yml").read_text()
         verify = workflow.split("  verify:\n", 1)[1].split("\n  docker:\n", 1)[0]
         runs = [line.strip() for line in verify.splitlines() if line.strip().startswith("run:")]
-        self.assertEqual(runs, ["run: npm --prefix web ci", "run: make check"])
+        self.assertEqual(runs, ["run: npm --prefix web ci", "run: make check", "run: |"])
+        self.assertIn("web/node_modules/.bin/playwright install --with-deps --only-shell chromium", verify)
+        self.assertIn("make build\n          npm --prefix web run test:nfo", verify)
+        scripts = json.loads((ROOT / "web/package.json").read_text())["scripts"]
+        for scenario in ("e2e/movie-nfo.mjs", "e2e/tv-edit.mjs"):
+            self.assertIn(scenario, scripts["test:nfo"].split())
+        self.assertIn("npm --prefix web run test:rename", verify)
+        self.assertIn("e2e/rename.mjs", scripts["test:rename"].split())
         self.assertIn("name: Go and web checks", verify)
         self.assertIn('node-version: "24.15.0"', verify)
         self.assertIn("go-version-file: go.mod", verify)
         docs = (ROOT / "docs/development.md").read_text().split("## Checks\n", 1)[1]
         self.assertIn("make check", docs)
+        self.assertIn("npm --prefix web run test:nfo", docs)
+        self.assertIn("npm --prefix web run test:rename", docs)
         previous = -1
         for command in (
             "files=$(gofmt -l cmd internal)", "go vet ./...", "go test -race ./...",

@@ -18,6 +18,9 @@ const view: api.Settings = {
   theme: 'system',
   locale: 'zh-CN',
   mediaRoots: ['/media'],
+  jellyfinEnabled: false,
+  jellyfinUrl: '',
+  jellyfinApiKeyConfigured: false,
 }
 
 describe('useSettings', () => {

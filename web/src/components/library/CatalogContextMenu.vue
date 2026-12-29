@@ -4,6 +4,7 @@ import { computed, onBeforeUnmount, ref, watch } from 'vue'
 export interface ContextMenuItem {
   id: string
   label: string
+  hint?: string
   danger?: boolean
   dividerBefore?: boolean
   confirmLabel?: string
@@ -27,7 +28,7 @@ const menuRef = ref<HTMLElement | null>(null)
 
 const positionStyle = computed(() => {
   const menuWidth = 220
-  const menuHeight = Math.max(120, props.items.length * 36 + 32)
+  const menuHeight = Math.max(120, props.items.length * 36 + 32 + (props.items.some(item => item.hint) ? 32 : 0))
   const maxX = typeof window !== 'undefined' ? Math.max(8, window.innerWidth - menuWidth - 8) : props.x
   const maxY = typeof window !== 'undefined' ? Math.max(8, window.innerHeight - menuHeight - 8) : props.y
   return {
@@ -109,6 +110,7 @@ onBeforeUnmount(detachListeners)
           @click="handleSelect(item)"
         >
           <span>{{ pendingConfirmId === item.id ? item.confirmLabel : item.label }}</span>
+          <small v-if="item.hint" class="context-hint">{{ item.hint }}</small>
         </button>
         <p v-if="pendingConfirmId === item.id && item.confirmHint" class="context-confirm-hint">
           {{ item.confirmHint }}
@@ -122,8 +124,7 @@ onBeforeUnmount(detachListeners)
 .catalog-context-menu {
   position: fixed;
   z-index: 1000;
-  min-width: 210px;
-  max-width: 260px;
+  width: 220px;
   padding: 5px;
   background: var(--surface-container-high, #23293c);
   border: 1px solid var(--outline-variant, #2e3447);
@@ -142,8 +143,10 @@ onBeforeUnmount(detachListeners)
 
 .context-item {
   width: 100%;
+  min-height: 44px;
   display: flex;
-  align-items: center;
+  flex-direction: column;
+  align-items: flex-start;
   justify-content: space-between;
   padding: 7px 10px;
   border: none;
@@ -154,6 +157,13 @@ onBeforeUnmount(detachListeners)
   text-align: left;
   cursor: pointer;
   transition: background 0.12s ease, color 0.12s ease;
+}
+
+.context-hint {
+  margin-top: 3px;
+  color: var(--warning);
+  font-size: 11px;
+  line-height: 1.35;
 }
 
 .context-item:hover {

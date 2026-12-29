@@ -110,4 +110,39 @@ describe('ArtworkPreview', () => {
     expect(wrapper.emitted('apply')).toHaveLength(1)
     wrapper.unmount()
   })
+
+  it('offers an index-only retry after files were written', async () => {
+    const wrapper = mount(ArtworkPreview, {
+      props: {
+        plan: {
+          id: 'art-plan-pending',
+          mediaItemId: 1,
+          state: 'applied',
+          indexState: 'pending',
+          createdAt: '2026-09-01T00:00:00Z',
+          assets: [{
+            kind: 'poster',
+            sourceUrl: 'https://image.tmdb.org/t/p/original/poster.jpg',
+            targetPath: '/media/poster.jpg',
+            conflict: false,
+            willReplace: false,
+          }],
+        },
+        applying: false,
+        labels: {
+          ...labels,
+          artworkFileWritten: 'Image files written.',
+          artworkIndexPending: 'Catalog index pending.',
+          artworkRetryIndex: 'Retry index only',
+        },
+      },
+    })
+
+    expect(document.body.textContent).toContain('Catalog index pending.')
+    const retry = Array.from(document.body.querySelectorAll('button')).find(button => button.textContent === 'Retry index only')
+    expect(retry).toBeDefined()
+    retry!.click()
+    expect(wrapper.emitted('retryIndex')).toHaveLength(1)
+    wrapper.unmount()
+  })
 })

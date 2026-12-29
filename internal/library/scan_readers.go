@@ -3,9 +3,12 @@ package library
 import (
 	"context"
 	"fmt"
+	"path/filepath"
+	"strings"
 	"sync"
 
 	"github.com/mediagrap/mediagrap/internal/metadata"
+	"github.com/mediagrap/mediagrap/internal/nfo"
 )
 
 // readerCount is instance-scoped for measurements; no process-global tuning.
@@ -50,6 +53,31 @@ func readScanBatch(ctx context.Context, count, readers int, read func(int) error
 }
 
 func (s *Service) hydrateScanBatch(ctx context.Context, batch []scanCandidate) error {
+	if reader, ok := s.metadataHydrator.(interface {
+		ReadTVNFO(string) ([]byte, bool, error)
+	}); ok {
+		for i := range batch {
+			candidate := &batch[i]
+			if candidate.tv == nil || !candidate.episodeNFOPresent {
+				continue
+			}
+			nfoPath := strings.TrimSuffix(candidate.path, filepath.Ext(candidate.path)) + ".nfo"
+			contents, found, err := reader.ReadTVNFO(nfoPath)
+			if err != nil {
+				candidate.nfoState = "invalid"
+				continue
+			}
+			if !found {
+				candidate.nfoState = "unknown"
+				continue
+			}
+			if _, err := nfo.ParseEpisode(contents); err != nil {
+				candidate.nfoState = "invalid"
+			} else {
+				candidate.nfoState = "valid"
+			}
+		}
+	}
 	if s.metadataHydrator == nil {
 		return ctx.Err()
 	}
@@ -77,8 +105,15 @@ func (s *Service) hydrateScanBatch(ctx context.Context, batch []scanCandidate) e
 				return err
 			}
 			err := prepared.err
-			if err == nil && prepared.found {
+			if window[i].tv == nil && window[i].nfoPresent {
+				window[i].nfoState = "invalid"
+			}
+			if window[i].tv == nil && err == nil && prepared.found {
+				window[i].nfoState = "valid"
 				err = s.metadataHydrator.HydratePreparedNFO(ctx, prepared.record)
+			}
+			if window[i].tv == nil && err == nil && !prepared.found && window[i].nfoPresent {
+				window[i].nfoState = "unknown"
 			}
 			if err != nil {
 				s.logger.Warn("existing movie NFO hydration failed", "media_item_id", window[i].id, "error", err)

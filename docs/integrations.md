@@ -20,7 +20,7 @@ openssl rand -hex 32 > webhook.key
 sudo chown 65532:65532 webhook.key
 ```
 
-将该文件只读挂载进容器（例如 `/config/webhook.key`），并设置 `MEDIAGRAP_WEBHOOK_KEY_FILE=/config/webhook.key`。**备份时务必同时保存数据库与该密钥文件**；丢失主密钥后无法解密已有 Webhook 的签名 Secret。未配置主密钥时仅禁用 Webhook 投递，不影响其他功能。
+将该文件只读挂载进容器（例如 `/config/webhook.key`），并设置 `MEDIAGRAP_WEBHOOK_KEY_FILE=/config/webhook.key`。停服后使用 `mediagrap backup --webhook-key /config/webhook.key` 会把它作为独立 archive entry 与完整 `/config` 一起保存，恢复时在 `restore` 预演和应用命令中再次指定目标路径。**备份时务必同时保存数据库与该密钥文件**；丢失主密钥后无法解密已有 Webhook 的签名 Secret。未配置主密钥时仅禁用 Webhook 投递，不影响其他功能。
 
 ### 环境变量
 
@@ -31,6 +31,10 @@ sudo chown 65532:65532 webhook.key
 | `MEDIAGRAP_WEBHOOK_ALLOW_HTTP` | `false`；设为 `true` 才允许白名单中的明文 HTTP 目标 |
 | `MEDIAGRAP_WEBHOOK_ALLOWED_TARGETS` | 空；逗号分隔的精确 `host:port`（如 `nas.example:8081`） |
 | `MEDIAGRAP_WEBHOOK_ALLOWED_CIDRS` | 空；允许的私网 CIDR（需与目标白名单同时匹配） |
+| `MEDIAGRAP_PUBLIC_URL` | 空；用于将 `library.summary` 事件中的 `/jobs`、媒体详情和缺失剧集链接转换为绝对 URL |
+| `MEDIAGRAP_JELLYFIN_ENABLED` | `false`；启动时启用 Jellyfin 定向刷新 |
+| `MEDIAGRAP_JELLYFIN_URL` | 空；Jellyfin HTTP(S) 地址。也可在设置页保存 |
+| `MEDIAGRAP_JELLYFIN_API_KEY` | 空；Jellyfin API Key。也可在设置页保存 |
 | `MEDIAGRAP_MCP_ORIGINS` | 空；带 `Origin` 头时默认拒绝，填逗号分隔的受信 Origin |
 | `MEDIAGRAP_INTEGRATION_BACKLOG_LIMIT` | `100000`（最小 100）；待分发/待投递积压达上限时拒绝新任务 |
 
@@ -51,6 +55,12 @@ sudo chown 65532:65532 webhook.key
   ```
   请求头包含 `X-MediaGrap-Event`、`X-MediaGrap-Event-ID`、`X-MediaGrap-Delivery-ID`、`X-MediaGrap-Timestamp`、`X-MediaGrap-Key-ID`。接收端应校验时间窗口、使用常量时间比对，并用 `event ID` 做幂等去重。
 - **重试与保留**：首次发送 + 最多 5 次退避重试（网络错误 / 408 / 429 / 5xx）；支持 `Retry-After`（最长 24 小时）。成功/取消记录保留 7 天，失败（dead）记录保留 30 天。
+
+## Jellyfin 定向刷新
+
+在**设置 → 外部集成**填写 Jellyfin 地址和 API Key，并显式启用开关。配置保存后，NFO、电影或剧集图片、重命名、整季写入以及已批准的自动化写入，在本地文件操作成功或已明确记录发布后向 `/Library/Media/Updated` 发送受影响的媒体文件或剧集目录。尚未发布的意图、发布前失败和 `interrupted_intent` 不会触发刷新；已记录为已发布、发布结果不确定（包括 `result_commit_failed`）或 `unresolved_intent` 的目标会触发刷新，便于远端重新索引可能已经写入的文件。一次请求会合并重复路径，网络错误、408、429 和 5xx 最多重试 3 次。
+
+刷新失败只记录为集成告警，不会重放、撤销或覆盖已经成功的本地文件写入。MediaGrap 不通过 Jellyfin 浏览片库或播放，家庭成员继续使用已有的 Jellyfin 客户端。
 
 ## MCP 客户端
 

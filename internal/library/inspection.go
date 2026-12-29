@@ -12,7 +12,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -28,6 +27,8 @@ var (
 	auditExtensions = map[string]string{
 		".nfo": "nfo", ".jpg": "image", ".jpeg": "image", ".png": "image", ".webp": "image",
 		".srt": "subtitle", ".ass": "subtitle", ".ssa": "subtitle", ".sub": "subtitle", ".idx": "subtitle",
+		".mka": "audio", ".aac": "audio", ".ac3": "audio", ".dts": "audio", ".eac3": "audio",
+		".flac": "audio", ".m4a": "audio", ".mp3": "audio", ".ogg": "audio", ".opus": "audio", ".wav": "audio",
 	}
 )
 
@@ -335,37 +336,103 @@ func (s *Service) storeInspection(ctx context.Context, id, size int64, modifiedA
 	return err
 }
 
-func (s *Service) auditFiles(ctx context.Context, location MediaLocation) []FileAuditEntry {
-	root := s.sourceRoot(ctx, location.Item.SourceID)
-	paths := []struct{ path, kind string }{{location.AbsolutePath, "video"}}
-	directory := filepath.Dir(location.AbsolutePath)
-	mediaBase := strings.TrimSuffix(filepath.Base(location.AbsolutePath), filepath.Ext(location.AbsolutePath))
-	entries, _ := os.ReadDir(directory)
-	hasOneVideo := directoryHasOneVideo(entries)
+type auditSidecar struct {
+	name, kind, suffix string
+	ambiguous          bool
+}
+
+func fileStem(path string) string {
+	return strings.TrimSuffix(filepath.Base(path), filepath.Ext(path))
+}
+
+// Assign dotted suffixes to the longest complete video stem. For example,
+// Film.extended.zh.srt belongs to Film.extended.mkv even beside Film.mkv.
+// A directory-wide movie asset has no suffix and keeps its filename.
+func auditSidecars(entries []os.DirEntry) map[string][]auditSidecar {
+	videoNames := make([]string, 0, len(entries))
+	names := make([]string, 0, len(entries))
 	for _, entry := range entries {
-		extension := strings.ToLower(filepath.Ext(entry.Name()))
-		kind, supported := auditExtensions[extension]
+		if entry.IsDir() {
+			continue
+		}
+		names = append(names, entry.Name())
+		if entry.Type()&os.ModeSymlink == 0 && videoExtensions[strings.ToLower(filepath.Ext(entry.Name()))] {
+			videoNames = append(videoNames, entry.Name())
+		}
+	}
+	return auditSidecarGroups(videoNames, names)
+}
+
+// auditSidecarNames is the filename-only form of the shared sidecar ownership
+// rule. Rename previews use it to evaluate ownership after all planned names
+// have been substituted, before any filesystem mutation occurs.
+func auditSidecarNames(names []string) map[string][]auditSidecar {
+	videoNames := make([]string, 0, len(names))
+	for _, name := range names {
+		if videoExtensions[strings.ToLower(filepath.Ext(name))] {
+			videoNames = append(videoNames, name)
+		}
+	}
+	return auditSidecarGroups(videoNames, names)
+}
+
+func auditSidecarGroups(videoNames, names []string) map[string][]auditSidecar {
+	stems := make(map[string]int)
+	var main string
+	for _, name := range videoNames {
+		stem := fileStem(name)
+		stems[stem]++
+		if !isSampleVideo(name) {
+			main = stem
+		}
+	}
+	single := 0
+	for _, name := range videoNames {
+		if !isSampleVideo(name) {
+			single++
+		}
+	}
+	groups := make(map[string][]auditSidecar)
+	for _, name := range names {
+		kind, supported := auditExtensions[strings.ToLower(filepath.Ext(name))]
 		if !supported {
 			continue
 		}
-		base := strings.TrimSuffix(entry.Name(), filepath.Ext(entry.Name()))
-		isNamedForMedia := base == mediaBase || strings.HasPrefix(base, mediaBase+".")
-		isDirectorySidecar := hasOneVideo && isStandardDirectorySidecar(entry.Name())
-		if isNamedForMedia || isDirectorySidecar {
-			paths = append(paths, struct{ path, kind string }{filepath.Join(directory, entry.Name()), kind})
+		owner := fileStem(name)
+		for owner != "" && stems[owner] == 0 {
+			i := strings.LastIndexByte(owner, '.')
+			if i < 0 {
+				owner = ""
+				break
+			}
+			owner = owner[:i]
 		}
-	}
-	result := make([]FileAuditEntry, 0, len(paths))
-	seen := make(map[string]struct{})
-	for _, candidate := range paths {
-		if _, ok := seen[candidate.path]; ok {
+		sidecar := auditSidecar{name: name, kind: kind}
+		if owner != "" {
+			sidecar.suffix = name[len(owner):]
+			sidecar.ambiguous = stems[owner] > 1
+		} else if single == 1 && isStandardDirectorySidecar(name) {
+			owner = main
+		} else {
 			continue
 		}
-		seen[candidate.path] = struct{}{}
-		result = append(result, auditFile(root, candidate.path, candidate.kind))
+		groups[owner] = append(groups[owner], sidecar)
 	}
-	sidecars := result[1:]
-	sort.SliceStable(sidecars, func(i, j int) bool { return sidecars[i].RelativePath < sidecars[j].RelativePath })
+	return groups
+}
+
+func (s *Service) auditFiles(ctx context.Context, location MediaLocation) []FileAuditEntry {
+	root := s.sourceRoot(ctx, location.Item.SourceID)
+	directory := filepath.Dir(location.AbsolutePath)
+	entries, _ := os.ReadDir(directory)
+	result := []FileAuditEntry{auditFile(root, location.AbsolutePath, "video")}
+	for _, file := range auditSidecars(entries)[fileStem(location.AbsolutePath)] {
+		entry := auditFile(root, filepath.Join(directory, file.name), file.kind)
+		if file.ambiguous {
+			entry.Warnings = append(entry.Warnings, "ambiguous_owner")
+		}
+		result = append(result, entry)
+	}
 	return result
 }
 

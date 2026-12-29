@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   movieRouteQuery,
+  parseCatalogRouteState,
   parseInspectorTab,
   parsePositiveQueryId,
   parseTVSelection,
@@ -24,6 +25,19 @@ describe('URL route state', () => {
     expect(parseTVSelection(tvRouteQuery(season))).toEqual(season)
     expect(parseTVSelection(tvRouteQuery(episode, 'nfo'))).toEqual(episode)
     expect(tvRouteQuery(episode, 'nfo')).toEqual({ show: '20', season: '2', episode: '456', tab: 'nfo' })
+  })
+
+  it('round-trips catalog state with or without a selection and omits defaults', () => {
+    const state = parseCatalogRouteState({ q: ' 北岸 ', filter: 'poster_missing', sort: 'year' })
+    expect(state).toEqual({ query: '北岸', filter: 'poster_missing', sort: 'year' })
+    const query = { q: '北岸', filter: 'poster_missing', sort: 'year' }
+    expect(movieRouteQuery(null, 'files', state)).toEqual(query)
+    expect(movieRouteQuery(12, 'files', state)).toEqual({ movie: '12', ...query, tab: 'files' })
+    expect(tvRouteQuery(null, 'overview', { query: '  ', filter: 'all', sort: 'title' })).toEqual({})
+    const episode = { kind: 'episode', showId: 20, seasonNumber: 0, episodeId: 456 } as const
+    expect(tvRouteQuery(episode, 'nfo', { query: '北岸', sort: 'latestUpdate' })).toEqual({
+      show: '20', season: '0', episode: '456', q: '北岸', sort: 'latestUpdate', tab: 'nfo',
+    })
   })
 
   it('rejects unsafe or incomplete query values', () => {
@@ -50,5 +64,16 @@ describe('URL route state', () => {
     await router.push('/unknown-page')
     expect(router.currentRoute.value.name).toBe('movies')
     expect(router.currentRoute.value.fullPath).toBe('/movies')
+  })
+
+  it('keeps job summary deep-link queries on the reachable jobs route', async () => {
+    await router.push('/jobs?job=17')
+    expect(router.currentRoute.value.name).toBe('jobs')
+    expect(router.currentRoute.value.fullPath).toBe('/jobs?job=17')
+
+    await router.push('/jobs?plan=plan_a%2Fb')
+    expect(router.currentRoute.value.name).toBe('jobs')
+    expect(router.currentRoute.value.query.plan).toBe('plan_a/b')
+    expect(router.currentRoute.value.fullPath).toBe('/jobs?plan=plan_a%2Fb')
   })
 })

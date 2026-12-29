@@ -1,7 +1,10 @@
 package library
 
 import (
+	"bytes"
 	"context"
+	"encoding/xml"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -62,10 +65,76 @@ func (snapshot directorySnapshot) sidecars(root, relative string) []Sidecar {
 		}
 		relative, err := filepath.Rel(root, path)
 		if err == nil {
-			assets = append(assets, Sidecar{RelativePath: relative, Kind: sidecarExtensions[strings.ToLower(filepath.Ext(name))]})
+			kind := sidecarExtensions[strings.ToLower(filepath.Ext(name))]
+			assets = append(assets, Sidecar{RelativePath: relative, Kind: kind})
 		}
 	}
 	return assets
+}
+
+func markInvalidSidecars(root string, assets []Sidecar) {
+	for i := range assets {
+		if assets[i].Kind != "nfo" || sidecarValid(filepath.Join(root, assets[i].RelativePath), assets[i].Kind) {
+			continue
+		}
+		ready := false
+		assets[i].Valid = &ready
+	}
+}
+
+// sidecarValid only gates readiness. It deliberately parses the bounded NFO
+// document without importing metadata state, so a malformed local sidecar can
+// never make a catalog row appear ready.
+func sidecarValid(path, kind string) bool {
+	if kind != "nfo" {
+		return true
+	}
+	const sidecarNFOLimit = 1 << 20
+	file, err := os.Open(path)
+	if err != nil {
+		return false
+	}
+	defer file.Close()
+	data, err := io.ReadAll(io.LimitReader(file, sidecarNFOLimit+1))
+	if err != nil || len(data) > sidecarNFOLimit {
+		return false
+	}
+	decoder := xml.NewDecoder(bytes.NewReader(data))
+	var root struct {
+		XMLName xml.Name
+		Title   string `xml:"title"`
+	}
+	if err := decoder.Decode(&root); err != nil || root.XMLName.Local == "" {
+		return false
+	}
+	for {
+		token, err := decoder.Token()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			return false
+		}
+		switch value := token.(type) {
+		case xml.CharData:
+			if strings.TrimSpace(string(value)) != "" {
+				return false
+			}
+		case xml.Comment, xml.Directive, xml.ProcInst:
+			// XML permits comments, directives, and processing instructions
+			// after the document element.
+		default:
+			return false
+		}
+	}
+	switch root.XMLName.Local {
+	case "movie", "tvshow", "season", "episodedetails":
+	default:
+		return false
+	}
+	// Kodi NFOs used by this application all have a title-bearing root entry.
+	// A valid XML fragment with no title is still unusable metadata.
+	return strings.TrimSpace(root.Title) != ""
 }
 
 // walkScanDirectories indexes direct files before descending. The helper's

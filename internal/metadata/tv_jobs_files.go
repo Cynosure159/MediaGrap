@@ -120,7 +120,7 @@ func (s *TVJobService) openRoot(b tvJobSnapshot) (*os.Root, error) {
 	return root, nil
 }
 func (s *TVJobService) freeze(ctx context.Context, conn *sql.Conn, b *tvJobSnapshot) ([]tvTargetSnapshot, error) {
-	rows, err := conn.QueryContext(ctx, `SELECT m.id,e.episode_start,m.relative_path,m.discovered_at FROM media_items m JOIN tv_episodes e ON e.media_item_id=m.id WHERE e.show_id=? AND e.season_number=? AND m.source_id=? AND m.missing=0 ORDER BY e.episode_start,m.id LIMIT 1001`, b.ShowID, b.Season, b.SourceID)
+	rows, err := conn.QueryContext(ctx, `SELECT m.id,e.episode_start,m.relative_path,m.discovered_at FROM media_items m JOIN tv_episodes e ON e.media_item_id=m.id WHERE e.show_id=? AND e.season_number=? AND m.source_id=? AND m.missing=0 ORDER BY e.episode_start,m.relative_path LIMIT 1001`, b.ShowID, b.Season, b.SourceID)
 	if err != nil {
 		return nil, err
 	}
@@ -215,7 +215,7 @@ func tvWritable(root *os.Root, path string, before tvFingerprint) error {
 }
 func (s *TVJobService) validateTarget(ctx context.Context, b tvJobSnapshot, t tvTargetSnapshot, root *os.Root) error {
 	if err := s.checkDatabase(ctx, s.db, b, &t); err != nil {
-		return ErrTVJobConflict
+		return err
 	}
 	current, err := s.openRoot(b)
 	if err != nil {
@@ -281,19 +281,51 @@ func (s *TVJobService) executeTarget(ctx context.Context, job jobs.Job, b tvJobS
 	}
 	defer root.Close()
 	if err = s.validateTarget(ctx, b, t.snapshot, root); err != nil {
+		if errors.Is(err, ErrSharedSeasonNFO) {
+			return fail("shared_season_nfo")
+		}
 		return fail("target_changed")
 	}
 	ep, found := episodes[t.EpisodeNumber]
 	if t.Kind == "episode" && !found {
 		return fail("episode_unavailable")
 	}
-	content, err := tvNFOContent(TVRecord{Episodes: []TVEpisodeDetails{ep}}, TVNFOInput{Kind: t.Kind, SeasonNumber: b.Season, EpisodeNumber: t.EpisodeNumber})
+	if t.Kind == "episode" && tvFieldLocked(b.LockedFields, "episodes") {
+		var current TVEpisodeDetails
+		var runtime sql.NullInt64
+		err = s.db.QueryRowContext(ctx, `SELECT season_number,episode_number,title,overview,air_date,runtime_minutes,still_url FROM tv_episode_metadata WHERE show_id=? AND season_number=? AND episode_number=?`, b.ShowID, b.Season, t.EpisodeNumber).Scan(&current.SeasonNumber, &current.EpisodeNumber, &current.Title, &current.Overview, &current.AirDate, &runtime, &current.StillURL)
+		if errors.Is(err, sql.ErrNoRows) {
+			return fail("episode_locked_unavailable")
+		}
+		if err != nil {
+			return fail("episode_locked_unavailable")
+		}
+		if runtime.Valid {
+			value := int(runtime.Int64)
+			current.RuntimeMinutes = &value
+		}
+		ep, found = current, true
+	}
+	record := TVRecord{Episodes: []TVEpisodeDetails{ep}}
+	if t.Kind == "season" {
+		season := TVSeasonDetails{SeasonNumber: b.Season}
+		if err := s.db.QueryRowContext(ctx, `SELECT title,overview FROM tv_seasons WHERE show_id=? AND season_number=?`, b.ShowID, b.Season).Scan(&season.Title, &season.Overview); err != nil {
+			return fail("season_unavailable")
+		}
+		if season.Title != "" {
+			record.Seasons = []TVSeasonDetails{season}
+		}
+	}
+	content, err := tvNFOContent(record, TVNFOInput{Kind: t.Kind, SeasonNumber: b.Season, EpisodeNumber: t.EpisodeNumber})
 	if err != nil || len(content) > tvNFOLimit {
 		return fail("nfo_invalid")
 	}
 	if err = s.persistIntent(ctx, job, b, t, ep, content); err != nil {
 		if s.canRun(ctx, job.ID) != nil {
 			return context.Canceled
+		}
+		if errors.Is(err, ErrSharedSeasonNFO) {
+			return fail("shared_season_nfo")
 		}
 		// A failed commit is not evidence that the metadata transaction rolled back.
 		return s.targetStatus(job.ID, t.ID, "needs_review", "intent_commit_failed")
@@ -315,6 +347,9 @@ func (s *TVJobService) executeTarget(ctx context.Context, job jobs.Job, b tvJobS
 		return fail("nfo_stage_failed")
 	}
 	if err = s.validateTarget(ctx, b, t.snapshot, root); err != nil {
+		if errors.Is(err, ErrSharedSeasonNFO) {
+			return fail("shared_season_nfo")
+		}
 		return fail("target_changed_after_save")
 	}
 	info, err := parent.Stat(".")
@@ -382,7 +417,7 @@ func (s *TVJobService) persistIntent(ctx context.Context, job jobs.Job, b tvJobS
 	if err = s.checkDatabase(ctx, tx, b, &t.snapshot); err != nil {
 		return err
 	}
-	if t.Kind == "episode" {
+	if t.Kind == "episode" && !tvFieldLocked(b.LockedFields, "episodes") {
 		_, err = tx.ExecContext(ctx, `INSERT INTO tv_episode_metadata(show_id,season_number,episode_number,title,overview,air_date,runtime_minutes,still_url) VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(show_id,season_number,episode_number) DO UPDATE SET title=excluded.title,overview=excluded.overview,air_date=excluded.air_date,runtime_minutes=excluded.runtime_minutes,still_url=excluded.still_url`, b.ShowID, b.Season, t.EpisodeNumber, ep.Title, ep.Overview, ep.AirDate, ep.RuntimeMinutes, ep.StillURL)
 		if err != nil {
 			return err

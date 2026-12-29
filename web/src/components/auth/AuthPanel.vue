@@ -3,20 +3,22 @@ import { shallowRef } from 'vue'
 
 const props = defineProps<{
   setup: boolean
+  bootstrapRequired?: boolean
   error: string | null
   labels: Record<string, string>
 }>()
 
 const emit = defineEmits<{
-  submit: [username: string, password: string]
+  submit: [username: string, password: string, bootstrapToken: string]
   toggleLocale: []
 }>()
 
 const username = shallowRef('admin')
 const password = shallowRef('')
+const bootstrapToken = shallowRef('')
 
 function submit() {
-  emit('submit', username.value, password.value)
+  emit('submit', username.value, password.value, bootstrapToken.value)
 }
 </script>
 
@@ -70,6 +72,19 @@ function submit() {
             minlength="12"
             required
           />
+        </div>
+
+        <div v-if="props.setup && props.bootstrapRequired" class="field-group">
+          <label class="field-label" for="auth-bootstrap-token">{{ props.labels.bootstrapToken }}</label>
+          <input
+            id="auth-bootstrap-token"
+            v-model="bootstrapToken"
+            type="password"
+            class="auth-input font-code"
+            autocomplete="one-time-code"
+            required
+          />
+          <p class="field-hint">{{ props.labels.bootstrapTokenHint }}</p>
         </div>
 
         <p v-if="props.error" class="form-error" role="alert">{{ props.error }}</p>
@@ -164,6 +179,13 @@ function submit() {
   font-weight: 600;
   font-size: 0.8125rem;
   color: var(--text-secondary);
+}
+
+.field-hint {
+  margin: 0;
+  color: var(--text-muted);
+  font-size: 0.75rem;
+  line-height: 1.4;
 }
 
 .auth-input {

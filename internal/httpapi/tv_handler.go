@@ -64,48 +64,111 @@ func (s *server) getTVShow(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "show_not_found", "TV show not found")
 		return
 	}
-	metadata, err := s.metadata.TVRecord(r.Context(), id)
+	tvMetadata, err := s.metadata.TVRecord(r.Context(), id)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "internal_error", "Unable to load TV metadata draft")
 		return
 	}
+	root, err := s.tvSourceRoot(r.Context(), result.Show.SourceID)
+	if err != nil {
+		writeError(w, http.StatusNotFound, "source_not_found", "TV source not found")
+		return
+	}
 	origin := "draft"
-	if metadata.Title == "" {
-		root, rootErr := s.tvSourceRoot(r.Context(), result.Show.SourceID)
-		if rootErr != nil {
-			writeError(w, http.StatusNotFound, "source_not_found", "TV source not found")
-			return
+	noShow := tvMetadata.Title == ""
+	inputs := tvNFOInputs(root, result)
+	sharedSeasons := []int{}
+	for _, input := range inputs {
+		if input.Kind == "season" && input.Shared {
+			sharedSeasons = append(sharedSeasons, input.SeasonNumber)
 		}
-		fromNFO, found, readErr := s.metadata.ReadExistingTVNFO(id, tvNFOInputs(root, result))
+	}
+	tvMetadata, found, warnings := s.metadata.ReadExistingTVNFO(tvMetadata, inputs)
+	if noShow {
 		origin = "empty"
-		if readErr != nil {
-			writeError(w, http.StatusBadRequest, "nfo_read_failed", readErr.Error())
-			return
-		}
 		if found {
 			origin = "nfo"
-			metadata = fromNFO
-			if strings.TrimSpace(fromNFO.Title) != "" {
-				if saved, err := s.metadata.SaveTV(r.Context(), fromNFO); err != nil {
-					s.logger.Warn("Unable to cache local TV metadata", "show_id", id, "error", err)
-				} else {
-					metadata = saved
-					if saved.Provider != "nfo" {
-						origin = "draft"
-					}
+		}
+		if tvMetadata.Title != "" {
+			if saved, err := s.metadata.SaveTV(r.Context(), tvMetadata); err != nil {
+				s.logger.Warn("Unable to cache local TV metadata", "show_id", id, "error", err)
+			} else {
+				tvMetadata = saved
+				if saved.Provider != "nfo" {
+					origin = "draft"
 				}
 			}
 		}
 	}
 	for _, asset := range result.Artwork {
 		if asset.Kind == "poster" {
-			metadata.PosterURL = tvArtworkURL(id, asset.ID)
+			tvMetadata.PosterURL = tvArtworkURL(id, asset.ID)
 		}
 		if asset.Kind == "fanart" {
-			metadata.BackdropURL = tvArtworkURL(id, asset.ID)
+			tvMetadata.BackdropURL = tvArtworkURL(id, asset.ID)
 		}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"show": result.Show, "episodes": result.Episodes, "artwork": result.Artwork, "writable": result.Writable, "metadata": metadata, "metadataOrigin": origin})
+	tracking, trackingErr := s.metadata.TVTracking(r.Context(), id)
+	if trackingErr != nil {
+		s.logger.Warn("TV tracking summary unavailable", "show_id", id, "error", trackingErr)
+		tracking = metadata.TVTrackingSummary{ShowID: id, SourceID: result.Show.SourceID, RelativePath: result.Show.RelativePath, State: metadata.TVTrackingStateUnknown, Coverage: metadata.TVTrackingStateUnknown, Seasons: []metadata.TVTrackingSeason{}}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"show": result.Show, "episodes": result.Episodes, "artwork": result.Artwork, "writable": result.Writable, "writeBlocked": !result.Writable, "metadata": tvMetadata, "metadataOrigin": origin, "nfoWarnings": warnings, "sharedSeasonNumbers": sharedSeasons, "tracking": tracking})
+}
+
+func parseTVTrackingShowID(w http.ResponseWriter, r *http.Request) (int64, bool) {
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil || id < 1 {
+		writeError(w, http.StatusBadRequest, "invalid_show", "Invalid TV show id")
+		return 0, false
+	}
+	return id, true
+}
+
+func (s *server) getTVTracking(w http.ResponseWriter, r *http.Request) {
+	if _, ok := s.requireSession(w, r, false); !ok {
+		return
+	}
+	id, ok := parseTVTrackingShowID(w, r)
+	if !ok {
+		return
+	}
+	tracking, err := s.metadata.TVTracking(r.Context(), id)
+	if err != nil {
+		if strings.Contains(err.Error(), "not found") {
+			writeError(w, http.StatusNotFound, "show_not_found", "TV show not found")
+		} else {
+			writeError(w, http.StatusInternalServerError, "internal_error", "Unable to load TV tracking")
+		}
+		return
+	}
+	writeJSON(w, http.StatusOK, tracking)
+}
+
+func (s *server) refreshTVTracking(w http.ResponseWriter, r *http.Request) {
+	if _, ok := s.requireSession(w, r, true); !ok {
+		return
+	}
+	id, ok := parseTVTrackingShowID(w, r)
+	if !ok {
+		return
+	}
+	if _, err := s.library.TVShow(r.Context(), id); err != nil {
+		writeError(w, http.StatusNotFound, "show_not_found", "TV show not found")
+		return
+	}
+	tracking, err := s.metadata.RefreshTVTracking(r.Context(), id)
+	if err != nil {
+		if errors.Is(err, metadata.ErrTVTrackingNotConfigured) {
+			writeError(w, http.StatusConflict, "tv_tracking_not_configured", "Select a provider match before refreshing TV tracking")
+		} else if errors.Is(err, metadata.ErrProvider) || errors.Is(err, metadata.ErrTVTrackingProviderMissing) {
+			writeError(w, http.StatusBadGateway, "provider_unavailable", "Unable to refresh TV tracking data")
+		} else {
+			writeError(w, http.StatusBadRequest, "tv_tracking_refresh_failed", err.Error())
+		}
+		return
+	}
+	writeJSON(w, http.StatusOK, tracking)
 }
 
 func tvArtworkURL(showID int64, assetID string) string {
@@ -278,7 +341,7 @@ func (s *server) selectTVShowCandidate(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "show_not_found", "TV show not found")
 		return
 	}
-	var body metadataRequest
+	var body tvSelectionRequest
 	if !decodeJSON(w, r, &body) {
 		return
 	}
@@ -287,13 +350,38 @@ func (s *server) selectTVShowCandidate(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "source_not_found", "TV source not found")
 		return
 	}
-	seasons := seasonsFromEpisodes(show.Episodes)
-	record, err := s.metadata.SelectTVAndWrite(r.Context(), id, body.CandidateID, seasons, tvNFOInputs(root, show), show.Writable, s.library.Allowed)
-	if err != nil {
-		writeError(w, http.StatusBadRequest, "provider_unavailable", err.Error())
+	inputs := tvNFOInputs(root, show)
+	if !body.checkScope(w, len(inputs)) {
 		return
 	}
-	writeJSON(w, http.StatusOK, record)
+	seasons := seasonsFromEpisodes(show.Episodes)
+	record, err := s.metadata.SelectTVAndWrite(r.Context(), id, body.CandidateID, seasons, inputs, show.Writable, s.library.Allowed)
+	if err != nil {
+		writeNFOError(w, err, metadata.WritePlan{})
+		return
+	}
+	writeTVSuccess(w, record)
+}
+
+type tvSelectionRequest struct {
+	CandidateID      string `json:"candidateId"`
+	ExpectedNFOCount *int   `json:"expectedNfoCount"`
+}
+
+func (request tvSelectionRequest) checkScope(w http.ResponseWriter, count int) bool {
+	if request.ExpectedNFOCount != nil && *request.ExpectedNFOCount != count {
+		writeNFOError(w, metadata.ErrNFOScopeChanged, metadata.WritePlan{})
+		return false
+	}
+	return true
+}
+
+func writeTVSuccess(w http.ResponseWriter, record metadata.TVSelection) {
+	writeJSON(w, http.StatusOK, struct {
+		metadata.TVSelection
+		MetadataSaved bool `json:"metadataSaved"`
+		NFOWritten    bool `json:"nfoWritten"`
+	}{record, true, true})
 }
 
 func (s *server) scrapeTVSeason(w http.ResponseWriter, r *http.Request) {
@@ -304,17 +392,24 @@ func (s *server) scrapeTVSeason(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	var body tvSelectionRequest
+	if !decodeRequest(w, r, &body, true) {
+		return
+	}
 	inputs := tvSeasonNFOInputs(root, detail, seasonNumber)
+	if !body.checkScope(w, len(inputs)) {
+		return
+	}
 	if len(inputs) == 0 {
 		writeError(w, http.StatusNotFound, "season_not_found", "TV season not found")
 		return
 	}
 	record, err := s.metadata.ScrapeTVSeasonAndWrite(r.Context(), showID, seasonNumber, inputs, detail.Writable, s.library.Allowed)
 	if err != nil {
-		writeError(w, http.StatusBadRequest, "tv_season_scrape_failed", err.Error())
+		writeNFOError(w, err, metadata.WritePlan{})
 		return
 	}
-	writeJSON(w, http.StatusOK, record)
+	writeTVSuccess(w, record)
 }
 
 func (s *server) scrapeTVEpisode(w http.ResponseWriter, r *http.Request) {
@@ -330,17 +425,16 @@ func (s *server) scrapeTVEpisode(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid_episode", "Invalid TV episode id")
 		return
 	}
-	for _, episode := range detail.Episodes {
-		if episode.ID != episodeID || episode.SeasonNumber != seasonNumber {
+	for _, input := range tvNFOInputs(root, detail) {
+		if input.Kind != "episode" || input.MediaItemID != episodeID || input.SeasonNumber != seasonNumber {
 			continue
 		}
-		input := tvEpisodeNFOInput(root, episode)
-		record, scrapeErr := s.metadata.ScrapeTVEpisodeAndWrite(r.Context(), showID, seasonNumber, episode.EpisodeStart, input, detail.Writable, s.library.Allowed)
+		record, scrapeErr := s.metadata.ScrapeTVEpisodeAndWrite(r.Context(), showID, seasonNumber, input.EpisodeNumber, input, detail.Writable, s.library.Allowed)
 		if scrapeErr != nil {
-			writeError(w, http.StatusBadRequest, "tv_episode_scrape_failed", scrapeErr.Error())
+			writeNFOError(w, scrapeErr, metadata.WritePlan{})
 			return
 		}
-		writeJSON(w, http.StatusOK, record)
+		writeTVSuccess(w, record)
 		return
 	}
 	writeError(w, http.StatusNotFound, "episode_not_found", "TV episode not found")
@@ -528,21 +622,8 @@ func (s *server) getTVNFORaw(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "nfo_read_failed", "Invalid TV NFO target")
 		return
 	}
-	info, err := os.Lstat(target)
-	if errors.Is(err, os.ErrNotExist) {
-		writeJSON(w, http.StatusOK, map[string]any{"exists": false, "targetPath": relativeTarget, "content": ""})
-		return
-	}
-	if err != nil || info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() || info.Size() > 1<<20 {
-		writeError(w, http.StatusBadRequest, "nfo_read_failed", "TV NFO is not a safe regular file")
-		return
-	}
-	content, err := os.ReadFile(target)
-	if err != nil {
-		writeError(w, http.StatusNotFound, "nfo_not_found", "TV NFO not found")
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"exists": true, "targetPath": relativeTarget, "content": string(content)})
+	data, exists, err := s.metadata.ReadTVNFO(target)
+	writeRawNFO(w, relativeTarget, data, exists, err)
 }
 
 func (s *server) tvSourceRoot(ctx context.Context, sourceID int64) (string, error) {
@@ -562,44 +643,6 @@ func seasonsFromEpisodes(episodes []library.TVEpisode) []int {
 		seasons = append(seasons, episode.SeasonNumber)
 	}
 	return seasons
-}
-
-func (s *server) previewTVNFOPlans(w http.ResponseWriter, r *http.Request) {
-	if _, ok := s.requireSession(w, r, true); !ok {
-		return
-	}
-	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
-	if err != nil || id < 1 {
-		writeError(w, http.StatusBadRequest, "invalid_show", "Invalid TV show id")
-		return
-	}
-	detail, err := s.library.TVShow(r.Context(), id)
-	if err != nil {
-		writeError(w, http.StatusNotFound, "show_not_found", "TV show not found")
-		return
-	}
-	metadata, err := s.metadata.TVRecord(r.Context(), id)
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "internal_error", "Unable to load TV metadata")
-		return
-	}
-	root, err := s.tvSourceRoot(r.Context(), detail.Show.SourceID)
-	if err != nil {
-		writeError(w, http.StatusNotFound, "source_not_found", "TV source not found")
-		return
-	}
-	if len(detail.Episodes) == 0 {
-		writeError(w, http.StatusBadRequest, "no_episodes", "No TV episodes are indexed")
-		return
-	}
-	inputs := tvNFOInputs(root, detail)
-	plans, err := s.metadata.PreviewTVNFO(r.Context(), metadata, inputs, detail.Writable)
-	if err != nil {
-		s.logger.Warn("TV NFO preview failed", "show_id", id, "error", err)
-		writeError(w, http.StatusBadRequest, "write_preview_failed", err.Error())
-		return
-	}
-	writeJSON(w, http.StatusCreated, map[string]any{"items": plans})
 }
 
 func tvNFOInputs(root string, detail library.TVShowDetail) []metadata.TVNFOInput {
@@ -623,33 +666,63 @@ func tvNFOInputs(root string, detail library.TVShowDetail) []metadata.TVNFOInput
 		seenMedia[episode.ID] = struct{}{}
 		inputs = append(inputs, metadata.TVNFOInput{MediaItemID: episode.ID, Kind: "episode", SeasonNumber: episode.SeasonNumber, EpisodeNumber: episode.EpisodeStart, TargetPath: strings.TrimSuffix(absolute, filepath.Ext(absolute)) + ".nfo"})
 	}
-	return inputs
-}
-
-func tvSeasonNFOInputs(root string, detail library.TVShowDetail, seasonNumber int) []metadata.TVNFOInput {
-	inputs := make([]metadata.TVNFOInput, 0)
-	seenMedia := make(map[int64]struct{})
-	for _, episode := range detail.Episodes {
-		if episode.SeasonNumber != seasonNumber {
-			continue
+	// Resolve ownership before narrowing a request to one season or episode.
+	owners := make(map[string]int, len(inputs))
+	for i, input := range inputs {
+		if owner, ok := owners[input.TargetPath]; ok {
+			inputs[owner].Shared = true
+			inputs[i].Shared = true
 		}
-		if len(inputs) == 0 {
-			inputs = append(inputs, metadata.TVNFOInput{MediaItemID: episode.ID, Kind: "season", SeasonNumber: seasonNumber, TargetPath: filepath.Join(filepath.Dir(filepath.Join(root, episode.RelativePath)), "season.nfo")})
-		}
-		if _, exists := seenMedia[episode.ID]; exists {
-			continue
-		}
-		seenMedia[episode.ID] = struct{}{}
-		inputs = append(inputs, tvEpisodeNFOInput(root, episode))
+		owners[input.TargetPath] = i
 	}
 	return inputs
 }
 
-func tvEpisodeNFOInput(root string, episode library.TVEpisode) metadata.TVNFOInput {
-	absolute := filepath.Join(root, episode.RelativePath)
-	return metadata.TVNFOInput{MediaItemID: episode.ID, Kind: "episode", SeasonNumber: episode.SeasonNumber, EpisodeNumber: episode.EpisodeStart, TargetPath: strings.TrimSuffix(absolute, filepath.Ext(absolute)) + ".nfo"}
+func tvSeasonNFOInputs(root string, detail library.TVShowDetail, seasonNumber int) []metadata.TVNFOInput {
+	var inputs []metadata.TVNFOInput
+	for _, input := range tvNFOInputs(root, detail) {
+		if input.Kind != "show" && input.SeasonNumber == seasonNumber {
+			inputs = append(inputs, input)
+		}
+	}
+	return inputs
 }
 
 func (s *server) deleteTVShow(w http.ResponseWriter, r *http.Request) {
 	s.deleteCatalog(w, r, s.library.DeleteTVShow)
+}
+
+func (s *server) getTVCandidateComparison(w http.ResponseWriter, r *http.Request) {
+	if _, ok := s.requireSession(w, r, false); !ok {
+		return
+	}
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil || id < 1 {
+		writeError(w, http.StatusBadRequest, "invalid_show", "Invalid TV show id")
+		return
+	}
+	show, err := s.library.TVShow(r.Context(), id)
+	if err != nil {
+		writeError(w, http.StatusNotFound, "show_not_found", "TV show not found")
+		return
+	}
+	query := strings.TrimSpace(r.URL.Query().Get("q"))
+	year := show.Show.YearHint
+	if raw := strings.TrimSpace(r.URL.Query().Get("year")); raw != "" {
+		value, parseErr := strconv.Atoi(raw)
+		if parseErr != nil {
+			writeError(w, http.StatusBadRequest, "invalid_year", "Invalid TV year")
+			return
+		}
+		year = &value
+	}
+	if query == "" {
+		query = show.Show.TitleHint
+	}
+	comparison, err := s.metadata.CompareTVCandidates(r.Context(), id, query, year)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "provider_unavailable", err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, comparison)
 }

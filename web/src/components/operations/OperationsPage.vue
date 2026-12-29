@@ -1,15 +1,32 @@
 <script setup lang="ts">
-import { onMounted, onUnmounted, shallowRef } from 'vue'
+import { computed, onMounted, onUnmounted, shallowRef } from 'vue'
 import AuditCenter from './AuditCenter.vue'
 import JobCenter from './JobCenter.vue'
+import ScanWorkPanel from './ScanWorkPanel.vue'
 import SystemStatusPanel from './SystemStatusPanel.vue'
 import { useOperations } from '@/composables/useOperations'
+import { router } from '@/router'
+import type { Job, ScanWorkItem } from '@/api/types'
 
 const props = defineProps<{ csrfToken: string; labels: Record<string, string> }>()
 const sections = ['jobCenter', 'auditCenter', 'systemStatus'] as const
 const activeSection = shallowRef<typeof sections[number]>('jobCenter')
 const actionError = shallowRef<string | null>(null)
 const operations = useOperations(() => props.csrfToken)
+const workContext = computed(() => {
+  const query = router.currentRoute.value.query
+  const scan = Number(query.scan)
+  if (!Number.isSafeInteger(scan) || scan < 1) return null
+  const source = Number(query.sourceId)
+  const work = Number(query.work)
+  return {
+    scanId: scan,
+    sourceId: Number.isSafeInteger(source) && source > 0 ? source : undefined,
+    changeType: query.changeType ? String(query.changeType) : undefined,
+    reason: query.reason ? String(query.reason) : undefined,
+    selectedItemId: Number.isSafeInteger(work) && work > 0 ? work : undefined,
+  }
+})
 
 async function runAction(action: () => Promise<void>) {
   actionError.value = null
@@ -20,11 +37,68 @@ async function runAction(action: () => Promise<void>) {
   }
 }
 
+function openWorkItems(payload: { job: Job; changeType?: string }) {
+  void router.push({ name: 'jobs', query: {
+    scan: String(payload.job.id),
+    ...(payload.job.sourceId ? { sourceId: String(payload.job.sourceId) } : {}),
+    ...(payload.changeType ? { changeType: payload.changeType } : {}),
+  } })
+}
+
+function updateWorkFilters(filters: { sourceId?: number; changeType?: string; reason?: string }) {
+  const current = workContext.value
+  if (!current) return
+  void router.replace({ name: 'jobs', query: {
+    scan: String(current.scanId),
+    ...(filters.sourceId ? { sourceId: String(filters.sourceId) } : {}),
+    ...(filters.changeType ? { changeType: filters.changeType } : {}),
+    ...(filters.reason ? { reason: filters.reason } : {}),
+  } })
+}
+
+function openWorkItem(item: ScanWorkItem) {
+	if (item.missing || (!item.mediaItemId && !item.showId)) {
+    void router.push({ name: 'jobs', query: {
+      scan: String(item.scanId),
+      ...(item.sourceId ? { sourceId: String(item.sourceId) } : {}),
+      ...(item.changeType ? { changeType: item.changeType } : {}),
+      ...(workContext.value?.reason ? { reason: workContext.value.reason } : {}),
+      work: String(item.id),
+    } })
+    return
+  }
+  const tab = item.nextAction === 'inspect_nfo' || item.nextAction === 'write_nfo' ? 'nfo' : item.nextAction === 'review_write' ? 'files' : 'overview'
+  const taskQuery = {
+    todo: String(item.id),
+    todoScan: String(item.scanId),
+    todoSource: String(item.sourceId),
+    todoChange: item.changeType,
+    ...(workContext.value?.reason ? { todoReason: workContext.value.reason } : {}),
+    tab,
+  }
+  if (item.showId) {
+    const query: Record<string, string> = { show: String(item.showId), ...taskQuery }
+    if (item.seasonNumber !== undefined) query.season = String(item.seasonNumber)
+    if (item.episodeId) query.episode = String(item.episodeId)
+    void router.push({ name: 'shows', query })
+    return
+  }
+  if (item.mediaItemId) {
+    void router.push({ name: 'movies', query: { movie: String(item.mediaItemId), ...taskQuery } })
+    return
+  }
+  void router.push({ name: 'settings', query: { section: 'sources', source: String(item.sourceId), maintenance: 'missing' } })
+}
+
+let unmounted = false
 onMounted(async () => {
   await operations.refreshAll()
-  operations.connect()
+  if (!unmounted) operations.connect()
 })
-onUnmounted(operations.disconnect)
+onUnmounted(() => {
+  unmounted = true
+  operations.disconnect()
+})
 </script>
 
 <template>
@@ -85,6 +159,19 @@ onUnmounted(operations.disconnect)
               :stream-state="operations.streamState.value"
               @cancel="runAction(() => operations.cancel($event))"
               @retry="runAction(() => operations.retry($event))"
+              @work-items="openWorkItems"
+            />
+            <ScanWorkPanel
+              v-if="workContext"
+              :scan-id="workContext.scanId"
+              :source-id="workContext.sourceId"
+              :change-type="workContext.changeType"
+              :reason="workContext.reason"
+              :selected-item-id="workContext.selectedItemId"
+              :csrf-token="props.csrfToken"
+              :labels="labels"
+              @update-filters="updateWorkFilters"
+              @open="openWorkItem"
             />
           </div>
 

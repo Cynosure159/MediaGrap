@@ -202,3 +202,24 @@ func TestResolvedParentWithinRootRejectsSymlinkEscape(t *testing.T) {
 		t.Fatal("expected a parent symlink escaping the source root to be rejected")
 	}
 }
+
+func TestAuditSidecarsFollowLongestVideoStem(t *testing.T) {
+	s, source, root, _ := scanBatchFixture(t, 0)
+	for _, name := range []string{"Film.mkv", "Film.ass", "Film.extended.mp4", "Film.extended.zh-Hans.srt", "Film.extended.nfo", "Film.sample.mkv", "Film.sample.nfo", "poster.jpg"} {
+		snapshotFixture(t, root, name)
+	}
+	for stem, want := range map[string][]string{
+		"Film.mkv":          {"Film.mkv", "Film.ass"},
+		"Film.extended.mp4": {"Film.extended.mp4", "Film.extended.nfo", "Film.extended.zh-Hans.srt"},
+	} {
+		got := s.auditFiles(t.Context(), MediaLocation{Item: MediaItem{SourceID: source.ID}, AbsolutePath: filepath.Join(root, stem)})
+		if len(got) != len(want) {
+			t.Fatalf("audit %q: %+v", stem, got)
+		}
+		for i, path := range want {
+			if got[i].RelativePath != path {
+				t.Errorf("audit %q: got %q, want %q", stem, got[i].RelativePath, path)
+			}
+		}
+	}
+}

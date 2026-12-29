@@ -262,6 +262,122 @@ func TestCancelRunningJobPropagatesContext(t *testing.T) {
 	}
 }
 
+func TestRunningCancellationObserverWaitsForHandlerExit(t *testing.T) {
+	s := newTestJobsService(t)
+	started := make(chan struct{})
+	job, err := s.Queue(t.Context(), "blocking_job", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.RegisterHandler("blocking_job", func(ctx context.Context, _ Job, _ func(int, string)) error {
+		close(started)
+		<-ctx.Done()
+		return ctx.Err()
+	})
+	observed := make(chan Job, 1)
+	s.SetTerminalObserver(func(_ context.Context, current Job) { observed <- current })
+	done := make(chan struct{})
+	go func() {
+		s.runOne(t.Context())
+		close(done)
+	}()
+	<-started
+	if _, err := s.Cancel(t.Context(), job.ID); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("cancelled handler did not exit")
+	}
+	select {
+	case current := <-observed:
+		if current.State != StateCancelled {
+			t.Fatalf("observer state %q, want %q", current.State, StateCancelled)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("running cancellation observer was not called")
+	}
+}
+
+func TestTerminalObserverCoversCancelledAndInterrupted(t *testing.T) {
+	for _, state := range []string{StateCancelled, StateInterrupted} {
+		t.Run(state, func(t *testing.T) {
+			s := newTestJobsService(t)
+			job, err := s.Queue(t.Context(), "write_job", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := s.db.Exec(`UPDATE jobs SET state='running' WHERE id=?`, job.ID); err != nil {
+				t.Fatal(err)
+			}
+			observed := make(chan Job, 1)
+			s.SetTerminalObserver(func(_ context.Context, current Job) { observed <- current })
+			if err := s.commitTerminal(t.Context(), job.ID, state, "stopped"); err != nil {
+				t.Fatal(err)
+			}
+			select {
+			case current := <-observed:
+				if current.State != state {
+					t.Fatalf("observer state %q, want %q", current.State, state)
+				}
+			case <-time.After(time.Second):
+				t.Fatal("terminal observer was not called")
+			}
+		})
+	}
+}
+
+func TestCancelNotifiesTerminalObserver(t *testing.T) {
+	s := newTestJobsService(t)
+	job, err := s.Queue(t.Context(), "write_job", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	observed := make(chan Job, 1)
+	s.SetTerminalObserver(func(_ context.Context, current Job) { observed <- current })
+	if _, err := s.Cancel(t.Context(), job.ID); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case current := <-observed:
+		if current.State != StateCancelled {
+			t.Fatalf("observer state %q, want %q", current.State, StateCancelled)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("cancel observer was not called")
+	}
+}
+
+func TestStartupRecoveryNotifiesInterruptedObserver(t *testing.T) {
+	s := newTestJobsService(t)
+	jobResult, err := s.db.Exec(`INSERT INTO jobs(kind,state) VALUES('write_job','running')`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	jobID, _ := jobResult.LastInsertId()
+	observed := make(chan Job, 1)
+	s.SetTerminalObserver(func(_ context.Context, current Job) { observed <- current })
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan struct{})
+	go func() {
+		s.RunWorker(ctx)
+		close(done)
+	}()
+	select {
+	case current := <-observed:
+		if current.ID != jobID || current.State != StateInterrupted {
+			t.Fatalf("observer saw %+v", current)
+		}
+	case <-time.After(time.Second):
+		cancel()
+		<-done
+		t.Fatal("startup recovery observer was not called")
+	}
+	cancel()
+	<-done
+}
+
 func TestTerminalOutboxRollbackAndRetryVersion(t *testing.T) {
 	s := newTestJobsService(t)
 	job, err := s.Queue(t.Context(), "scan", nil)
@@ -313,6 +429,69 @@ func TestTerminalOutboxRollbackAndRetryVersion(t *testing.T) {
 	}
 	if strings.Contains(body, "secret") || strings.Contains(body, "/host") {
 		t.Fatal("sensitive detail in outbox")
+	}
+}
+
+func TestSummaryProjectionFailureKeepsTerminalJob(t *testing.T) {
+	s := newTestJobsService(t)
+	ctx := t.Context()
+	result, err := s.db.Exec(`INSERT INTO sources(name,root_path) VALUES('Movies','/media')`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sourceID, _ := result.LastInsertId()
+	job, err := s.Queue(ctx, "scan", &sourceID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.db.Exec(`UPDATE jobs SET state='running',scan_added=1,scan_added_ids='[99]' WHERE id=?`, job.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.db.Exec(`INSERT INTO media_items(id,source_id,relative_path,title_hint,file_size,modified_at) VALUES(99,?,'Movie/Movie.mkv','Movie',1,'2026')`, sourceID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.db.Exec(`CREATE TRIGGER reject_summary BEFORE INSERT ON system_events WHEN NEW.event_type='library.summary' BEGIN SELECT RAISE(ABORT,'summary unavailable'); END`); err != nil {
+		t.Fatal(err)
+	}
+	if err = s.commitTerminal(ctx, job.ID, StateSucceeded, ""); err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.Get(ctx, job.ID)
+	if err != nil || got.State != StateSucceeded {
+		t.Fatalf("terminal job rolled back: %+v %v", got, err)
+	}
+	var base, summary int
+	if err = s.db.QueryRow(`SELECT COUNT(*) FROM system_events WHERE event_type='job.succeeded'`).Scan(&base); err != nil {
+		t.Fatal(err)
+	}
+	if err = s.db.QueryRow(`SELECT COUNT(*) FROM system_events WHERE event_type='library.summary'`).Scan(&summary); err != nil {
+		t.Fatal(err)
+	}
+	if base != 1 || summary != 0 {
+		t.Fatalf("events base=%d summary=%d", base, summary)
+	}
+}
+
+func TestTerminalObserverSeesCommittedWriteResult(t *testing.T) {
+	s := newTestJobsService(t)
+	ctx := t.Context()
+	var observed Job
+	s.SetTerminalObserver(func(ctx context.Context, job Job) {
+		current, err := s.Get(ctx, job.ID)
+		if err != nil {
+			t.Errorf("observer could not read committed job: %v", err)
+			return
+		}
+		observed = current
+	})
+	job, err := s.Queue(ctx, "write_job", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.RegisterHandler(job.Kind, func(context.Context, Job, func(int, string)) error { return errors.New("partial write") })
+	s.runOne(ctx)
+	if observed.ID != job.ID || observed.State != StateFailed {
+		t.Fatalf("observer saw %+v, want failed job %d", observed, job.ID)
 	}
 }
 

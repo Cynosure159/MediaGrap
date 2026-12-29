@@ -152,15 +152,19 @@ func (s *Service) Preview(ctx context.Context, p tokens.Token, kind string, in P
 		if err != nil {
 			return Plan{}, err
 		}
-		legacy, err := s.metadata.Preview(ctx, record, location.AbsolutePath, true)
+		content, err := metadata.MovieNFO(record)
 		if err != nil {
 			return Plan{}, err
 		}
-		target, err := filepath.Rel(rootPath, legacy.TargetPath)
+		path, err := s.metadata.MovieWriteTarget(ctx, in.MediaID, location.AbsolutePath)
 		if err != nil {
 			return Plan{}, err
 		}
-		ops = append(ops, operation{Kind: "write", Target: target, Content: legacy.Content})
+		target, err := filepath.Rel(rootPath, path)
+		if err != nil {
+			return Plan{}, err
+		}
+		ops = append(ops, operation{Kind: "write", Target: target, Content: content})
 	case "artwork":
 		if len(in.Selections) == 0 || len(in.Selections) > 20 {
 			return Plan{}, ErrInvalid
@@ -180,7 +184,7 @@ func (s *Service) Preview(ctx context.Context, p tokens.Token, kind string, in P
 		if len(in.Pattern) == 0 || len(in.Pattern) > 512 {
 			return Plan{}, ErrInvalid
 		}
-		legacy, err := s.library.PreviewRenamePlan(ctx, in.MediaID, in.Pattern)
+		legacy, err := s.library.AutomationRenameFiles(ctx, in.MediaID, in.Pattern)
 		if err != nil {
 			return Plan{}, err
 		}
@@ -188,7 +192,7 @@ func (s *Service) Preview(ctx context.Context, p tokens.Token, kind string, in P
 			return Plan{}, ErrConflict
 		}
 		for _, item := range legacy.Items {
-			if item.Operation == "rename_dir" || item.Operation == "keep" {
+			if item.Operation != "rename" {
 				continue
 			}
 			ops = append(ops, operation{Kind: "rename", Source: item.CurrentPath, Target: item.PlannedPath})

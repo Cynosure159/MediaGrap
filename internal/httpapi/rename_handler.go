@@ -2,8 +2,11 @@ package httpapi
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strconv"
+
+	"github.com/mediagrap/mediagrap/internal/jobs"
 )
 
 type renamePlanRequest struct {
@@ -93,12 +96,38 @@ func (s *server) applyRenamePlan(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	plan, err := s.library.GetRenamePlan(r.Context(), id)
+	if err != nil {
+		writeError(w, http.StatusNotFound, "not_found", "plan not found")
+		return
+	}
+	if plan.State != "previewed" || plan.HasConflicts {
+		writeError(w, http.StatusConflict, "rename_conflict", "Resolve conflicts and preview the rename again")
+		return
+	}
 	payload, _ := json.Marshal(map[string]string{"planId": id})
 	job, err := s.library.QueuePayload(r.Context(), "rename_execute", nil, payload)
+	if errors.Is(err, jobs.ErrRenameUnavailable) {
+		writeError(w, http.StatusConflict, "rename_conflict", "This rename is no longer available or already queued")
+		return
+	}
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "internal_error", err.Error())
 		return
 	}
 
 	writeJSON(w, http.StatusAccepted, job)
+}
+
+func (s *server) retryRenameIndex(w http.ResponseWriter, r *http.Request) {
+	if _, ok := s.requireSession(w, r, true); !ok {
+		return
+	}
+	plan, err := s.library.RetryRenameIndex(r.Context(), r.PathValue("id"))
+	if err != nil {
+		s.logger.Warn("rename index refresh retry failed", "plan_id", r.PathValue("id"), "error", err)
+		writeError(w, http.StatusConflict, "index_refresh_failed", "Rename files were already moved; the catalog index still needs updating")
+		return
+	}
+	writeJSON(w, http.StatusOK, plan)
 }

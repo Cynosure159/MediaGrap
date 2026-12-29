@@ -112,6 +112,31 @@ func TestDispatchCrashReplayAndSignature(t *testing.T) {
 		t.Fatal("secret leaked")
 	}
 }
+
+func TestLibrarySummarySubscriptionIsDispatchedOnce(t *testing.T) {
+	s, created := fixture(t)
+	err := s.Update(t.Context(), created.Endpoint.ID, Input{Name: created.Endpoint.Name, Enabled: true, EventTypes: []string{"library.summary"}, SourceIDs: created.Endpoint.SourceIDs, Version: created.Endpoint.Version})
+	if err != nil {
+		t.Fatal(err)
+	}
+	addEvent(t, s, "evt_summary", 1)
+	if _, err := s.db.Exec(`UPDATE system_events SET event_type='library.summary',aggregate_id='7' WHERE id='evt_summary'`); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Dispatch(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Dispatch(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	var count int
+	if err := s.db.QueryRow(`SELECT COUNT(*) FROM webhook_deliveries WHERE endpoint_id=? AND event_id=?`, created.Endpoint.ID, "evt_summary").Scan(&count); err != nil {
+		t.Fatal(err)
+	}
+	if count != 1 {
+		t.Fatalf("deliveries %d", count)
+	}
+}
 func TestFanoutRollsBackAndSourceIsolation(t *testing.T) {
 	s, _ := fixture(t)
 	addEvent(t, s, "evt_one", 1)

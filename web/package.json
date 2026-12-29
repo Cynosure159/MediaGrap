@@ -8,6 +8,12 @@
     "build": "vue-tsc --build && vite build",
     "preview": "vite preview",
     "test": "vitest run",
+    "test:nfo": "node --test e2e/movie-nfo.mjs e2e/tv-edit.mjs",
+    "test:rename": "node --test e2e/rename.mjs",
+    "test:source-discovery": "node --test e2e/source-discovery.mjs",
+    "test:scan-work": "node --test e2e/scan-work.mjs",
+    "test:tv-edit": "node --test e2e/tv-edit.mjs",
+    "test:versions": "node --test e2e/version-compare.mjs",
     "typecheck": "vue-tsc --build"
   },
   "dependencies": {
@@ -19,6 +25,7 @@
     "@vitejs/plugin-vue": "^6.0.0",
     "@vue/test-utils": "^2.4.6",
     "jsdom": "^28.0.0",
+    "playwright": "1.58.2",
     "typescript": "~5.9.3",
     "vite": "^7.0.0",
     "vite-plugin-pwa": "^1.2.0",

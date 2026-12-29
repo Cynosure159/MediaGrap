@@ -21,3 +21,22 @@ func TestRetryRejectsTVSeasonScrape(t *testing.T) {
 		}
 	}
 }
+
+func TestRetryRejectsRenameExecute(t *testing.T) {
+	s := newTestJobsService(t)
+	if _, err := s.db.Exec("INSERT INTO rename_plans(id,pattern) VALUES('fixture','Title')"); err != nil {
+		t.Fatal(err)
+	}
+	job, err := s.QueuePayload(t.Context(), "rename_execute", nil, []byte(`{"planId":"fixture"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, state := range []string{StateFailed, StateCancelled, StateInterrupted} {
+		if _, err := s.db.Exec("UPDATE jobs SET state=? WHERE id=?", state, job.ID); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.Retry(t.Context(), job.ID); err == nil {
+			t.Errorf("requeued %s rename", state)
+		}
+	}
+}

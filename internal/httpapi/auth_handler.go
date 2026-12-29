@@ -7,8 +7,9 @@ import (
 )
 
 type credentialsRequest struct {
-	Username string `json:"username"`
-	Password string `json:"password"`
+	Username       string `json:"username"`
+	Password       string `json:"password"`
+	BootstrapToken string `json:"bootstrapToken,omitempty"`
 }
 
 func (s *server) setupStatus(w http.ResponseWriter, r *http.Request) {
@@ -17,7 +18,15 @@ func (s *server) setupStatus(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "internal_error", "Unable to check setup status")
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]bool{"needsSetup": needs})
+	bootstrapRequired := false
+	if needs {
+		bootstrapRequired, err = s.auth.BootstrapRequired(r.Context())
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, "internal_error", "Unable to check setup credential")
+			return
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]bool{"needsSetup": needs, "bootstrapRequired": bootstrapRequired})
 }
 
 func (s *server) setup(w http.ResponseWriter, r *http.Request) {
@@ -25,7 +34,7 @@ func (s *server) setup(w http.ResponseWriter, r *http.Request) {
 	if !decodeJSON(w, r, &body) {
 		return
 	}
-	session, err := s.auth.Setup(r.Context(), body.Username, body.Password)
+	session, err := s.auth.Setup(r.Context(), body.Username, body.Password, body.BootstrapToken)
 	if err != nil {
 		writeError(w, http.StatusConflict, "setup_unavailable", err.Error())
 		return

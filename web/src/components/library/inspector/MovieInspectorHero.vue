@@ -78,7 +78,7 @@ const originalTitleLocked = computed(() => props.draft.lockedFields.includes('or
 
 const assetHealth = computed(() => {
   const sidecars = props.item.sidecars || []
-  const hasNfo = sidecars.some(s => s.kind === 'nfo')
+  const hasNfo = sidecars.some(s => s.kind === 'nfo' && s.valid !== false)
   const hasPoster = Boolean(resolvedPoster.value)
   const hasBackdrop = Boolean(props.backdropUrl)
   const hasLogo = sidecars.some(logoArtworkKind)
@@ -107,12 +107,12 @@ const assetHealth = computed(() => {
       <div class="title-cluster">
         <div class="title-field">
           <h1 v-if="!isEditing" class="main-title">{{ displayTitle }}</h1>
-          <input v-else v-model="draft.title" type="text" class="edit-title-input" :aria-label="labels.movieTitle" :placeholder="labels.titlePlaceholder" />
+          <input v-else :disabled="isSaving" v-model="draft.title" type="text" class="edit-title-input" :aria-label="labels.movieTitle" :placeholder="labels.titlePlaceholder" />
           <MovieFieldLock field="title" :field-label="labels.movieTitle || 'Title'" :locked-fields="draft.lockedFields" :disabled="!isEditing || locksDisabled" :labels="labels" @toggle="emit('toggleLock', $event)" />
         </div>
         <div v-if="isEditing || distinctOriginalTitle || originalTitleLocked" class="title-field">
           <p v-if="!isEditing" class="sub-title">{{ distinctOriginalTitle || (draft.originalTitle ? labels.movieOriginalTitle : '—') }}</p>
-          <input v-else v-model="draft.originalTitle" type="text" class="edit-subtitle-input" :aria-label="labels.movieOriginalTitle" :placeholder="labels.origTitlePlaceholder" />
+          <input v-else :disabled="isSaving" v-model="draft.originalTitle" type="text" class="edit-subtitle-input" :aria-label="labels.movieOriginalTitle" :placeholder="labels.origTitlePlaceholder" />
           <MovieFieldLock field="originalTitle" :field-label="labels.movieOriginalTitle || 'Original title'" :locked-fields="draft.lockedFields" :disabled="!isEditing || locksDisabled" :labels="labels" @toggle="emit('toggleLock', $event)" />
         </div>
       </div>
@@ -172,7 +172,7 @@ const assetHealth = computed(() => {
             :disabled="!isWritable || mutationsBlocked || isSaving"
             @click="emit('saveEdit')"
           >
-            {{ isSaving ? (labels.saving || '保存中...') : (labels.saveAndWriteNfo || '保存并写入 NFO') }}
+            {{ isSaving ? (labels.saving || '保存中...') : (labels.previewTvNfo || '预览写入') }}
           </button>
           <button
             type="button"

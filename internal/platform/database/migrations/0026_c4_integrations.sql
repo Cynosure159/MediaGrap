@@ -1,0 +1,3 @@
+ALTER TABLE jobs ADD COLUMN scan_added_ids TEXT NOT NULL DEFAULT '[]';
+ALTER TABLE jobs ADD COLUMN scan_restored_ids TEXT NOT NULL DEFAULT '[]';
+ALTER TABLE jobs ADD COLUMN scan_missing_ids TEXT NOT NULL DEFAULT '[]';

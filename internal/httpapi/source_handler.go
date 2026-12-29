@@ -70,8 +70,11 @@ func (s *server) sourceMaintenance(w http.ResponseWriter, r *http.Request) {
 }
 
 type sourceRequest struct {
-	Name     string `json:"name"`
-	RootPath string `json:"rootPath"`
+	Name            string                        `json:"name"`
+	RootPath        string                        `json:"rootPath"`
+	SourceType      string                        `json:"sourceType"`
+	RecognitionMode string                        `json:"recognitionMode"`
+	ExclusionRules  []library.SourceExclusionRule `json:"exclusionRules"`
 }
 
 func (s *server) updateSourcePolicy(w http.ResponseWriter, r *http.Request) {
@@ -117,12 +120,149 @@ func (s *server) createSource(w http.ResponseWriter, r *http.Request) {
 	if !decodeJSON(w, r, &body) {
 		return
 	}
-	source, err := s.library.CreateSource(r.Context(), body.Name, body.RootPath)
+	policy := library.SourceDiscoveryPolicy{SourceType: body.SourceType, RecognitionMode: body.RecognitionMode, ExclusionRules: body.ExclusionRules}
+	source, err := s.library.CreateSourceWithOptions(r.Context(), body.Name, body.RootPath, policy)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "invalid_source", err.Error())
 		return
 	}
 	writeJSON(w, http.StatusCreated, source)
+}
+
+func sourceIDFromPath(r *http.Request) (int64, error) {
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil || id <= 0 {
+		return 0, errors.New("invalid source id")
+	}
+	return id, nil
+}
+
+func (s *server) sourceDiscovery(w http.ResponseWriter, r *http.Request) {
+	if _, ok := s.requireSession(w, r, false); !ok {
+		return
+	}
+	id, err := sourceIDFromPath(r)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_source", err.Error())
+		return
+	}
+	items, err := s.library.ListTVDiscovery(r.Context(), id)
+	if err != nil {
+		if strings.Contains(err.Error(), "source not found") {
+			writeError(w, http.StatusNotFound, "source_not_found", "Media source not found")
+		} else {
+			writeError(w, http.StatusInternalServerError, "internal_error", "Unable to load TV discovery")
+		}
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"items": items})
+}
+
+func (s *server) updateSourceDiscovery(w http.ResponseWriter, r *http.Request) {
+	if _, ok := s.requireSession(w, r, true); !ok {
+		return
+	}
+	id, err := sourceIDFromPath(r)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_source", err.Error())
+		return
+	}
+	var body library.SourceDiscoveryPolicy
+	if !decodeJSON(w, r, &body) {
+		return
+	}
+	source, err := s.library.UpdateSourceDiscovery(r.Context(), id, body)
+	if err != nil {
+		status := http.StatusBadRequest
+		if strings.Contains(err.Error(), "not found") {
+			status = http.StatusNotFound
+		}
+		writeError(w, status, "invalid_source_discovery", err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, source)
+}
+
+type tvDiscoveryMutationRequest struct {
+	MediaItemIDs []int64 `json:"mediaItemIds"`
+	ShowPath     string  `json:"showPath"`
+	ShowTitle    string  `json:"showTitle"`
+	ShowYear     *int    `json:"showYear"`
+	SeasonNumber int     `json:"seasonNumber"`
+}
+
+func (s *server) confirmSourceDiscovery(w http.ResponseWriter, r *http.Request) {
+	if _, ok := s.requireSession(w, r, true); !ok {
+		return
+	}
+	id, err := sourceIDFromPath(r)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_source", err.Error())
+		return
+	}
+	var body tvDiscoveryMutationRequest
+	if !decodeJSON(w, r, &body) {
+		return
+	}
+	if len(body.MediaItemIDs) == 0 {
+		if strings.TrimSpace(body.ShowPath) == "" {
+			writeError(w, http.StatusBadRequest, "invalid_tv_assignment", "show path is required when confirming a season")
+			return
+		}
+		items, listErr := s.library.ListTVDiscovery(r.Context(), id)
+		if listErr != nil {
+			writeError(w, http.StatusNotFound, "source_not_found", "Media source not found")
+			return
+		}
+		for _, item := range items {
+			if item.State != "pending" || (body.ShowPath != "" && item.ShowPath != body.ShowPath) || item.SeasonNumber != body.SeasonNumber {
+				continue
+			}
+			body.MediaItemIDs = append(body.MediaItemIDs, item.MediaItemID)
+			if body.ShowTitle == "" {
+				body.ShowTitle = item.ShowTitle
+			}
+			if body.ShowPath == "" {
+				body.ShowPath = item.ShowPath
+			}
+		}
+	}
+	err = s.library.ConfirmTVDiscovery(r.Context(), id, body.MediaItemIDs, library.TVDiscoveryAssignment{ShowPath: body.ShowPath, ShowTitle: strings.TrimSpace(body.ShowTitle), ShowYear: body.ShowYear, SeasonNumber: body.SeasonNumber})
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_tv_assignment", err.Error())
+		return
+	}
+	items, err := s.library.ListTVDiscovery(r.Context(), id)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "internal_error", "Unable to load TV discovery")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"items": items})
+}
+
+func (s *server) revokeSourceDiscovery(w http.ResponseWriter, r *http.Request) {
+	if _, ok := s.requireSession(w, r, true); !ok {
+		return
+	}
+	id, err := sourceIDFromPath(r)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_source", err.Error())
+		return
+	}
+	var body tvDiscoveryMutationRequest
+	if !decodeJSON(w, r, &body) {
+		return
+	}
+	if err := s.library.RevokeTVDiscovery(r.Context(), id, body.MediaItemIDs); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_tv_assignment", err.Error())
+		return
+	}
+	items, err := s.library.ListTVDiscovery(r.Context(), id)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "internal_error", "Unable to load TV discovery")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"items": items})
 }
 
 func (s *server) deleteSource(w http.ResponseWriter, r *http.Request) {

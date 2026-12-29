@@ -1,10 +1,39 @@
 <script setup lang="ts">
+import { computed } from 'vue'
 import type { Job } from '@/api/types'
 const props = defineProps<{ job: Job; labels: Record<string, string> }>()
 const emit = defineEmits<{ cancel: [id: number] }>()
-function percent(job: Job): number {
-  if (!job.progressTotal) return job.state === 'succeeded' ? 100 : 0
-  return Math.min(100, Math.round((job.progressCurrent / job.progressTotal) * 100))
+
+const total = computed(() => props.job.progressTotal ?? 0)
+// Running and queued work without a known size is indeterminate; a zero-width
+// bar would falsely imply that nothing is happening.
+const indeterminate = computed(() =>
+  (props.job.state === 'running' || props.job.state === 'queued') && total.value === 0
+)
+const percent = computed(() => {
+  if (total.value === 0) return props.job.state === 'succeeded' ? 100 : 0
+  return Math.min(100, Math.round((props.job.progressCurrent / total.value) * 100))
+})
+const progressText = computed(() => {
+  const current = formatCount(props.job.progressCurrent)
+  if (indeterminate.value || total.value === 0) return countLabel('jobProcessedCount', '{count} processed', current)
+  return `${current} / ${formatCount(total.value)}`
+})
+const progressHeadline = computed(() =>
+  indeterminate.value ? (props.labels[`jobState_${props.job.state}`] || capitalize(props.job.state)) : `${percent.value}%`
+)
+
+function capitalize(value: string): string {
+  return value ? value.charAt(0).toUpperCase() + value.slice(1) : value
+}
+
+function formatCount(value: number): string {
+  return value.toLocaleString()
+}
+
+function countLabel(key: string, fallback: string, count: string): string {
+  const template = props.labels[key] || fallback
+  return template.includes('{count}') ? template.replace('{count}', count) : `${count} ${template}`
 }
 
 function jobLabel(kind = ''): string {
@@ -25,7 +54,7 @@ function jobLabel(kind = ''): string {
       <div class="job-top-actions">
         <span class="state-chip" :class="`state-chip--${job.state}`">
           <span class="spinner-sm" v-if="job.state === 'running'"></span>
-          {{ labels[`jobState_${job.state}`] || job.state }}
+          {{ labels[`jobState_${job.state}`] || capitalize(job.state) }}
         </span>
         <button
           class="btn btn-ghost btn-xs btn-cancel"
@@ -42,12 +71,22 @@ function jobLabel(kind = ''): string {
 
     <!-- Progress Bar -->
     <div class="progress-wrap">
-      <div class="progress-track">
-        <span :style="{ width: `${percent(job)}%` }"></span>
+      <div
+        class="progress-track"
+        :class="{ 'progress-track--indeterminate': indeterminate }"
+        role="progressbar"
+        :aria-label="jobLabel(job.kind)"
+        :aria-valuemin="indeterminate ? undefined : 0"
+        :aria-valuemax="indeterminate ? undefined : 100"
+        :aria-valuenow="indeterminate ? undefined : percent"
+        :aria-valuetext="progressText"
+      >
+        <span v-if="indeterminate" class="progress-indeterminate"></span>
+        <span v-else :style="{ width: `${percent}%` }"></span>
       </div>
       <div class="progress-meta font-code">
-        <span class="percent-val">{{ percent(job) }}%</span>
-        <span class="count-val">{{ job.progressCurrent }} / {{ job.progressTotal || '—' }}</span>
+        <span class="percent-val">{{ progressHeadline }}</span>
+        <span class="count-val">{{ progressText }}</span>
       </div>
     </div>
   </article>
@@ -165,6 +204,25 @@ function jobLabel(kind = ''): string {
   background: linear-gradient(90deg, var(--primary, #8083ff) 0%, var(--tertiary, #ffb95f) 100%);
   border-radius: 999px;
   transition: width 0.3s ease;
+}
+
+.progress-track--indeterminate span.progress-indeterminate {
+  width: 38%;
+  animation: indeterminate 1.4s ease-in-out infinite;
+  transition: none;
+}
+
+@keyframes indeterminate {
+  0% { transform: translateX(-100%); }
+  100% { transform: translateX(300%); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .progress-track--indeterminate span.progress-indeterminate {
+    width: 100%;
+    animation: none;
+    opacity: 0.45;
+  }
 }
 
 .progress-meta {

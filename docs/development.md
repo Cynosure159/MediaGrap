@@ -24,7 +24,7 @@ To point local dev at synthetic media directories, create an ignored `.env.local
 MEDIAGRAP_MEDIA_ROOTS=/absolute/path/to/synthetic/movies,/absolute/path/to/synthetic/shows
 ```
 
-Local state lives in `.local/config` and `.local/cache` (Git-ignored). Always test with temporary synthetic media, never real personal libraries or live credentials.
+Local state lives in `.local/config` and `.local/cache` (Git-ignored). For first-run setup, enter the one-time credential from `.local/config/setup-token` in the administrator form. Always test with temporary synthetic media, never real personal libraries or live credentials.
 
 To build a single local development binary (with embedded web UI):
 
@@ -65,10 +65,22 @@ git diff --check
 - If a local Node version's experimental Web Storage conflicts with jsdom, run `NODE_OPTIONS=--no-experimental-webstorage npm --prefix web run test`.
 - `make format` writes Go formatting changes; run it intentionally.
 
+CI also checks both embedded movie and TV inspectors in headless Chromium after `make check`. To run it locally with the locked web dependencies installed, use the following commands from the repository root. On Linux CI, add `--with-deps` to the browser install command for system libraries.
+
+```sh
+web/node_modules/.bin/playwright install --only-shell chromium
+make build
+npm --prefix web run test:nfo
+npm --prefix web run test:rename
+```
+
+Each test starts the development binary on loopback with an isolated SQLite database. The movie case checks the on-disk XML, cancellation, an external edit and a file-only retry after returning to the catalog. The TV case covers two synthetic shows, shared season targets, switching shows during a save, changing episodes during a preview, and reopening saved details. The rename cases exercise folder contents, stale previews, subtitle suffixes, multi-episode files and stable media IDs after rescanning. Together the suites check actual file contents at 1366, 360 and 390 px. Run as a non-root user to exercise read-only permissions. On macOS, use `TMPDIR=/private/tmp` when the default temporary directory contains a symlink and the relocation test rejects it.
+
 Useful targeted tests and synthetic benchmarks:
 
 ```sh
 go test ./internal/library -run 'TestCatalogSingleConnection|TestScan|TestRenamePlanIncrementalClassification' -count=1
+go test ./internal/library -run 'TestMovieCatalogUsesIndexedSidecarsWithoutDirectoryReads|TestMovieCatalogSearchIncludesRelativePath|TestTVShowDetailSharesOneSnapshotPerDirectory|TestTVShowListAndDetailIgnoreAiredDatesForMissingEpisodes' -count=1
 go test ./internal/httpapi -run 'TestReadiness|TestLiveness|TestSource|TestSession' -count=1
 go test ./internal/jobs -run TestConcurrentScanQueueAndRetry -count=1
 go test ./internal/library -run '^$' -bench '^BenchmarkScanReaders(NFO)?$' -benchtime=1x -count=3

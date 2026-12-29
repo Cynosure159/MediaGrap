@@ -15,6 +15,7 @@ const emit = defineEmits<{
   toggle: [showId: number]
   select: [selection: TVSelection]
   contextmenu: [event: MouseEvent, target: { kind: 'show'; show: TVShow } | { kind: 'episode'; show: TVShow; episode: TVEpisode }]
+  more: [event: MouseEvent, target: { kind: 'show'; show: TVShow } | { kind: 'episode'; show: TVShow; episode: TVEpisode }]
 }>()
 
 const seasons = computed(() => {
@@ -25,11 +26,30 @@ const seasons = computed(() => {
     grouped.set(episode.seasonNumber, episodes)
   }
   const metadata = props.detail?.metadata?.episodes ?? []
-  return Array.from(grouped, ([seasonNumber, episodes]) => ({
-    seasonNumber,
-    episodes,
-    missingEpisodes: findMissingAiredEpisodes(seasonNumber, episodes, metadata),
-  }))
+  const trackingSeasons = props.detail?.tracking?.seasons ?? []
+  const seasonNumbers = new Set<number>([...grouped.keys(), ...trackingSeasons.map(item => item.seasonNumber)])
+  return [...seasonNumbers].sort((a, b) => a - b).map(seasonNumber => {
+    const episodes = grouped.get(seasonNumber) ?? []
+    const tracking = trackingSeasons.find(item => item.seasonNumber === seasonNumber)
+    const missingEpisodes = tracking
+      ? tracking.episodes
+        .filter(item => item.status === 'missing_aired')
+        .map(item => ({
+          seasonNumber: item.seasonNumber,
+          episodeNumber: item.episodeNumber,
+          code: item.code || formatSeasonEpisodeCode(item.seasonNumber, item.episodeNumber),
+          title: item.title || item.code || formatSeasonEpisodeCode(item.seasonNumber, item.episodeNumber),
+          airDate: item.airDate,
+        }))
+      : findMissingAiredEpisodes(seasonNumber, episodes, metadata)
+    return {
+      seasonNumber,
+      episodes,
+      title: props.detail?.metadata.seasons?.find(item => item.seasonNumber === seasonNumber)?.title,
+      missingEpisodes,
+      trackingStatus: tracking?.status,
+    }
+  })
 })
 
 function episodeCode(episode: TVEpisode) {
@@ -97,21 +117,31 @@ function isEpisodeActive(seasonNumber: number, episodeId: number): boolean {
       </div>
 
       <!-- TV Show Info -->
-      <div class="row-info">
-        <button type="button" class="title-primary" :title="show.title || show.titleHint">
+      <button type="button" class="row-select row-info" :aria-current="isShowActive()" :aria-label="show.title || show.titleHint">
+        <span class="title-primary" :title="show.title || show.titleHint">
           {{ show.title || show.titleHint }}
-        </button>
-        <div v-if="show.relativePath !== (show.title || show.titleHint)" class="title-sub" :title="show.relativePath">
+        </span>
+        <span v-if="show.relativePath !== (show.title || show.titleHint)" class="title-sub" :title="show.relativePath">
           {{ show.relativePath }}
-        </div>
-        <div class="row-meta">
+        </span>
+        <span class="row-meta">
           <span class="year-txt font-code">{{ show.year ?? show.yearHint ?? '—' }}</span>
-          <div class="spec-pills-wrap">
+          <span class="spec-pills-wrap">
             <span class="spec-badge font-code">{{ show.seasonCount }} {{ labels.seasons || '季' }}</span>
             <span class="spec-badge font-code">{{ show.episodeCount }} {{ labels.episodes || '集' }}</span>
-          </div>
-        </div>
-      </div>
+          </span>
+        </span>
+      </button>
+      <button
+        type="button"
+        class="row-more-button"
+        :aria-label="labels.contextMore || 'More actions'"
+        :title="labels.contextMore || 'More actions'"
+        aria-haspopup="menu"
+        @click.stop="emit('more', $event, { kind: 'show', show })"
+      >
+        <span aria-hidden="true">⋯</span>
+      </button>
     </div>
 
     <!-- Tree Children (Smooth, borderless hierarchy with guideline) -->
@@ -125,7 +155,7 @@ function isEpisodeActive(seasonNumber: number, episodeId: number): boolean {
       <!-- Seasons & Episodes List -->
       <template v-else>
         <div
-          v-for="{ seasonNumber, episodes, missingEpisodes } in seasons"
+          v-for="{ seasonNumber, title, episodes, missingEpisodes, trackingStatus } in seasons"
           :key="seasonNumber"
           class="season-group"
         >
@@ -133,10 +163,11 @@ function isEpisodeActive(seasonNumber: number, episodeId: number): boolean {
           <button type="button"
             class="season-row"
             :class="{ 'season-row--active': isSeasonActive(seasonNumber) }"
+            :aria-current="isSeasonActive(seasonNumber)"
             @click="emit('select', { kind: 'season', showId: show.id, seasonNumber })"
           >
-            <span class="season-name font-code">
-              {{ (labels.seasonFormat || 'Season {n}').replace('{n}', String(seasonNumber)) }}
+            <span class="season-name font-code" :title="title">
+              {{ (labels.seasonFormat || 'Season {n}').replace('{n}', String(seasonNumber)) }}<template v-if="title && title !== labels.seasonFormat?.replace('{n}', String(seasonNumber))"> · {{ title }}</template>
             </span>
             <span class="season-counts">
               <span
@@ -146,13 +177,19 @@ function isEpisodeActive(seasonNumber: number, episodeId: number): boolean {
               >
                 {{ labels.missingEpisodes || 'Missing' }} {{ missingEpisodes.length }}
               </span>
+                <span
+                  v-if="trackingStatus && trackingStatus !== 'complete' && trackingStatus !== 'unknown' && !missingEpisodes.length"
+                  class="season-tracking-status font-code"
+                >
+                  {{ labels[`tvTrackingStatus_${trackingStatus}`] || trackingStatus }}
+                </span>
               <span class="season-ep-count font-code">{{ episodes.length }} {{ labels.episodes || '集' }}</span>
             </span>
           </button>
 
           <!-- Episode Rows -->
           <div class="episodes-list">
-            <button type="button"
+            <div
               v-for="episode in episodes"
               :key="episode.id"
               class="episode-row"
@@ -160,21 +197,28 @@ function isEpisodeActive(seasonNumber: number, episodeId: number): boolean {
               @click="emit('select', { kind: 'episode', showId: show.id, seasonNumber, episodeId: episode.id })"
               @contextmenu.prevent="emit('contextmenu', $event, { kind: 'episode', show, episode })"
             >
-              <!-- S01E01 Badge -->
-              <span class="episode-code font-code">{{ episodeCode(episode) }}</span>
-
-              <!-- Episode Title -->
-              <span class="episode-title" :title="episodeTitle(episode)">
-                {{ episodeTitle(episode) }}
-              </span>
-
-              <!-- Sidecar Dot Indicator -->
-              <span
-                class="dot"
-                :class="episode.sidecars.some(s => s.kind === 'nfo') ? 'dot-ok' : 'dot-off'"
-                :title="episode.sidecars.some(s => s.kind === 'nfo') ? (labels.nfoReady || 'NFO Complete') : (labels.nfoMissing || 'NFO Missing')"
-              ></span>
-            </button>
+              <button type="button" class="row-select" :aria-current="isEpisodeActive(seasonNumber, episode.id)">
+                <span class="episode-code font-code">{{ episodeCode(episode) }}</span>
+                <span class="episode-title" :title="episodeTitle(episode)">
+                  {{ episodeTitle(episode) }}
+                </span>
+                <span
+                  class="dot"
+                  :class="episode.sidecars.some(s => s.kind === 'nfo' && s.valid !== false) ? 'dot-ok' : 'dot-off'"
+                  :title="episode.sidecars.some(s => s.kind === 'nfo' && s.valid !== false) ? (labels.nfoReady || 'NFO Complete') : (labels.nfoMissing || 'NFO Missing')"
+                ></span>
+              </button>
+              <button
+                type="button"
+                class="row-more-button"
+                :aria-label="labels.contextMore || 'More actions'"
+                :title="labels.contextMore || 'More actions'"
+                aria-haspopup="menu"
+                @click.stop="emit('more', $event, { kind: 'episode', show, episode })"
+              >
+                <span aria-hidden="true">⋯</span>
+              </button>
+            </div>
 
             <!-- Read-only Missing Aired Episodes -->
             <div
@@ -195,9 +239,9 @@ function isEpisodeActive(seasonNumber: number, episodeId: number): boolean {
 </template>
 
 <style scoped>
-:where(button.title-primary, button.season-row, button.episode-row) { font-family: inherit; text-align: start; background-color: transparent; border: 0; cursor: pointer; }
+:where(.row-select, .season-row) { font-family: inherit; text-align: start; background-color: transparent; border: 0; cursor: pointer; }
 .season-row, .episode-row { width: 100%; }
-button.title-primary { padding: 0; max-width: 100%; }
+.season-tracking-status { color: var(--outline, #aeb4d4); }
 
 .tv-tree-node {
   display: flex;
@@ -282,12 +326,39 @@ button.title-primary { padding: 0; max-width: 100%; }
   height: 100%;
 }
 
-.row-info {
+.row-select {
   flex: 1;
   min-width: 0;
   display: flex;
+  padding: 0;
+}
+
+.row-info {
   flex-direction: column;
+  justify-content: center;
   gap: 2px;
+}
+
+.row-more-button {
+  display: none;
+  flex: 0 0 44px;
+  width: 44px;
+  height: 44px;
+  align-items: center;
+  justify-content: center;
+  border: 0;
+  border-radius: var(--radius-sm, 0.25rem);
+  background: transparent;
+  color: var(--on-surface-variant, #c7c4d7);
+  font-size: 22px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.row-more-button:hover,
+.row-more-button:focus-visible {
+  background: var(--surface-container-high, #23293c);
+  color: var(--on-surface, #dce1fb);
 }
 
 .title-primary {
@@ -391,6 +462,9 @@ button.title-primary { padding: 0; max-width: 100%; }
 }
 
 .season-name {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
   font-size: 11px;
   font-weight: 700;
   color: var(--on-surface, #dce1fb);
@@ -459,6 +533,11 @@ button.title-primary { padding: 0; max-width: 100%; }
   user-select: none;
 }
 
+.episode-row .row-select {
+  align-items: center;
+  gap: 8px;
+}
+
 .episode-row:hover {
   background: var(--surface-container-high);
 }
@@ -508,6 +587,13 @@ button.title-primary { padding: 0; max-width: 100%; }
 
 .dot-off {
   background: var(--outline-variant, #464554);
+}
+
+@media (max-width: 768px) {
+  .row-more-button { display: flex; }
+  .tree-chevron-btn { width: 44px; height: 44px; }
+  .row-select, .season-row { min-height: 44px; }
+  .episode-row:not(.episode-row--missing) { padding-block: 0; }
 }
 
 </style>

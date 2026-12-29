@@ -44,7 +44,18 @@ func Stats(db *sql.DB) PoolStats {
 }
 
 func Open(path string) (*sql.DB, error) {
-	dsn := "file:" + filepath.ToSlash(path) + "?_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)&_pragma=journal_mode(WAL)"
+	return open(path, "?_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)&_pragma=journal_mode(WAL)")
+}
+
+// OpenReadOnly opens a SQLite database without changing journal mode or
+// checkpointing its WAL. Backup inspection uses this for a copied snapshot so
+// the source database files remain exactly as they were found.
+func OpenReadOnly(path string) (*sql.DB, error) {
+	return open(path, "?mode=ro&_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)")
+}
+
+func open(path, query string) (*sql.DB, error) {
+	dsn := "file:" + filepath.ToSlash(path) + query
 	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return nil, fmt.Errorf("open sqlite database: %w", err)

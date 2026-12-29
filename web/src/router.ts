@@ -7,10 +7,11 @@ import {
 import LibraryRouteView from '@/components/library/LibraryRouteView.vue'
 import OperationsRouteView from '@/components/operations/OperationsRouteView.vue'
 import SettingsRouteView from '@/components/settings/SettingsRouteView.vue'
-import type { TVSelection } from '@/api/library'
+import type { CatalogOptions, TVSelection } from '@/api/library'
 
 export type MainSection = 'movies' | 'shows' | 'jobs' | 'settings'
 export type InspectorTab = 'overview' | 'artwork' | 'cast' | 'nfo' | 'files'
+export type CatalogRouteState = CatalogOptions & { query?: string }
 
 const inspectorTabs: readonly InspectorTab[] = ['overview', 'artwork', 'cast', 'nfo', 'files']
 type Query = LocationQuery | LocationQueryRaw
@@ -59,16 +60,37 @@ function addTab(query: LocationQueryRaw, tab: InspectorTab): LocationQueryRaw {
   return query
 }
 
-export function movieRouteQuery(movieId: number | null, tab: InspectorTab = 'overview'): LocationQueryRaw {
-  if (movieId === null) return {}
-  return addTab({ movie: String(movieId) }, tab)
+function addCatalogState(query: LocationQueryRaw, state?: CatalogRouteState): LocationQueryRaw {
+  const value = state?.query?.trim()
+  if (value) query.q = value
+  if (state?.filter && state.filter !== 'all') query.filter = state.filter
+  if (state?.sort && state.sort !== 'title') query.sort = state.sort
+  return query
 }
 
-export function tvRouteQuery(selection: TVSelection | null, tab: InspectorTab = 'overview'): LocationQueryRaw {
-  if (!selection) return {}
-  const query: LocationQueryRaw = { show: String(selection.showId) }
+export function parseCatalogRouteState(query: Query): CatalogRouteState {
+  const state: CatalogRouteState = {}
+  const value = queryValue(query, 'q')?.trim()
+  if (value) state.query = value
+  const filter = queryValue(query, 'filter')?.trim()
+  if (filter) state.filter = filter
+  const sort = queryValue(query, 'sort')?.trim()
+  if (sort) state.sort = sort
+  return state
+}
+
+export function movieRouteQuery(movieId: number | null, tab: InspectorTab = 'overview', state?: CatalogRouteState): LocationQueryRaw {
+  const query: LocationQueryRaw = movieId === null ? {} : { movie: String(movieId) }
+  addCatalogState(query, state)
+  return movieId === null ? query : addTab(query, tab)
+}
+
+export function tvRouteQuery(selection: TVSelection | null, tab: InspectorTab = 'overview', state?: CatalogRouteState): LocationQueryRaw {
+  const query: LocationQueryRaw = selection ? { show: String(selection.showId) } : {}
+  if (!selection) return addCatalogState(query, state)
   if (selection.kind === 'season' || selection.kind === 'episode') query.season = String(selection.seasonNumber)
   if (selection.kind === 'episode') query.episode = String(selection.episodeId)
+  addCatalogState(query, state)
   return addTab(query, tab)
 }
 

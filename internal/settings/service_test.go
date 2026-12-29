@@ -28,6 +28,50 @@ func TestUpdateHidesAPIKeyAndPersistsLanguage(t *testing.T) {
 	}
 }
 
+func TestJellyfinSettingsAreValidatedAndRedacted(t *testing.T) {
+	if err := validateJellyfin(true, "https://jellyfin.example?view=all", "local-test-key"); err == nil {
+		t.Fatal("Jellyfin URL with a query was accepted")
+	}
+	db, err := database.Open(t.TempDir() + "/mediagrap.db")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if err := database.Migrate(t.Context(), db); err != nil {
+		t.Fatal(err)
+	}
+	service := NewService(db, Defaults{MediaRoots: []string{"/media"}})
+	enabled := true
+	if _, err := service.Update(t.Context(), Update{JellyfinEnabled: &enabled}); err == nil {
+		t.Fatal("enabled Jellyfin without credentials")
+	}
+	saved, err := service.Update(t.Context(), Update{JellyfinEnabled: &enabled, JellyfinURL: "https://jellyfin.example/", JellyfinAPIKey: "local-test-key"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !saved.JellyfinEnabled || saved.JellyfinURL != "https://jellyfin.example" || saved.JellyfinAPIKey != "local-test-key" {
+		t.Fatalf("unexpected saved snapshot: %+v", saved)
+	}
+	view, err := service.View(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !view.JellyfinEnabled || view.JellyfinURL != "https://jellyfin.example" || !view.JellyfinAPIKeyConfigured {
+		t.Fatalf("unexpected Jellyfin view: %+v", view)
+	}
+	disabled := false
+	if _, err := service.Update(t.Context(), Update{JellyfinEnabled: &disabled, ClearJellyfinAPIKey: true}); err != nil {
+		t.Fatal(err)
+	}
+	view, err = service.View(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if view.JellyfinEnabled || view.JellyfinAPIKeyConfigured {
+		t.Fatalf("Jellyfin secret or enabled state remained: %+v", view)
+	}
+}
+
 func TestUpdatePersistsNetworkAndPerUserPreferences(t *testing.T) {
 	db, err := database.Open(t.TempDir() + "/mediagrap.db")
 	if err != nil {

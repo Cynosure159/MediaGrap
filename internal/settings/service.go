@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/url"
 	"regexp"
+	"strconv"
 	"strings"
 )
 
@@ -21,6 +22,9 @@ type Defaults struct {
 	OutboundProxy          string
 	NoProxy                string
 	MediaRoots             []string
+	JellyfinEnabled        bool
+	JellyfinURL            string
+	JellyfinAPIKey         string
 }
 
 type Snapshot struct {
@@ -34,6 +38,9 @@ type Snapshot struct {
 	OutboundProxy          string
 	NoProxy                string
 	MediaRoots             []string
+	JellyfinEnabled        bool
+	JellyfinURL            string
+	JellyfinAPIKey         string
 }
 
 type View struct {
@@ -49,6 +56,9 @@ type View struct {
 	Theme                            string   `json:"theme"`
 	Locale                           string   `json:"locale"`
 	MediaRoots                       []string `json:"mediaRoots"`
+	JellyfinEnabled                  bool     `json:"jellyfinEnabled"`
+	JellyfinURL                      string   `json:"jellyfinUrl"`
+	JellyfinAPIKeyConfigured         bool     `json:"jellyfinApiKeyConfigured"`
 }
 
 type Update struct {
@@ -68,6 +78,10 @@ type Update struct {
 	ClearNoProxy                bool    `json:"clearNoProxy"`
 	Theme                       string  `json:"theme"`
 	Locale                      string  `json:"locale"`
+	JellyfinEnabled             *bool   `json:"jellyfinEnabled"`
+	JellyfinURL                 string  `json:"jellyfinUrl"`
+	JellyfinAPIKey              string  `json:"jellyfinApiKey"`
+	ClearJellyfinAPIKey         bool    `json:"clearJellyfinApiKey"`
 }
 
 type Service struct {
@@ -87,7 +101,7 @@ func NewService(db *sql.DB, defaults Defaults) *Service {
 
 func (s *Service) Current(ctx context.Context) (Snapshot, error) {
 	values := map[string]string{}
-	rows, err := s.db.QueryContext(ctx, `SELECT key, value FROM application_settings WHERE key IN ('tmdb_api_key', 'fanart_tv_api_key', 'fanart_tv_personal_api_key', 'tmdb_language', 'fallback_language', 'outbound_proxy', 'no_proxy', 'movie_rename_pattern', 'tv_rename_pattern')`)
+	rows, err := s.db.QueryContext(ctx, `SELECT key, value FROM application_settings WHERE key IN ('tmdb_api_key', 'fanart_tv_api_key', 'fanart_tv_personal_api_key', 'tmdb_language', 'fallback_language', 'outbound_proxy', 'no_proxy', 'movie_rename_pattern', 'tv_rename_pattern', 'jellyfin_enabled', 'jellyfin_url', 'jellyfin_api_key')`)
 	if err != nil {
 		return Snapshot{}, err
 	}
@@ -102,6 +116,7 @@ func (s *Service) Current(ctx context.Context) (Snapshot, error) {
 	if err := rows.Err(); err != nil {
 		return Snapshot{}, err
 	}
+	jellyfinEnabled, _ := strconv.ParseBool(valueOrDefault(values, "jellyfin_enabled", strconv.FormatBool(s.defaults.JellyfinEnabled)))
 	return Snapshot{
 		MovieRenamePattern:     valueOrDefault(values, "movie_rename_pattern", DefaultMovieRenamePattern),
 		TVRenamePattern:        valueOrDefault(values, "tv_rename_pattern", DefaultTVRenamePattern),
@@ -113,6 +128,9 @@ func (s *Service) Current(ctx context.Context) (Snapshot, error) {
 		OutboundProxy:          valueOrDefault(values, "outbound_proxy", s.defaults.OutboundProxy),
 		NoProxy:                valueOrDefault(values, "no_proxy", s.defaults.NoProxy),
 		MediaRoots:             append([]string(nil), s.defaults.MediaRoots...),
+		JellyfinEnabled:        jellyfinEnabled,
+		JellyfinURL:            valueOrDefault(values, "jellyfin_url", s.defaults.JellyfinURL),
+		JellyfinAPIKey:         valueOrDefault(values, "jellyfin_api_key", s.defaults.JellyfinAPIKey),
 	}, nil
 }
 
@@ -121,7 +139,7 @@ func (s *Service) View(ctx context.Context, userID ...int64) (View, error) {
 	if err != nil {
 		return View{}, err
 	}
-	view := View{MovieRenamePattern: current.MovieRenamePattern, TVRenamePattern: current.TVRenamePattern, TMDbAPIKeyConfigured: current.TMDbAPIKey != "", FanartTVAPIKeyConfigured: current.FanartTVAPIKey != "", FanartTVPersonalAPIKeyConfigured: current.FanartTVPersonalAPIKey != "", OutboundProxyConfigured: current.OutboundProxy != "", NoProxyConfigured: current.NoProxy != "", TMDbLanguage: current.TMDbLanguage, FallbackLanguage: current.FallbackLanguage, Theme: "dark", Locale: "en", MediaRoots: current.MediaRoots}
+	view := View{MovieRenamePattern: current.MovieRenamePattern, TVRenamePattern: current.TVRenamePattern, TMDbAPIKeyConfigured: current.TMDbAPIKey != "", FanartTVAPIKeyConfigured: current.FanartTVAPIKey != "", FanartTVPersonalAPIKeyConfigured: current.FanartTVPersonalAPIKey != "", OutboundProxyConfigured: current.OutboundProxy != "", NoProxyConfigured: current.NoProxy != "", TMDbLanguage: current.TMDbLanguage, FallbackLanguage: current.FallbackLanguage, Theme: "dark", Locale: "en", MediaRoots: current.MediaRoots, JellyfinEnabled: current.JellyfinEnabled, JellyfinURL: current.JellyfinURL, JellyfinAPIKeyConfigured: current.JellyfinAPIKey != ""}
 	if len(userID) > 0 && userID[0] > 0 {
 		_ = s.db.QueryRowContext(ctx, `SELECT theme, locale FROM user_preferences WHERE user_id=?`, userID[0]).Scan(&view.Theme, &view.Locale)
 	}
@@ -176,6 +194,20 @@ func (s *Service) Update(ctx context.Context, update Update, userID ...int64) (S
 	if err := validateNoProxy(current.NoProxy); err != nil {
 		return Snapshot{}, err
 	}
+	if value := strings.TrimSpace(update.JellyfinURL); value != "" {
+		current.JellyfinURL = strings.TrimRight(value, "/")
+	}
+	if update.ClearJellyfinAPIKey {
+		current.JellyfinAPIKey = ""
+	} else if value := strings.TrimSpace(update.JellyfinAPIKey); value != "" {
+		current.JellyfinAPIKey = value
+	}
+	if update.JellyfinEnabled != nil {
+		current.JellyfinEnabled = *update.JellyfinEnabled
+	}
+	if err := validateJellyfin(current.JellyfinEnabled, current.JellyfinURL, current.JellyfinAPIKey); err != nil {
+		return Snapshot{}, err
+	}
 	for _, pattern := range []struct {
 		input  *string
 		target *string
@@ -204,7 +236,7 @@ func (s *Service) Update(ctx context.Context, update Update, userID ...int64) (S
 		return Snapshot{}, err
 	}
 	defer transaction.Rollback()
-	for key, value := range map[string]string{"movie_rename_pattern": current.MovieRenamePattern, "tv_rename_pattern": current.TVRenamePattern, "tmdb_api_key": current.TMDbAPIKey, "fanart_tv_api_key": current.FanartTVAPIKey, "fanart_tv_personal_api_key": current.FanartTVPersonalAPIKey, "tmdb_language": current.TMDbLanguage, "fallback_language": current.FallbackLanguage, "outbound_proxy": current.OutboundProxy, "no_proxy": current.NoProxy} {
+	for key, value := range map[string]string{"movie_rename_pattern": current.MovieRenamePattern, "tv_rename_pattern": current.TVRenamePattern, "tmdb_api_key": current.TMDbAPIKey, "fanart_tv_api_key": current.FanartTVAPIKey, "fanart_tv_personal_api_key": current.FanartTVPersonalAPIKey, "tmdb_language": current.TMDbLanguage, "fallback_language": current.FallbackLanguage, "outbound_proxy": current.OutboundProxy, "no_proxy": current.NoProxy, "jellyfin_enabled": strconv.FormatBool(current.JellyfinEnabled), "jellyfin_url": current.JellyfinURL, "jellyfin_api_key": current.JellyfinAPIKey} {
 		if _, err := transaction.ExecContext(ctx, `INSERT INTO application_settings(key, value, updated_at) VALUES(?, ?, CURRENT_TIMESTAMP) ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at`, key, value); err != nil {
 			return Snapshot{}, fmt.Errorf("save setting: %w", err)
 		}
@@ -255,6 +287,20 @@ func validateNoProxy(value string) error {
 		if strings.ContainsAny(entry, "/?#@") {
 			return errors.New("NO_PROXY entries must be hostnames, domains, IP addresses, or host:port values")
 		}
+	}
+	return nil
+}
+
+func validateJellyfin(enabled bool, rawURL, apiKey string) error {
+	if !enabled {
+		return nil
+	}
+	if strings.TrimSpace(rawURL) == "" || strings.TrimSpace(apiKey) == "" {
+		return errors.New("enable Jellyfin only after setting its URL and API key")
+	}
+	parsed, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil || parsed.Hostname() == "" || parsed.User != nil || parsed.Fragment != "" || parsed.RawQuery != "" || (parsed.Scheme != "http" && parsed.Scheme != "https") {
+		return errors.New("Jellyfin URL must be an HTTP or HTTPS URL without credentials or fragments")
 	}
 	return nil
 }
