@@ -1026,6 +1026,7 @@ func (s *Service) loadIndexedSidecars(ctx context.Context, items []MediaItem) er
 	for i, item := range items {
 		placeholders[i] = "?"
 		args[i] = item.ID
+		byID[item.ID] = []Sidecar{}
 	}
 	rows, err := s.db.QueryContext(ctx, `SELECT media_item_id, relative_path, kind, valid FROM sidecar_assets WHERE media_item_id IN (`+strings.Join(placeholders, ",")+`) ORDER BY media_item_id, relative_path`, args...)
 	if err != nil {

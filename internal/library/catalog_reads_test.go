@@ -95,6 +95,9 @@ func TestMovieCatalogSearchIncludesRelativePath(t *testing.T) {
 		if page.Total != 1 || len(page.Items) != 1 || page.Items[0].RelativePath != relative {
 			t.Fatalf("query %q returned %+v", query, page)
 		}
+		if page.Items[0].Sidecars == nil || len(page.Items[0].Sidecars) != 0 {
+			t.Fatal("movie without sidecars must return an empty array")
+		}
 	}
 }
 
