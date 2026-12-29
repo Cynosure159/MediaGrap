@@ -19,10 +19,11 @@ const movies = Array.from({ length: 500 }, (_, i) => ({
 describe("MediaCatalog", () => {
   it("applies missing asset shortcuts to the catalog query", async () => {
     const wrapper = mount(MediaCatalog, { props: {
-      items: [{ ...movies[0]!, posterUrl: "" }], selectedId: null, activeJob: undefined,
+      items: [{ ...movies[0]!, posterUrl: "", sidecars: [{ kind: "nfo", relativePath: "Movie0.nfo", valid: false }] }], selectedId: null, activeJob: undefined,
       labels: { posterMissing: "Missing poster", nfoMissing: "Missing NFO", filterAll: "All" },
     } });
     expect(wrapper.get(".missing-poster").text()).toBe("Missing poster");
+    expect(wrapper.get(".status-dots .dot").attributes("title")).toBe("Missing NFO");
     const filters = wrapper.findAll(".catalog-quick-filters button");
     await filters[1]!.trigger("click");
     expect(wrapper.emitted("search")?.at(-1)).toEqual(["", { filter: "poster_missing", sort: "title" }]);

@@ -126,4 +126,9 @@ function clear() {
   padding: 1px 4px;
   line-height: 1;
 }
+
+@media (max-width: 768px) {
+  .search-input { height: 44px; padding-right: 48px; }
+  .clear-btn { width: 44px; height: 44px; right: 2px; }
+}
 </style>

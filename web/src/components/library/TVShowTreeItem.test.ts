@@ -21,7 +21,7 @@ describe('TVShowTreeItem tracking coverage', () => {
         detail: {
           show: { id: 1, sourceId: 1, relativePath: 'Show', titleHint: 'Show', yearHint: null, seasonCount: 1, episodeCount: 3 },
           episodes: [
-            { id: 1, sourceId: 1, relativePath: 'Show/S01E01-E02.mkv', titleHint: 'One', yearHint: null, fileSize: 1, modifiedAt: '', sidecars: [], seasonNumber: 1, episodeStart: 1, episodeEnd: 2 },
+            { id: 1, sourceId: 1, relativePath: 'Show/S01E01-E02.mkv', titleHint: 'One', yearHint: null, fileSize: 1, modifiedAt: '', sidecars: [{ relativePath: 'Show/S01E01-E02.nfo', kind: 'nfo', valid: false }], seasonNumber: 1, episodeStart: 1, episodeEnd: 2 },
             { id: 2, sourceId: 1, relativePath: 'Show/S01E04.mkv', titleHint: 'Four', yearHint: null, fileSize: 1, modifiedAt: '', sidecars: [], seasonNumber: 1, episodeStart: 4, episodeEnd: 4 },
           ],
           artwork: [],
@@ -45,7 +45,10 @@ describe('TVShowTreeItem tracking coverage', () => {
         },
       },
     })
+    expect(wrapper.get('.episode-row .dot').classes()).toContain('dot-off')
     expect(wrapper.text()).toContain('S01E03')
     expect(wrapper.text()).not.toContain('S01E05')
+    expect(wrapper.findAll('.episode-row .row-more-button')).toHaveLength(2)
+    expect(wrapper.get('.episode-row--missing').find('button').exists()).toBe(false)
   })
 })

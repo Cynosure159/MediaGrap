@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/mediagrap/mediagrap/internal/platform/database"
@@ -138,6 +139,15 @@ func TestTVShowDetailSharesOneSnapshotPerDirectory(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		if episode == 1 {
+			nfo := strings.TrimSuffix(relative, ".mkv") + ".nfo"
+			if err := os.WriteFile(filepath.Join(root, nfo), []byte("<broken"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := dbFile.ExecContext(t.Context(), `INSERT INTO sidecar_assets(media_item_id,relative_path,kind,valid) VALUES(?,?,'nfo',0)`, mediaID, nfo); err != nil {
+				t.Fatal(err)
+			}
+		}
 		if _, err := dbFile.ExecContext(t.Context(), `INSERT INTO tv_episodes(media_item_id,show_id,season_id,season_number,episode_start,episode_end,title_hint) VALUES(?,?,?,?,?,?,?)`, mediaID, showID, seasonID, 1, episode, episode, fmt.Sprintf("Episode %03d", episode)); err != nil {
 			t.Fatal(err)
 		}
@@ -154,6 +164,9 @@ func TestTVShowDetailSharesOneSnapshotPerDirectory(t *testing.T) {
 	}
 	if len(detail.Episodes) != 120 {
 		t.Fatalf("episode count=%d", len(detail.Episodes))
+	}
+	if files := detail.Episodes[0].Sidecars; len(files) != 1 || files[0].Valid == nil || *files[0].Valid {
+		t.Fatalf("invalid episode NFO lost its indexed state: %+v", files)
 	}
 	wantReads := map[string]int{
 		filepath.Join(root, showRelative):   1,

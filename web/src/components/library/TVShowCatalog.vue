@@ -210,8 +210,9 @@ function onListKeydown(event: KeyboardEvent) {
   event.preventDefault()
   const next = rows[nextIndex]
   if (!next) return
-  next.focus()
-  next.click()
+  const button = next.querySelector<HTMLButtonElement>('.row-select') ?? next
+  button.focus()
+  button.click()
 }
 
 watch(() => props.items, async () => {
@@ -647,5 +648,10 @@ function handleContextAction(actionId: string) {
   text-align: center;
   color: var(--outline, #908fa0);
   font-size: 13px;
+}
+
+@media (max-width: 768px) {
+  .icon-action-btn { width: 44px; height: 44px; }
+  .popover-item { min-height: 44px; }
 }
 </style>

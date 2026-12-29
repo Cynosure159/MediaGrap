@@ -75,8 +75,11 @@ function submitSearch() {
   emit('search', query.value, { filter: filterMode.value, sort: sortMode.value })
 }
 
-function hasSidecar(item: MediaItem, kind: string): boolean {
-  return item.sidecars.some(s => s.kind === kind || s.relativePath.toLowerCase().includes(kind))
+function hasSidecar(item: MediaItem, kind: 'nfo' | 'fanart'): boolean {
+  return item.sidecars.some(s => {
+    if (s.valid === false) return false
+    return s.kind === kind || (kind === 'fanart' && s.relativePath.toLowerCase().includes(kind))
+  })
 }
 
 function hasLocalPoster(item: MediaItem): boolean {

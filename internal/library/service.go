@@ -828,16 +828,47 @@ func (s *Service) TVShow(ctx context.Context, id int64) (TVShowDetail, error) {
 	root := s.sourceRoot(ctx, show.SourceID)
 	detail.WriteBlocked = s.sourceWriteBlocked(ctx, show.SourceID)
 	detail.Writable = !detail.WriteBlocked && isWritable(root)
+	invalid, err := s.invalidEpisodeSidecars(ctx, id)
+	if err != nil {
+		return TVShowDetail{}, err
+	}
 	snapshots := newDirectorySnapshotCache(ctx, s.readDirectory)
 	for i := range detail.Episodes {
 		directory := filepath.Dir(filepath.Join(root, detail.Episodes[i].RelativePath))
 		snapshot, snapshotErr := snapshots.snapshot(directory)
-		if snapshotErr == nil {
-			detail.Episodes[i].Sidecars = snapshot.sidecars(root, detail.Episodes[i].RelativePath)
+		if snapshotErr != nil {
+			detail.Episodes[i].Sidecars = []Sidecar{}
+			continue
 		}
+		assets := snapshot.sidecars(root, detail.Episodes[i].RelativePath)
+		for j := range assets {
+			if invalid[assets[j].RelativePath] {
+				assets[j].Valid = new(false)
+			}
+		}
+		detail.Episodes[i].Sidecars = assets
 	}
 	detail.Artwork = s.tvArtwork(ctx, detail, snapshots)
 	return detail, nil
+}
+
+func (s *Service) invalidEpisodeSidecars(ctx context.Context, showID int64) (map[string]bool, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT a.relative_path FROM sidecar_assets a
+		JOIN tv_episodes e ON e.media_item_id = a.media_item_id
+		WHERE e.show_id = ? AND a.valid = 0`, showID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	invalid := make(map[string]bool)
+	for rows.Next() {
+		var path string
+		if err := rows.Scan(&path); err != nil {
+			return nil, err
+		}
+		invalid[path] = true
+	}
+	return invalid, rows.Err()
 }
 
 // currentSidecarsForMedia builds a fresh snapshot for live discovery. It shares
