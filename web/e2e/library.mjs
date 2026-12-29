@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { once } from 'node:events'
-import { chmodSync, mkdtempSync, realpathSync, rmSync } from 'node:fs'
+import { chmodSync, mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs'
 import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
@@ -58,7 +58,13 @@ export async function startLibrary(t, fixture) {
     const result = await page.request.fetch('/api/v1/' + path, { failOnStatusCode: true, ...options })
     return result.json()
   }
-  const { csrfToken } = await api('setup', { method: 'POST', data: { username: 'tester', password: crypto.randomUUID() } })
+  const { bootstrapRequired } = await api('setup/status')
+  assert.equal(bootstrapRequired, true)
+  const bootstrapToken = readFileSync(join(dir, 'config', 'setup-token'), 'utf8').trim()
+  const { csrfToken } = await api('setup', {
+    method: 'POST',
+    data: { username: 'tester', password: crypto.randomUUID(), bootstrapToken },
+  })
   const headers = { 'X-CSRF-Token': csrfToken }
   const source = await api('sources', { method: 'POST', headers, data: { name: 'Library', rootPath: media } })
   const job = await api(`sources/${source.id}/scans`, { method: 'POST', headers })

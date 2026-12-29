@@ -24,7 +24,7 @@ To point local dev at synthetic media directories, create an ignored `.env.local
 MEDIAGRAP_MEDIA_ROOTS=/absolute/path/to/synthetic/movies,/absolute/path/to/synthetic/shows
 ```
 
-Local state lives in `.local/config` and `.local/cache` (Git-ignored). Always test with temporary synthetic media, never real personal libraries or live credentials.
+Local state lives in `.local/config` and `.local/cache` (Git-ignored). For first-run setup, enter the one-time credential from `.local/config/setup-token` in the administrator form. Always test with temporary synthetic media, never real personal libraries or live credentials.
 
 To build a single local development binary (with embedded web UI):
 
