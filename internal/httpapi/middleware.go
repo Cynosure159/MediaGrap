@@ -128,6 +128,7 @@ type AuthService interface {
 	Setup(ctx context.Context, username, password string, bootstrapToken ...string) (*auth.Session, error)
 	Login(ctx context.Context, username, password string) (*auth.Session, error)
 	Logout(ctx context.Context, token string) error
+	ChangePassword(ctx context.Context, userID int64, currentPassword, newPassword, currentSessionID string) error
 	Authenticate(ctx context.Context, token string) (*auth.Session, error)
 }
 

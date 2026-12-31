@@ -10,6 +10,7 @@ export type SettingsCategory =
   | 'integrations'
   | 'interface'
   | 'system'
+  | 'account'
 
 const props = defineProps<{
   activeCategory: SettingsCategory
@@ -105,6 +106,14 @@ const menuItems = computed<MenuItem[]>(() => [
     descZh: '版本、数据库与健康诊断',
     descEn: 'Runtime & database',
     icon: 'dns',
+  },
+  {
+    id: 'account',
+    titleZh: '管理员账户',
+    titleEn: 'Administrator Account',
+    descZh: '修改登录密码',
+    descEn: 'Change sign-in password',
+    icon: 'verified_user',
   },
 ])
 </script>

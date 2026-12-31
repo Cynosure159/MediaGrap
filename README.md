@@ -83,6 +83,8 @@ For production, pin a specific version tag (e.g. `cynosure159/mediagrap:1.0.0`) 
 
 Open <http://127.0.0.1:8080>, enter the one-time credential from `runtime/config/setup-token`, and create your admin account. If you deploy behind an HTTPS reverse proxy, set `MEDIAGRAP_SECURE_SESSION_COOKIE=true`. See [Deployment & Troubleshooting](docs/deployment.md).
 
+After setup, change the administrator password from **Settings → Administrator Account**. The current password is required, and changing it revokes other active sessions.
+
 ## First library workflow
 
 1. Go to **Settings → Library Sources** and add the container path `/media` (not the host path `/srv/media`). Set a custom source name and choose `Mixed`, `Movies`, or `TV shows`. TV sources surface numeric `Season 01/01.mkv` files for explicit season confirmation. Mixed sources keep numeric movie names out of TV classification.

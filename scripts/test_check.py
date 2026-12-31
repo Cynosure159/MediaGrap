@@ -208,8 +208,10 @@ class CheckTests(unittest.TestCase):
         scripts = json.loads((ROOT / "web/package.json").read_text())["scripts"]
         for scenario in ("e2e/movie-nfo.mjs", "e2e/tv-edit.mjs"):
             self.assertIn(scenario, scripts["test:nfo"].split())
-        self.assertIn("npm --prefix web run test:rename", verify)
+        self.assertIn("npm --prefix web run test:rename\n          npm --prefix web run test:password", verify)
         self.assertIn("e2e/rename.mjs", scripts["test:rename"].split())
+        self.assertIn("npm --prefix web run test:password", verify)
+        self.assertIn("e2e/password.mjs", scripts["test:password"].split())
         self.assertIn("name: Go and web checks", verify)
         self.assertIn('node-version: "24.15.0"', verify)
         self.assertIn("go-version-file: go.mod", verify)
@@ -217,6 +219,7 @@ class CheckTests(unittest.TestCase):
         self.assertIn("make check", docs)
         self.assertIn("npm --prefix web run test:nfo", docs)
         self.assertIn("npm --prefix web run test:rename", docs)
+        self.assertIn("npm --prefix web run test:password", docs)
         previous = -1
         for command in (
             "files=$(gofmt -l cmd internal)", "go vet ./...", "go test -race ./...",

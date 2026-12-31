@@ -65,6 +65,13 @@ export const setup = (username: string, password: string, bootstrapToken = "") =
     body: JSON.stringify({ username, password, bootstrapToken }),
   });
 
+export const changePassword = (csrf: string, currentPassword: string, newPassword: string) =>
+  request<void>("/api/v1/session/password", {
+    method: "PUT",
+    headers: { "Content-Type": "application/json", "X-CSRF-Token": csrf },
+    body: JSON.stringify({ currentPassword, newPassword }),
+  });
+
 // Sources
 export const sources = () => request<{ items: Source[] }>("/api/v1/sources");
 

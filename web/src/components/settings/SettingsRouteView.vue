@@ -10,6 +10,7 @@ const props = defineProps<{
   labels: Record<string, string>
   locale: Locale
   theme: Theme
+  username: string
 }>()
 
 const emit = defineEmits<{
@@ -24,6 +25,7 @@ const emit = defineEmits<{
     :labels="props.labels"
     :locale="props.locale"
     :theme="props.theme"
+    :username="props.username"
     @change-locale="emit('changeLocale', $event)"
     @change-theme="emit('changeTheme', $event)"
   />

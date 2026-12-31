@@ -108,6 +108,7 @@ func NewServer(
 	mux.HandleFunc("GET /api/v1/session", application.session)
 	mux.HandleFunc("POST /api/v1/session", application.login)
 	mux.HandleFunc("DELETE /api/v1/session", application.logout)
+	mux.HandleFunc("PUT /api/v1/session/password", application.changePassword)
 
 	// Settings
 	mux.HandleFunc("GET /api/v1/settings", application.getSettings)

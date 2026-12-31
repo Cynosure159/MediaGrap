@@ -15,12 +15,14 @@ import SettingsIntegrations from './SettingsIntegrations.vue'
 import AutomationApprovals from './AutomationApprovals.vue'
 import SettingsRenameForm from './SettingsRenameForm.vue'
 import SettingsSystemInfo from './SettingsSystemInfo.vue'
+import SettingsAccount from './SettingsAccount.vue'
 
 const props = defineProps<{
   csrfToken: string
   labels: Record<string, string>
   locale: Locale
   theme: Theme
+  username: string
 }>()
 
 const emit = defineEmits<{
@@ -40,6 +42,7 @@ const validCategories: SettingsCategory[] = [
   'integrations',
   'interface',
   'system',
+  'account',
 ]
 
 const activeCategory = computed<SettingsCategory>(() => {
@@ -120,6 +123,7 @@ const categoryTitles: Record<SettingsCategory, { zh: string; en: string }> = {
   integrations: { zh: '外部集成与 API', en: 'Integrations & API' },
   interface: { zh: '界面与偏好', en: 'Interface & Theme' },
   system: { zh: '系统与运行环境', en: 'System & Docker' },
+  account: { zh: '管理员账户', en: 'Administrator Account' },
 }
 
 const currentCategoryTitle = computed(() => {
@@ -269,6 +273,13 @@ onMounted(initialize)
             <SettingsSystemInfo
               v-else-if="activeCategory === 'system'"
               :locale="locale"
+              :labels="labels"
+            />
+
+            <SettingsAccount
+              v-else-if="activeCategory === 'account'"
+              :csrf-token="props.csrfToken"
+              :username="props.username"
               :labels="labels"
             />
           </div>
