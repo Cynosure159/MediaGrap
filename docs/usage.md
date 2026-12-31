@@ -4,6 +4,10 @@
 
 MediaGrap manages movie/TV metadata, NFOs, artwork, and file renames. English and Chinese UI labels map to the exact same behavior.
 
+## Administrator account
+
+The first account created during setup is the administrator. To change its sign-in password, open **Settings → Administrator Account**, enter the current password and a new password of 12–256 characters, then confirm the change. The current browser session remains active and other sessions for the account are revoked. The change requires the normal browser session and CSRF token.
+
 ## Sources and scanning
 
 Add mounted container paths in **Settings → Library Sources** (paths must stay inside `MEDIAGRAP_MEDIA_ROOTS`, default `/media`). Removing a source deletes only its database records—never files on disk.

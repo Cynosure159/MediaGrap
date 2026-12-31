@@ -37,6 +37,10 @@ async function startServer(dir, media) {
 }
 
 export async function startLibrary(t, fixture) {
+  return (await startLibrarySession(t, fixture)).library
+}
+
+export async function startLibrarySession(t, fixture) {
   const dir = mkdtempSync(join(realpathSync(tmpdir()), 'mediagrap-e2e-'))
   const media = join(dir, 'library')
   fixture(media)
@@ -61,13 +65,14 @@ export async function startLibrary(t, fixture) {
   const { bootstrapRequired } = await api('setup/status')
   assert.equal(bootstrapRequired, true)
   const bootstrapToken = readFileSync(join(dir, 'config', 'setup-token'), 'utf8').trim()
+  const password = crypto.randomUUID()
   const { csrfToken } = await api('setup', {
     method: 'POST',
-    data: { username: 'tester', password: crypto.randomUUID(), bootstrapToken },
+    data: { username: 'tester', password, bootstrapToken },
   })
   const headers = { 'X-CSRF-Token': csrfToken }
   const source = await api('sources', { method: 'POST', headers, data: { name: 'Library', rootPath: media } })
   const job = await api(`sources/${source.id}/scans`, { method: 'POST', headers })
   await waitUntil(async () => (await api('jobs/' + job.id)).state === 'succeeded')
-  return { page, media, api, headers, errors }
+  return { library: { page, media, api, headers, errors }, password }
 }

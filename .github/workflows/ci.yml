@@ -22,7 +22,7 @@ jobs:
   verify:
     name: Go and web checks
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v5
         with:
@@ -39,12 +39,13 @@ jobs:
         run: npm --prefix web ci
       - name: Run shared checks
         run: make check
-      - name: Verify movie and TV edits and renames through the embedded web app
+      - name: Verify account, movie, TV edits and renames through the embedded web app
         run: |
           web/node_modules/.bin/playwright install --with-deps --only-shell chromium
           make build
           npm --prefix web run test:nfo
           npm --prefix web run test:rename
+          npm --prefix web run test:password
 
   docker:
     name: Docker (${{ matrix.arch }})

@@ -83,6 +83,8 @@ docker compose up -d
 
 在浏览器打开 <http://127.0.0.1:8080>，填入 `runtime/config/setup-token` 中的一次性凭据并创建管理员。如使用 HTTPS 反向代理，请开启 `MEDIAGRAP_SECURE_SESSION_COOKIE=true`。详见[部署与排错](docs/deployment.md)。
 
+初始化后可在**设置 → 管理员账户**修改登录密码。修改时需要输入当前密码，其他已登录会话会被撤销。
+
 ## 上手流程
 
 1. 进入**设置 → 媒体来源**，添加容器内路径 `/media`（注意不是宿主机路径 `/srv/media`）。为来源设置自定义名称，并独立选择「混合」「电影」或「剧集」识别偏好。剧集来源会把 `Season 01/01.mkv` 作为候选交给你确认，混合来源不会把数字片名强制识别为剧集。

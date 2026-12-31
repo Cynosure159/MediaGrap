@@ -14,6 +14,7 @@
     "test:scan-work": "node --test e2e/scan-work.mjs",
     "test:tv-edit": "node --test e2e/tv-edit.mjs",
     "test:versions": "node --test e2e/version-compare.mjs",
+    "test:password": "node --test e2e/password.mjs",
     "typecheck": "vue-tsc --build"
   },
   "dependencies": {

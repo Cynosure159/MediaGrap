@@ -53,7 +53,7 @@ set -e
 files=$(gofmt -l cmd internal)
 if [ -n "$files" ]; then printf '%s\n' "$files"; exit 1; fi
 go vet ./...
-go test -race ./...
+go test -race -timeout 20m ./...
 python3 -m unittest discover -s scripts -p 'test_*.py'
 npm --prefix web run typecheck
 npm --prefix web run test
@@ -72,9 +72,10 @@ web/node_modules/.bin/playwright install --only-shell chromium
 make build
 npm --prefix web run test:nfo
 npm --prefix web run test:rename
+npm --prefix web run test:password
 ```
 
-Each test starts the development binary on loopback with an isolated SQLite database. The movie case checks the on-disk XML, cancellation, an external edit and a file-only retry after returning to the catalog. The TV case covers two synthetic shows, shared season targets, switching shows during a save, changing episodes during a preview, and reopening saved details. The rename cases exercise folder contents, stale previews, subtitle suffixes, multi-episode files and stable media IDs after rescanning. Together the suites check actual file contents at 1366, 360 and 390 px. Run as a non-root user to exercise read-only permissions. On macOS, use `TMPDIR=/private/tmp` when the default temporary directory contains a symlink and the relocation test rejects it.
+Each test starts the development binary on loopback with an isolated SQLite database. The account case changes the administrator password, verifies a rejected current password, and signs in again with the new password. The movie case checks the on-disk XML, cancellation, an external edit and a file-only retry after returning to the catalog. The TV case covers two synthetic shows, shared season targets, switching shows during a save, changing episodes during a preview, and reopening saved details. The rename cases exercise folder contents, stale previews, subtitle suffixes, multi-episode files and stable media IDs after rescanning. Together the suites check actual file contents at 1366, 360 and 390 px. Run as a non-root user to exercise read-only permissions. On macOS, use `TMPDIR=/private/tmp` when the default temporary directory contains a symlink and the relocation test rejects it.
 
 Useful targeted tests and synthetic benchmarks:
 

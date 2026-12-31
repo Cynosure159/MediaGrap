@@ -231,6 +231,38 @@ func TestLoginAndAuthenticate(t *testing.T) {
 	}
 }
 
+func TestChangePasswordKeepsCurrentSessionAndRevokesOthers(t *testing.T) {
+	service := newTestDB(t)
+	ctx := t.Context()
+	oldPassword := "old-password-123"
+	first, err := service.Setup(ctx, "admin", oldPassword)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := service.Login(ctx, "admin", oldPassword)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := service.ChangePassword(ctx, first.User.ID, oldPassword, "new-password-456", first.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := service.Authenticate(ctx, first.Token); err != nil {
+		t.Fatalf("current session was revoked: %v", err)
+	}
+	if _, err := service.Authenticate(ctx, second.Token); err == nil {
+		t.Fatal("other session remained valid")
+	}
+	if _, err := service.Login(ctx, "admin", oldPassword); err == nil {
+		t.Fatal("old password remained valid")
+	}
+	if _, err := service.Login(ctx, "admin", "new-password-456"); err != nil {
+		t.Fatalf("new password did not work: %v", err)
+	}
+	if err := service.ChangePassword(ctx, first.User.ID, "wrong-password", "another-password-789", first.ID); err == nil {
+		t.Fatal("wrong current password accepted")
+	}
+}
+
 func TestAuthenticateInvalidTokens(t *testing.T) {
 	service := newTestDB(t)
 	ctx := t.Context()

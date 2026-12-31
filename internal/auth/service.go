@@ -19,6 +19,8 @@ import (
 
 const SessionCookieName = "mediagrap_session"
 
+var ErrCurrentPasswordIncorrect = errors.New("current password is incorrect")
+
 type User struct {
 	ID       int64  `json:"id"`
 	Username string `json:"username"`
@@ -231,6 +233,41 @@ func (s *Service) Login(ctx context.Context, username, password string) (*Sessio
 	return session, nil
 }
 
+// ChangePassword updates the authenticated user's password and invalidates
+// every other session for that user. The current session remains usable.
+func (s *Service) ChangePassword(ctx context.Context, userID int64, currentPassword, newPassword, currentSessionID string) error {
+	if err := validatePassword(newPassword); err != nil {
+		return err
+	}
+	var passwordHash string
+	if err := s.db.QueryRowContext(ctx, `SELECT password_hash FROM users WHERE id = ?`, userID).Scan(&passwordHash); err != nil {
+		return errors.New("user not found")
+	}
+	if bcrypt.CompareHashAndPassword([]byte(passwordHash), []byte(currentPassword)) != nil {
+		return ErrCurrentPasswordIncorrect
+	}
+	hash, err := bcrypt.GenerateFromPassword([]byte(newPassword), bcrypt.DefaultCost)
+	if err != nil {
+		return fmt.Errorf("hash password: %w", err)
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.ExecContext(ctx, `UPDATE users SET password_hash = ? WHERE id = ?`, string(hash), userID); err != nil {
+		return err
+	}
+	if currentSessionID != "" {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM sessions WHERE user_id = ? AND id <> ?`, userID, currentSessionID); err != nil {
+			return err
+		}
+	} else if _, err := tx.ExecContext(ctx, `DELETE FROM sessions WHERE user_id = ?`, userID); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
 func (s *Service) Authenticate(ctx context.Context, token string) (*Session, error) {
 	if token == "" {
 		return nil, errors.New("missing session")
@@ -286,6 +323,10 @@ func validateCredentials(username, password string) error {
 	if len(strings.TrimSpace(username)) < 3 || len(strings.TrimSpace(username)) > 64 {
 		return errors.New("username must be 3 to 64 characters")
 	}
+	return validatePassword(password)
+}
+
+func validatePassword(password string) error {
 	if len(password) < 12 || len(password) > 256 {
 		return errors.New("password must be 12 to 256 characters")
 	}
