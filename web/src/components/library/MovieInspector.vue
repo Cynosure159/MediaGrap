@@ -520,7 +520,7 @@ function openScraper() {
           :inspection-error="inspectionError"
           :csrf-token="csrfToken"
           :disabled="mutationsBlocked || isSaving"
-          :read-only="!detail.writable"
+          :read-only="!detail.writable || detail.writeBlocked === true"
           :scan-revision="scanRevision"
         />
       </div>

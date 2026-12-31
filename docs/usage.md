@@ -184,6 +184,8 @@ Cancellation uses `POST /api/v1/jobs/{id}/cancel`. Browser session + CSRF are re
 3. Choose **Confirm rename and move**. The background job checks the preview against the current files and creates any required destination directories. Changing the template or selecting another title requires a new preview.
 4. Check the result for each path. If the confirmation response is lost, choose **Refresh** to read the existing plan. Refreshing never resubmits the move. A job cancelled before it starts shows skipped files and requires a new preview. If a move stops partway through, inspect both directories and the audit log before making a fresh preview. Completed moves stay in place. The Jobs page does not replay a rename.
 
+A source whose writes are paused after an offline, incomplete or unexpectedly empty scan remains previewable. The plan shows **Writes are paused until the source is checked** and cannot be executed. Rescan the source successfully, or confirm an intentionally emptied source, before previewing the rename again.
+
 Default templates are saved in **Settings → Rename Patterns** (`/settings?section=renaming`). The live sample calls `POST /api/v1/settings/rename-preview` with the session CSRF token, template, media kind, and sample values. The server returns a rendered folder and filename stem or a template error. The form adds the example video extension.
 
 ## Jobs and drafts

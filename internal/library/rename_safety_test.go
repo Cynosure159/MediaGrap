@@ -491,6 +491,74 @@ func TestRenameReadOnlyTargetAfterPreview(t *testing.T) {
 	}
 }
 
+func TestRenamePreviewWhenSourceWritesArePaused(t *testing.T) {
+	const folder = "Dawn/Season 1/"
+	s, source, root, id := renameFixture(t, folder+"Old.S01E01.mkv", folder+"Old.S01E01.nfo", folder+"Old.S01E01.zh-Hans.srt", folder+"season.nfo", "Dawn/tvshow.nfo")
+	showID := renameShow(t, s)
+	if _, err := s.db.Exec("UPDATE sources SET write_blocked=1 WHERE id=?", source.ID); err != nil {
+		t.Fatal(err)
+	}
+	p, err := s.PreviewTVRenamePlan(t.Context(), showID, nil, &id, "Dawn/Season 1/New.S${seasonNumberPad}E${episodeNumberPad}")
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertRenameBlocked(t, s, p, "write_blocked")
+	for _, item := range p.Items {
+		if item.Operation != "move_with_dir" {
+			continue
+		}
+		if item.PlannedPath != "Dawn/Season 1/"+filepath.Base(item.CurrentPath) {
+			t.Fatalf("shared asset: %+v", item)
+		}
+	}
+	for _, path := range []string{folder + "Old.S01E01.mkv", folder + "Old.S01E01.nfo", folder + "Old.S01E01.zh-Hans.srt", folder + "season.nfo", "Dawn/tvshow.nfo"} {
+		if _, err = os.Stat(filepath.Join(root, path)); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestOfflineSourcePreviewKeepsIndexedFilesAndBlocksExecution(t *testing.T) {
+	s, source, root, id := renameFixture(t, "Old.mkv", "Old.nfo", "Old.zh-Hans.srt")
+	if _, err := s.db.Exec("UPDATE sources SET write_blocked=1 WHERE id=?", source.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(root, root+".offline"); err != nil {
+		t.Fatal(err)
+	}
+	p, err := s.PreviewRenamePlan(t.Context(), id, "New")
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertRenameBlocked(t, s, p, "write_blocked")
+	if len(p.Items) != 1 || p.Items[0].CurrentPath != "Old.mkv" || p.Items[0].Reason != "source_unavailable" {
+		t.Fatalf("items: %+v", p.Items)
+	}
+}
+
+func TestOfflineSourcePreviewOmitsFilesMarkedMissing(t *testing.T) {
+	s, source, root, id := renameFixture(t, "Old.mkv", "Other.mkv")
+	if _, err := s.db.Exec("UPDATE sources SET write_blocked=1 WHERE id=?", source.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(root, "Other.mkv")); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.scanWithOptions(t.Context(), 0, source.ID, "incremental", nil, true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Exec("UPDATE sources SET write_blocked=1 WHERE id=?", source.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(root, root+".offline"); err != nil {
+		t.Fatal(err)
+	}
+	p, err := s.PreviewRenamePlan(t.Context(), id, "New")
+	if err != nil || len(p.Items) != 1 || p.Items[0].CurrentPath != "Old.mkv" {
+		t.Fatalf("plan=%+v err=%v", p, err)
+	}
+}
+
 func TestRenameReviewDestinationOwnership(t *testing.T) {
 	s, _, _, id := renameFixture(t, "Old.mkv", "Old.extended.zh-Hans.srt", "Film.extended.mp4")
 	p, err := s.PreviewRenamePlan(t.Context(), id, "Film")
