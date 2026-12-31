@@ -74,6 +74,15 @@ describe('TVShowInspector background season jobs', () => {
     }
   })
 
+  it('keeps rename previews available while a source is paused for writes', async () => {
+    vi.spyOn(api, 'tvShowDetail').mockResolvedValueOnce({ ...structuredClone(detail), writeBlocked: true })
+    await open()
+    await wrapper.setProps({ activeTab: 'files' })
+    const planner = wrapper.getComponent({ name: 'RenamePlanner' })
+    expect(planner.props('readOnly')).toBe(true)
+    expect(planner.props('disabled')).toBe(false)
+  })
+
   it('toggles the temporary marker and returns to the catalog from the Hero', async () => {
     await open()
     const marker = heroButton(wrapper, labels.temporaryMetadataMarker)

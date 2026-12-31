@@ -202,6 +202,31 @@ describe('rename confirmation', () => {
     wrapper.unmount()
   })
 
+  it('keeps a paused source previewable while blocking execution', async () => {
+    vi.mocked(api.previewMediaRename).mockResolvedValueOnce({ ...movie, hasConflicts: true, warnings: ['write_blocked'] })
+    const wrapper = open()
+    await wrapper.get(preview).trigger('click')
+    await flushPromises()
+    expect(wrapper.get('.result-info').text()).toContain(labels.renameWriteBlocked)
+    expect(wrapper.get('.plan-warning').text()).toBe(labels.rename_write_blocked)
+    expect(wrapper.find(submit).exists()).toBe(false)
+    expect(api.applyRenamePlan).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  it('prioritizes the paused-write summary on a read-only inspector', async () => {
+    vi.mocked(api.previewMediaRename).mockResolvedValueOnce({
+      ...movie, hasConflicts: true, warnings: ['write_blocked'],
+      items: [{ ...movie.items[0]!, conflict: true, operation: 'conflict', reason: 'source_unavailable' }],
+    })
+    const wrapper = mount(RenamePlanner, { props: { target: movieTarget, labels, csrfToken: 'csrf', scopeLabel: 'North', readOnly: true } })
+    await wrapper.get(preview).trigger('click')
+    await flushPromises()
+    expect(wrapper.get('.result-info').text()).toContain(labels.renameWriteBlocked)
+    expect(wrapper.get('.rename-row').text()).toContain(labels.rename_source_unavailable)
+    wrapper.unmount()
+  })
+
   it('stops following the previous movie job on navigation', async () => {
     vi.useFakeTimers()
     vi.mocked(api.job).mockResolvedValue({ ...queued, state: 'running' })

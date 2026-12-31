@@ -54,6 +54,7 @@ const summary = computed(() => {
     if (state === 'failed' || state === 'cancelled') return props.labels['jobState_' + state]
     return job.value ? props.labels['jobState_' + job.value.state] || job.value.state : props.labels.renameSubmitError
   }
+  if (plan.value?.warnings.includes('write_blocked')) return props.labels.renameWriteBlocked
   if (props.readOnly || plan.value?.warnings.includes('read_only')) return props.labels.renameReadOnly
   if (blocked.value) return props.labels.conflictsDetected
   if (!plan.value?.items.some(item => item.operation !== 'keep')) return props.labels.renameUnchanged

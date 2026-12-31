@@ -95,6 +95,19 @@ describe("movie identity and degraded NFO detail", () => {
     wrapper.unmount();
   });
 
+  it("keeps rename previews available while a source is paused for writes", async () => {
+    const paused = detail(1);
+    paused.writeBlocked = true;
+    vi.mocked(api.mediaDetail).mockResolvedValue(paused);
+    const wrapper = mount();
+    await flushPromises();
+    await wrapper.setProps({ activeTab: "files" });
+    const audit = wrapper.getComponent({ name: "MovieFileAuditTab" });
+    expect(audit.props("readOnly")).toBe(true);
+    expect(audit.props("disabled")).toBe(false);
+    wrapper.unmount();
+  });
+
   it("aborts old requests and ignores late responses, including after deselection", async () => {
     let resolve!: (value: ReturnType<typeof detail>) => void;
     vi.mocked(api.mediaDetail)
