@@ -36,7 +36,7 @@ async function submit() {
     } else if (caught instanceof RequestError && caught.code === 'invalid_password') {
       error.value = props.labels.invalidNewPassword
     } else {
-      error.value = caught instanceof Error ? caught.message : props.labels.passwordChangeFailed
+      error.value = props.labels.passwordChangeFailed
     }
   } finally {
     busy.value = false
