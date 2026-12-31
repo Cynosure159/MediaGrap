@@ -25,7 +25,6 @@ test('administrator changes the password from account settings', { timeout: 60_0
   assert.match(page.url(), /section=account/)
   const card = page.locator('.account-card')
   assert.ok(await card.evaluate(node => node.getBoundingClientRect().right <= innerWidth))
-  await page.screenshot({ path: '/private/tmp/mediagrap-password-account.png' })
   await page.setViewportSize({ width: 1366, height: 850 })
   await page.context().clearCookies()
   await page.reload()
