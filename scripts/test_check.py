@@ -13,7 +13,7 @@ ROOT = Path(__file__).resolve().parents[1]
 GATES = [
     ["gofmt", "-l", "cmd", "internal"],
     ["go", "vet", "./..."],
-    ["go", "test", "-race", "./..."],
+    ["go", "test", "-race", "-timeout", "20m", "./..."],
     ["python3", "-m", "unittest", "discover", "-s", "scripts", "-p", "test_*.py"],
     ["npm", "--prefix", "web", "run", "typecheck"],
     ["npm", "--prefix", "web", "run", "test"],
@@ -222,7 +222,7 @@ class CheckTests(unittest.TestCase):
         self.assertIn("npm --prefix web run test:password", docs)
         previous = -1
         for command in (
-            "files=$(gofmt -l cmd internal)", "go vet ./...", "go test -race ./...",
+            "files=$(gofmt -l cmd internal)", "go vet ./...", "go test -race -timeout 20m ./...",
             "python3 -m unittest discover -s scripts -p 'test_*.py'",
             "npm --prefix web run typecheck", "npm --prefix web run test",
             "npm --prefix web run build", "git diff --check",

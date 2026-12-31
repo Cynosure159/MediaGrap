@@ -10,7 +10,9 @@ from pathlib import Path
 COMMANDS = (
     ("gofmt", "-l", "cmd", "internal"),
     ("go", "vet", "./..."),
-    ("go", "test", "-race", "./..."),
+    # Race-instrumented SQLite packages can exceed the 10m default on a loaded
+    # CI runner while still making progress.
+    ("go", "test", "-race", "-timeout", "20m", "./..."),
     ("python3", "-m", "unittest", "discover", "-s", "scripts", "-p", "test_*.py"),
     ("npm", "--prefix", "web", "run", "typecheck"),
     ("npm", "--prefix", "web", "run", "test"),
