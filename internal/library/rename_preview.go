@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io/fs"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -93,11 +94,27 @@ func (s *Service) buildRename(ctx context.Context, selection RenamePlan, allowDi
 	if err != nil {
 		return p, err
 	}
-	if s.sourceWriteBlocked(ctx, p.baseline.SourceID) {
-		return p, errors.New("the media source is unavailable for writes")
+	blocked := s.sourceWriteBlocked(ctx, p.baseline.SourceID)
+	if blocked {
+		c.videos = slices.DeleteFunc(c.videos, func(v renameVideo) bool { return v.missing })
 	}
 	root, err := s.OpenTVJobRoot(p.baseline.Root)
 	if err != nil {
+		if blocked {
+			for _, v := range c.videos {
+				if !p.selected(v) || v.missing {
+					continue
+				}
+				video := renameItem("video", v.path, v.path)
+				video.MediaItemID = v.id
+				video.Operation, video.Conflict, video.Reason = "conflict", true, "source_unavailable"
+				p.Items = append(p.Items, video)
+			}
+			if len(p.Items) > 0 {
+				p.conflict(nil, "write_blocked")
+				return p, nil
+			}
+		}
 		return p, errors.New("rename source is unavailable or outside configured roots")
 	}
 	defer root.Close()
@@ -107,7 +124,9 @@ func (s *Service) buildRename(ctx context.Context, selection RenamePlan, allowDi
 	}
 	p.baseline.RootIdentity = renameIdentity(info)
 	p.baseline.Files = make(map[string]renameStat)
-	if !isWritable(p.baseline.Root) {
+	if blocked {
+		p.conflict(nil, "write_blocked")
+	} else if !isWritable(p.baseline.Root) {
 		p.conflict(nil, "read_only")
 	}
 

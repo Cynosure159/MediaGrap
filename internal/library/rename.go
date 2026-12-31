@@ -118,7 +118,7 @@ func (s *Service) ValidateRenameGroup(ctx context.Context, mediaID int64, expect
 func (s *Service) previewRename(ctx context.Context, selection RenamePlan) (RenamePlan, error) {
 	p, err := s.buildRename(ctx, selection, true)
 	if err != nil {
-		s.logger.Warn("rename preview rejected", "media_item_id", selection.MediaItemID, "show_id", selection.TVShowID)
+		s.logger.Warn("rename preview rejected", "media_item_id", selection.MediaItemID, "show_id", selection.TVShowID, "error", err)
 		return RenamePlan{}, err
 	}
 	p.ID, p.State = uuid.NewString(), "previewed"

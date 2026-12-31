@@ -853,7 +853,7 @@ const canWrite = computed(() => Boolean(detail.value?.writable && !mutationsBloc
             :show-id="showId"
             :episodes="scopedEpisodes"
             :disabled="mutationsBlocked || isSaving"
-            :read-only="!detail.writable"
+            :read-only="!detail.writable || detail.writeBlocked === true"
             :scan-revision="scanRevision"
             :selection="selection"
             :inspection="inspection"
